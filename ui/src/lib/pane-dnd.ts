@@ -1,14 +1,4 @@
-/**
- * Shared HTML5 DnD payload for dragging a pane (issue #377 swap, issue #380 move).
- *
- * The same drag source (PaneGrid 컨트롤바의 드래그 핸들) feeds two drop targets:
- *  - 같은 그리드의 다른 pane → 위치 교환(swap, workspace-store.swapPanes)
- *  - WorkspaceSelectorView 의 워크스페이스 항목 → 그 워크스페이스로 이동(move,
- *    workspace-store.movePaneToWorkspace)
- *
- * dataTransfer 에 paneId 만 실으면 충분하다. 소스 워크스페이스는 paneId 로 조회 가능하고
- * (workspace-store.movePaneToWorkspace), swap 은 같은 그리드 안이라 워크스페이스가 동일하다.
- */
+/** 그리드 컨트롤바와 선택 목록 행에서 운반하는 슬롯 ID. 드롭 위치가 교환·워크스페이스 이동을 결정한다. */
 export const PANE_DND_MIME = "application/x-laymux-pane";
 
 /** dataTransfer 에 드래그 중인 paneId 를 기록한다. */

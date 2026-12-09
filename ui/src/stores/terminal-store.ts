@@ -129,6 +129,7 @@ interface TerminalStoreState {
         | "claudeTurns"
         | "grokTurn"
         | "outputActiveSource"
+        | "workspaceId"
         | "syncGroup"
         | "activityMessage"
         | "sessionReady"

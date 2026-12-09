@@ -1142,7 +1142,7 @@ Bearer 토큰(`key`) 필드는 없다 — 인증은 IP allowlist 미들웨어가
 | POST | `/api/v1/panes/layers/move` | `{layerId/terminalId, targetPaneIndex, index?}` — 스택 탭 드래그와 같다. 활성 워크스페이스 안에서 자기 슬롯이면 순서 변경, 다른 슬롯이면 그 스택으로 옮겨 표시. 빈 슬롯은 제거·재분배. 같은 자리면 `moved:false`. 응답 `{moved,paneIndex,layerIndex,layerCount,totalPanes}` ([ADR-0298](../adr/0298-pane-rearrangement-automation-parity.md)) |
 | POST | `/api/v1/panes/layers/extract` | `{layerId/terminalId, direction: horizontal/vertical}` — 탭 메뉴 Split out 과 같다. 단일 레이어 슬롯이면 오류. 응답 `{extracted,slotId,paneIndex,totalPanes}` ([ADR-0298](../adr/0298-pane-rearrangement-automation-parity.md)) |
 | POST | `/api/v1/panes/merge` | `{sourceIndex, targetIndex}` — 컨트롤 바를 스택 띠에 떨어뜨리기와 같다. 소스 슬롯의 모든 레이어를 대상 스택에 쌓고 소스 슬롯 제거. 응답 `{merged,paneIndex,layerCount,totalPanes}` ([ADR-0298](../adr/0298-pane-rearrangement-automation-parity.md)) |
-| POST | `/api/v1/panes/:index/move-to-workspace` | `{workspaceId}` — 컨트롤 바를 워크스페이스에 떨어뜨리기와 같다. 슬롯 통째(모든 레이어)를 옮기고 대상의 가장 큰 pane 을 분할해 둔다. 소스를 비우는 이동은 거부. 응답 `{moved,workspaceId,paneIndex,paneNumber,totalPanes}` ([ADR-0298](../adr/0298-pane-rearrangement-automation-parity.md)) |
+| POST | `/api/v1/panes/:index/move-to-workspace` | `{workspaceId, placement?}`. 기본 `into`는 대상의 가장 큰 슬롯을 분할한다. `before`·`after`는 기준 워크스페이스 앞·뒤에 이 슬롯만 담은 워크스페이스를 생성한다. 마지막 슬롯을 옮기면 출발지에는 EmptyView가 남는다. 응답 `{moved,workspaceId,paneIndex,paneNumber,totalPanes}`의 ID는 실제 도착지다. [ADR-0391](../adr/0391-pane-workspace-drop-placement.md) |
 | DELETE | `/api/v1/panes/:index` | Pane 제거. 스택 슬롯이면 `?layerId=` 레이어(기본 활성 레이어) 하나만 닫고 슬롯은 남는다. 마지막 레이어를 닫으면 슬롯이 사라진다. 응답 `{removed,slotRemoved,remainingLayers}` |
 | PUT | `/api/v1/panes/:index/view` | View 변경 |
 | GET | `/api/v1/docks` | 독 상태 |
@@ -1319,7 +1319,7 @@ lease 갱신에 성공한 heartbeat 응답은 항상 경로 없는 PC 뷰어 신
 | `move_pane_layer` | bridge_request | 스택 탭 드래그 — 레이어 순서 변경 또는 다른 슬롯 스택으로 이동(`layer_id`/`terminal_id`, `target_pane_index`, `index`). 단일 레이어 pane 도 레이어이므로 pane 하나를 다른 pane 에 쌓는 데도 쓴다 ([ADR-0298](../adr/0298-pane-rearrangement-automation-parity.md)) |
 | `extract_pane_layer` | bridge_request | 탭 메뉴 Split out — 스택 레이어를 `direction` 으로 분할한 새 슬롯으로 꺼낸다 ([ADR-0298](../adr/0298-pane-rearrangement-automation-parity.md)) |
 | `merge_panes` | bridge_request | 컨트롤 바 → 스택 띠 — `source_index` 슬롯의 모든 레이어를 `target_index` 스택에 쌓고 소스 슬롯 제거 ([ADR-0298](../adr/0298-pane-rearrangement-automation-parity.md)) |
-| `move_pane_to_workspace` | bridge_request | 컨트롤 바 → 워크스페이스 — 슬롯 통째를 다른 워크스페이스로 이동 ([ADR-0298](../adr/0298-pane-rearrangement-automation-parity.md)) |
+| `move_pane_to_workspace` | bridge_request | 선택적 `placement`로 슬롯 전체를 기존 워크스페이스 안(`into`) 또는 기준 앞·뒤의 새 워크스페이스(`before`·`after`)로 이동한다. 위치 지정은 수동 정렬로 고정한다. [ADR-0391](../adr/0391-pane-workspace-drop-placement.md) |
 | `list_layouts` | bridge_request | 저장된 레이아웃 목록 |
 
 MCP `split_pane`·`stack_pane`과 대응하는 REST 요청은 원본 슬롯의 터미널 중 회수 대상이 있을 때만 승인을 최대 10초 기다린다. 프런트엔드의 대상 확인과 생성에는 합계 5초의 별도 응답 예산을 사용한다. 회수 대상과 무관하면 새 PTY를 준비하고 MCP·REST에서 입력할 수 있다. 승인 대기 만료, 창 닫기·전역 finalization, 발행 전 MCP 요청 취소 시 pane을 생성하지 않는다. [ADR-0389](../adr/0389-scope-pane-creation-to-eviction-targets.md)

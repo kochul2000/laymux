@@ -107,6 +107,9 @@ pub(super) struct MergePanesParam {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(super) struct MovePaneToWorkspaceParam {
+    /// into moves to workspace_id (default). before/after creates a solo workspace beside that id.
+    #[serde(default)]
+    pub(super) placement: super::super::types::WorkspaceDropPlacement,
     /// Optional 0-based slot index within source_workspace_id; every layer moves.
     pub(super) pane_index: Option<u64>,
     /// Stable slot or layer id. Resolves its workspace directly; no switch_workspace needed.

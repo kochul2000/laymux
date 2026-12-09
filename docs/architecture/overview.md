@@ -177,7 +177,7 @@ manifest가 아니라 `version`·`versionCode`·`releaseUrl`·`apkUrl`·`apkSha2
 - 자유 비율 그리드로 Pane 배치
 - 각 Pane은 하나의 View가 전체 영역을 채움
 - 선택된 Workspace에 따라 레이아웃 + View 구성 전체가 전환됨
-- **Lazy mount**: 한 번이라도 활성화된 워크스페이스, 그리고 Automation 이 시작 중인 pane 을 가진 워크스페이스만 마운트되며, 비활성 워크스페이스는 `display: none`으로 유지된다(PTY/WebGL 보존, [ADR-0324](../adr/0324-automation-never-navigates-user.md)).
+- **지연 마운트**. 방문한 워크스페이스와 Automation이 터미널 시작을 요청한 워크스페이스의 레이어를 공통 PaneGrid에 마운트한다. 비활성 레이어 박스는 `display: none`으로 숨긴다. 이미 마운트된 레이어를 미방문 워크스페이스로 옮겨도 컴포넌트와 PTY를 유지하고 도착지의 다른 pane은 지연 마운트한다. [ADR-0324](../adr/0324-automation-never-navigates-user.md), [ADR-0391](../adr/0391-pane-workspace-drop-placement.md)
 
 #### Terminal startup coordinator (흰 화면 방지)
 

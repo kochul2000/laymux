@@ -6710,9 +6710,9 @@ export function TerminalView({
 
   // Lightweight update when syncGroup changes — no terminal recreation
   useEffect(() => {
-    useTerminalStore.getState().updateInstanceInfo(instanceId, { syncGroup });
+    useTerminalStore.getState().updateInstanceInfo(instanceId, { syncGroup, workspaceId });
     updateTerminalSyncGroup(instanceId, syncGroup).catch(() => {});
-  }, [instanceId, syncGroup]);
+  }, [instanceId, syncGroup, workspaceId]);
 
   // Update backend when cwdSend changes
   useEffect(() => {

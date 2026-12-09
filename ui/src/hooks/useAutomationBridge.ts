@@ -1,3 +1,5 @@
+import { keepGridFocusOnSlot } from "@/lib/keep-grid-focus-on-slot";
+import { dropPaneOnWorkspace } from "@/lib/workspace-pane-drop";
 import {
   isOriginalPaneCreationTarget,
   paneCreationTarget,
@@ -149,47 +151,6 @@ function workspaceLayer(
   if (p.workspaceId != null && p.workspaceId !== found.workspace.id)
     return { err: err("Layer and workspaceId refer to different workspaces") };
   return { layerId: rawId, ws: found.workspace };
-}
-
-/**
- * Run a slot-array change while keeping grid focus on the slot the user had
- * focused (ADR-0298: Automation rearrangement never moves keyboard focus).
- * Grid focus is a slot index, so it is re-resolved after the change: the same
- * slot id; else a slot at the same origin that still holds the old slot's
- * layers (a source renamed after losing its id-sharing layer, ADR-0297); else
- * the slot that now shows the old slot's shown layer (merged source); else the
- * nearest in-range index. Dock focus (null grid focus) is left untouched.
- * Re-indexing commits through `focusWorkspacePane` (ADR-0081).
- */
-function keepGridFocusOnSlot<T>(change: () => T): T {
-  const before = useWorkspaceStore.getState().getActiveWorkspace();
-  const focusedIndex = useGridStore.getState().focusedPaneIndex;
-  const slot = before && focusedIndex !== null ? before.panes[focusedIndex] : undefined;
-  const result = change();
-  if (!before || !slot || focusedIndex === null) return result;
-  const after = useWorkspaceStore.getState().getActiveWorkspace();
-  if (!after || after.id !== before.id || after.panes.length === 0) return result;
-  // The change may itself have moved focus (or the user did meanwhile).
-  if (useGridStore.getState().focusedPaneIndex !== focusedIndex) return result;
-
-  const oldLayerIds = new Set(slot.layers.map((layer) => layer.id));
-  const shownLayerId = activeLayer(slot).id;
-  const findIndex = (match: (pane: WorkspacePane) => boolean) => after.panes.findIndex(match);
-  let index = findIndex((pane) => pane.id === slot.id);
-  if (index < 0) {
-    index = findIndex(
-      (pane) =>
-        Math.abs(pane.x - slot.x) < GRID_EPS &&
-        Math.abs(pane.y - slot.y) < GRID_EPS &&
-        pane.layers.some((layer) => oldLayerIds.has(layer.id)),
-    );
-  }
-  if (index < 0) {
-    index = findIndex((pane) => pane.layers.some((layer) => layer.id === shownLayerId));
-  }
-  if (index < 0) index = Math.min(focusedIndex, after.panes.length - 1);
-  if (index !== focusedIndex) focusWorkspacePane(after.id, index);
-  return result;
 }
 
 /** Check that a workspace ID exists, returning an error result if not. */
@@ -1098,18 +1059,17 @@ const handlers: HandlerMap = {
       const workspaceId = p.workspaceId;
       const target = useWorkspaceStore.getState().workspaces.find((w) => w.id === workspaceId);
       if (!target) return err(`Workspace '${String(workspaceId)}' not found`);
-      if (target.id === ctx.ws.id) return err("Pane is already in that workspace");
-      if (ctx.ws.panes.length <= 1) return err("Cannot move the only pane out of its workspace");
+      const placement = p.placement ?? "into";
+      if (placement !== "into" && placement !== "before" && placement !== "after")
+        return err("placement must be into, before or after");
       const slotId = ctx.pane.id;
-      keepGridFocusOnSlot(() =>
-        useWorkspaceStore.getState().movePaneToWorkspace(slotId, target.id),
-      );
-      const moved = useWorkspaceStore.getState().workspaces.find((w) => w.id === target.id)!;
+      const moved = dropPaneOnWorkspace(slotId, target.id, placement);
+      if (!moved) return err("Pane could not be moved to that workspace");
       const paneIndex = moved.panes.findIndex((pane) => pane.id === slotId);
       if (paneIndex < 0) return err(`Pane ${p.paneIndex as number} could not be moved`);
       return ok({
         moved: true,
-        workspaceId: target.id,
+        workspaceId: moved.id,
         paneIndex,
         paneNumber:
           computePaneNumbers(moved.panes).get(activeLayer(moved.panes[paneIndex]).id) ?? null,

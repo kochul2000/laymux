@@ -150,6 +150,42 @@ const defaultWorkspace: Workspace = {
   ],
 };
 
+export type WorkspaceDropPlacement = "into" | "before" | "after";
+
+function insertIntoLargestPane(panes: WorkspacePane[], moved: WorkspacePane): WorkspacePane[] {
+  // 대상의 가장 큰 pane 을 반으로 나눠 그 자리에 옮겨온 pane 을 둔다.
+  //    (splitPane 과 같은 기하학: 더 긴 축을 따라 절반으로 가른다.)
+  let hostIdx = 0;
+  let hostArea = -1;
+  panes.forEach((p, i) => {
+    const area = p.w * p.h;
+    if (area > hostArea) {
+      hostArea = area;
+      hostIdx = i;
+    }
+  });
+  const host = panes[hostIdx];
+  const splitVertical = host.w >= host.h; // 가로가 더 길면 좌우로 분할
+  let hostSlot: Pick<WorkspacePane, "x" | "y" | "w" | "h">;
+  let movedSlot: Pick<WorkspacePane, "x" | "y" | "w" | "h">;
+  if (splitVertical) {
+    const halfW = host.w / 2;
+    hostSlot = { x: host.x, y: host.y, w: halfW, h: host.h };
+    movedSlot = { x: host.x + halfW, y: host.y, w: halfW, h: host.h };
+  } else {
+    const halfH = host.h / 2;
+    hostSlot = { x: host.x, y: host.y, w: host.w, h: halfH };
+    movedSlot = { x: host.x, y: host.y + halfH, w: host.w, h: halfH };
+  }
+
+  // 슬롯 통째(모든 레이어)를 옮긴다(ADR-0297).
+  const movedPane: WorkspacePane = { ...moved, ...movedSlot };
+  const newTargetPanes = panes.map((p, i) => (i === hostIdx ? { ...p, ...hostSlot } : p));
+  newTargetPanes.splice(hostIdx + 1, 0, movedPane);
+
+  return newTargetPanes;
+}
+
 export interface PendingWorkspaceClose {
   id: string;
   name: string;
@@ -230,13 +266,13 @@ interface WorkspaceState {
     workspaceId?: string,
   ) => void;
   swapPanes: (srcIndex: number, tgtIndex: number, workspaceId?: string) => void;
-  /**
-   * 드래그한 pane 을 다른 워크스페이스로 이동한다 (issue #380).
-   * 소스 워크스페이스에서 제거(공간은 인접 pane 이 흡수, removePane 과 동일)하고
-   * 대상 워크스페이스의 가장 큰 pane 을 반으로 분할해 그 자리에 옮겨온 pane 을 둔다.
-   * pane id 와 view 설정은 보존된다. 소스가 1개뿐이면(빈 워크스페이스 방지) 무시.
-   */
-  movePaneToWorkspace: (paneId: string, targetWorkspaceId: string) => void;
+  /** Move a whole slot into a workspace, or into a new workspace beside the anchor. */
+  movePaneToWorkspace: (
+    paneId: string,
+    anchorId: string,
+    placement?: WorkspaceDropPlacement,
+    displayOrder?: string[],
+  ) => Workspace | null;
   /**
    * Move a layer to slot `targetSlotId` of its owning workspace (ADR-0297).
    * `index` is the position among the target's other layers (default: after
@@ -614,62 +650,48 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     }));
   },
 
-  movePaneToWorkspace: (paneId, targetWorkspaceId) => {
-    const { workspaces } = get();
-    // An exact slot id wins over a layer id anywhere (ADR-0297).
+  movePaneToWorkspace: (paneId, anchorId, placement = "into", displayOrder) => {
+    const { workspaces, pendingWorkspaceCloses, workspaceDisplayOrder } = get();
     const source =
       workspaces.find((w) => w.panes.some((p) => p.id === paneId)) ??
       workspaces.find((w) => findSlotIndex(w.panes, paneId) >= 0);
-    const target = workspaces.find((w) => w.id === targetWorkspaceId);
-    if (!source || !target) return;
-    // 같은 워크스페이스로의 이동은 무의미하고, 소스를 비우는 이동은 막는다.
-    if (source.id === target.id) return;
-    if (source.panes.length <= 1) return;
+    const anchor = workspaces.find((w) => w.id === anchorId);
+    if (
+      !source ||
+      !anchor ||
+      pendingWorkspaceCloses.some((p) => p.id === anchorId || p.id === source.id)
+    )
+      return null;
+    if (placement === "into" && source === anchor) return null;
 
-    const srcIndex = findSlotIndex(source.panes, paneId);
-    const moved = source.panes[srcIndex];
-
-    // 1) 소스에서 제거 — removePane 과 동일하게 인접 pane 이 공간을 흡수한다.
-    const newSourcePanes = removePaneAndRedistribute(source.panes, srcIndex);
-    if (!newSourcePanes) return;
-
-    // 2) 대상의 가장 큰 pane 을 반으로 나눠 그 자리에 옮겨온 pane 을 둔다.
-    //    (splitPane 과 같은 기하학: 더 긴 축을 따라 절반으로 가른다.)
-    let hostIdx = 0;
-    let hostArea = -1;
-    target.panes.forEach((p, i) => {
-      const area = p.w * p.h;
-      if (area > hostArea) {
-        hostArea = area;
-        hostIdx = i;
-      }
-    });
-    const host = target.panes[hostIdx];
-    const splitVertical = host.w >= host.h; // 가로가 더 길면 좌우로 분할
-    let hostSlot: Pick<WorkspacePane, "x" | "y" | "w" | "h">;
-    let movedSlot: Pick<WorkspacePane, "x" | "y" | "w" | "h">;
-    if (splitVertical) {
-      const halfW = host.w / 2;
-      hostSlot = { x: host.x, y: host.y, w: halfW, h: host.h };
-      movedSlot = { x: host.x + halfW, y: host.y, w: halfW, h: host.h };
-    } else {
-      const halfH = host.h / 2;
-      hostSlot = { x: host.x, y: host.y, w: host.w, h: halfH };
-      movedSlot = { x: host.x, y: host.y + halfH, w: host.w, h: halfH };
+    const index = findSlotIndex(source.panes, paneId);
+    const moved = source.panes[index];
+    const full = { x: 0, y: 0, w: 1, h: 1 };
+    const remaining =
+      source.panes.length === 1
+        ? [makeSlot(generateId("pane"), full, { type: "EmptyView" })]
+        : removePaneAndRedistribute(source.panes, index);
+    if (!remaining) return null;
+    const updated = workspaces.map((ws) => (ws === source ? { ...ws, panes: remaining } : ws));
+    if (placement === "into") {
+      const target = { ...anchor, panes: insertIntoLargestPane(anchor.panes, moved) };
+      set({ workspaces: updated.map((ws) => (ws === anchor ? target : ws)) });
+      return target;
     }
 
-    // 슬롯 통째(모든 레이어)를 옮긴다(ADR-0297).
-    const movedPane: WorkspacePane = { ...moved, ...movedSlot };
-    const newTargetPanes = target.panes.map((p, i) => (i === hostIdx ? { ...p, ...hostSlot } : p));
-    newTargetPanes.splice(hostIdx + 1, 0, movedPane);
-
-    set((state) => ({
-      workspaces: state.workspaces.map((w) => {
-        if (w.id === source.id) return { ...w, panes: newSourcePanes };
-        if (w.id === target.id) return { ...w, panes: newTargetPanes };
-        return w;
-      }),
-    }));
+    const target = {
+      id: generateId("ws"),
+      name: ensureUniqueName("Workspace", workspaces),
+      panes: [{ ...moved, ...full }],
+    };
+    const order = [
+      ...new Set([...(displayOrder ?? workspaceDisplayOrder), ...workspaces.map((ws) => ws.id)]),
+    ];
+    const offset = placement === "after" ? 1 : 0;
+    order.splice(order.indexOf(anchorId) + offset, 0, target.id);
+    updated.splice(workspaces.indexOf(anchor) + offset, 0, target);
+    set({ workspaces: updated, workspaceDisplayOrder: order });
+    return target;
   },
 
   moveLayer: (layerId, targetSlotId, index) => {

@@ -42,6 +42,20 @@ describe("WorkspaceArea", () => {
     }));
   });
 
+  it("keeps the mounted layer DOM when its slot moves to an unvisited workspace", () => {
+    const store = useWorkspaceStore.getState();
+    store.addWorkspace("Target", store.layouts[0].id);
+    const [source, target] = useWorkspaceStore.getState().workspaces;
+    const slot = source.panes[0];
+    render(<WorkspaceArea />);
+    const box = screen.getByTestId("workspace-pane-0");
+    act(() => store.movePaneToWorkspace(slot.id, target.id));
+    expect(document.querySelector('[data-layer-id="' + slot.activeLayerId + '"]')).toBe(box);
+    expect(box).not.toBeVisible();
+    act(() => store.setActiveWorkspace(target.id));
+    expect(box).toBeVisible();
+  });
+
   it("renders workspace area container", () => {
     render(<WorkspaceArea />);
     expect(screen.getByTestId("workspace-area")).toBeInTheDocument();
@@ -248,8 +262,7 @@ describe("WorkspaceArea", () => {
 
     const box = document.querySelector(`[data-layer-id='${requestedLayerId}']`) as HTMLElement;
     expect(box).not.toBeNull();
-    // The grid container of the background workspace stays display:none.
-    expect((box.parentElement as HTMLElement).style.display).toBe("none");
+    expect(box).not.toBeVisible();
     expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(ws1.id);
 
     act(() => release());

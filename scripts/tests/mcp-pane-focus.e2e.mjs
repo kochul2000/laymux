@@ -440,6 +440,43 @@ print(s)`;
     workspace_id: destination.workspace.id,
   });
   await tool("remove_pane", { pane_id: bgLayer.id, layer_id: bgLayer.id });
+  // 같은 레이어 DOM과 PTY 세대를 유지한 채 기존/신규 배치를 왕복한다.
+  const terminalState = async () =>
+    page.evaluate(async (id) => {
+      const { useTerminalStore } =
+        await import("/src/stores/terminal-store.ts");
+      const instance = useTerminalStore
+        .getState()
+        .instances.find((t) => t.id === "terminal-" + id);
+      return {
+        generation: instance?.generation,
+        ready: instance?.sessionReady,
+        workspace: instance?.workspaceId,
+      };
+    }, bgSplit.id);
+  const beforeMove = await terminalState();
+  assert.ok(beforeMove.ready && beforeMove.generation != null);
+  const layerBox = await page
+    .getByTestId("terminal-xterm-host-" + bgSplit.terminalId)
+    .elementHandle({timeout: 5000});
+  for (const placement of ["before", "after"]) {
+    const moved = await tool("move_pane_to_workspace", {
+      pane_id: bgSplit.id,
+      workspace_id: destination.workspace.id,
+      placement,
+    });
+    createdIds.push(moved.workspaceId);
+    assert.equal(moved.totalPanes, 1);
+    assert.equal(moved.paneIndex, 0);
+    await unchanged("새 워크스페이스 배치 " + placement, owner);
+    const state = await terminalState();
+    assert.deepEqual(state, { ...beforeMove, workspace: moved.workspaceId });
+    assert.ok(await layerBox.evaluate((el) => el.isConnected));
+  }
+  await tool("move_pane_to_workspace", {
+    pane_id: bgSplit.id,
+    workspace_id: background.workspace.id,
+  });
   await unchanged(
     "background stable-id creation, rearrangement, movement and cleanup",
     owner,

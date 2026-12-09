@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useGridStore } from "@/stores/grid-store";
 import { useDockStore } from "@/stores/dock-store";
@@ -53,99 +53,82 @@ export function WorkspaceArea() {
     setMountedWsIds(new Set([...mountedWsIds, ...unmountedWsIds]));
   }
 
+  // A moved layer keeps its mounted box even in a never-visited destination.
+  // That destination's unrelated panes still follow lazy activation.
+  const [mountedLayers, setMountedLayers] = useState<Set<string>>(() => new Set());
+  const backgrounds = useMemo(
+    () =>
+      workspaces
+        .filter((ws) => ws.id !== activeWorkspaceId)
+        .map((ws) => {
+          const panes = ws.panes.flatMap((slot) => {
+            const layers = slot.layers.filter(
+              (layer) =>
+                !evictedPaneIds.has(layer.id) &&
+                (mountedWsIds.has(ws.id) || mountedLayers.has(layer.id)),
+            );
+            if (layers.length === 0) return [];
+            return layers.length === slot.layers.length ? [slot] : [{ ...slot, layers }];
+          });
+          return { workspaceId: ws.id, workspaceName: ws.name, panes };
+        }),
+    [workspaces, activeWorkspaceId, evictedPaneIds, mountedWsIds, mountedLayers],
+  );
+  const ws = workspaces.find((w) => w.id === activeWorkspaceId);
+  const liveLayers = new Set(
+    [...(ws?.panes ?? []), ...backgrounds.flatMap((group) => group.panes)].flatMap((slot) =>
+      slot.layers.map((layer) => layer.id),
+    ),
+  );
+  if (
+    liveLayers.size !== mountedLayers.size ||
+    [...liveLayers].some((id) => !mountedLayers.has(id))
+  ) {
+    setMountedLayers(liveLayers);
+  }
+  if (!ws) return null;
+  const indexMap = new Map(ws.panes.map((p, i) => [p.id, i]));
+  const idxOf = (paneId: string) => indexMap.get(paneId) ?? -1;
   return (
-    <div data-testid="workspace-area" className="relative h-full w-full">
-      {workspaces.map((ws) => {
-        const isActive = ws.id === activeWorkspaceId;
-        if (!mountedWsIds.has(ws.id)) return null;
-        // Only background workspaces may have panes evicted; the active workspace
-        // always renders in full so the user never sees a blanked-out pane.
-        // Eviction is per content layer (ADR-0297); a slot whose layers were all
-        // evicted renders nothing.
-        const renderedPanes =
-          isActive || evictedPaneIds.size === 0
-            ? ws.panes
-            : ws.panes
-                .map((p) =>
-                  p.layers.some((layer) => evictedPaneIds.has(layer.id))
-                    ? { ...p, layers: p.layers.filter((layer) => !evictedPaneIds.has(layer.id)) }
-                    : p,
-                )
-                .filter((p) => p.layers.length > 0);
-        const indexMap = new Map(ws.panes.map((p, i) => [p.id, i]));
-        const idxOf = (paneId: string) => indexMap.get(paneId) ?? -1;
-        return (
-          <PaneGrid
-            key={ws.id}
-            panes={renderedPanes}
-            isActive={isActive}
-            showPaneNumbers
-            containerClassName="absolute inset-0"
-            containerStyle={{ display: isActive ? undefined : "none" }}
-            testIdFn={(_pane, i) => (isActive ? `workspace-pane-${i}` : undefined)}
-            isFocused={(paneId) =>
-              isActive && focusedPaneIndex === idxOf(paneId) && focusedDock === null
-            }
-            onPaneFocus={(paneId) => {
-              // 포커스 변경만 기록한다. 알림 해제는 focusedPaneIndex 변화를 감지하는
-              // AppLayout 의 자동 해제 effect 가 입력 종류와 무관하게 처리한다 (ADR 0010).
-              focusWorkspacePane(ws.id, idxOf(paneId));
-            }}
-            onSetPaneView={
-              isActive
-                ? (paneId, config, layerId) => setPaneView(idxOf(paneId), config, layerId)
-                : undefined
-            }
-            onSplitPane={isActive ? (paneId, dir) => splitPane(idxOf(paneId), dir) : undefined}
-            onRemovePane={
-              isActive ? (paneId, layerId) => removePane(idxOf(paneId), layerId) : undefined
-            }
-            onStackPane={
-              isActive
-                ? (paneId, index) => stackPaneAt(idxOf(paneId), undefined, undefined, index)
-                : undefined
-            }
-            onActivateLayer={(_paneId, layerId) => {
-              activatePaneLayer(ws.id, layerId);
-            }}
-            onMoveLayer={
-              isActive
-                ? (layerId, targetPaneId, index) => {
-                    moveLayerTo(layerId, targetPaneId, index);
-                  }
-                : undefined
-            }
-            onExtractLayer={
-              isActive
-                ? (layerId, direction) => {
-                    extractLayerToSplit(layerId, direction);
-                  }
-                : undefined
-            }
-            onMergeSlot={
-              isActive
-                ? (srcPaneId, tgtPaneId) => {
-                    mergeSlotIntoStack(srcPaneId, tgtPaneId);
-                  }
-                : undefined
-            }
-            onSwapPanes={
-              isActive
-                ? (srcPaneId, tgtPaneId) => swapPanes(idxOf(srcPaneId), idxOf(tgtPaneId))
-                : undefined
-            }
-            getCwdDefaults={resolveCwdDefaults}
-            isHoveredOverride={
-              isActive && automationHoverIndex !== null
-                ? (paneId) => automationHoverIndex === idxOf(paneId)
-                : undefined
-            }
-            workspaceId={ws.id}
-            workspaceName={ws.name}
-            location="workspace"
-          />
-        );
-      })}
-    </div>
+    <PaneGrid
+      containerTestId="workspace-area"
+      backgroundWorkspaces={backgrounds}
+      panes={ws.panes}
+      showPaneNumbers
+      containerClassName="relative h-full w-full"
+      testIdFn={(_pane, i) => `workspace-pane-${i}`}
+      isFocused={(paneId) => focusedPaneIndex === idxOf(paneId) && focusedDock === null}
+      onPaneFocus={(paneId) => {
+        // 포커스 변경만 기록한다. 알림 해제는 focusedPaneIndex 변화를 감지하는
+        // AppLayout 의 자동 해제 effect 가 입력 종류와 무관하게 처리한다 (ADR 0010).
+        focusWorkspacePane(ws.id, idxOf(paneId));
+      }}
+      onSetPaneView={(paneId, config, layerId) => setPaneView(idxOf(paneId), config, layerId)}
+      onSplitPane={(paneId, dir) => splitPane(idxOf(paneId), dir)}
+      onRemovePane={(paneId, layerId) => removePane(idxOf(paneId), layerId)}
+      onStackPane={(paneId, index) => stackPaneAt(idxOf(paneId), undefined, undefined, index)}
+      onActivateLayer={(_paneId, layerId) => {
+        activatePaneLayer(ws.id, layerId);
+      }}
+      onMoveLayer={(layerId, targetPaneId, index) => {
+        moveLayerTo(layerId, targetPaneId, index);
+      }}
+      onExtractLayer={(layerId, direction) => {
+        extractLayerToSplit(layerId, direction);
+      }}
+      onMergeSlot={(srcPaneId, tgtPaneId) => {
+        mergeSlotIntoStack(srcPaneId, tgtPaneId);
+      }}
+      onSwapPanes={(srcPaneId, tgtPaneId) => swapPanes(idxOf(srcPaneId), idxOf(tgtPaneId))}
+      getCwdDefaults={resolveCwdDefaults}
+      isHoveredOverride={
+        automationHoverIndex !== null
+          ? (paneId) => automationHoverIndex === idxOf(paneId)
+          : undefined
+      }
+      workspaceId={ws.id}
+      workspaceName={ws.name}
+      location="workspace"
+    />
   );
 }
