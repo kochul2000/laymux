@@ -12,7 +12,7 @@ async function api(route, method = "GET", body) {
     body: body && JSON.stringify(body),
   });
   const result = await response.json();
-  assert.ok(response.ok, JSON.stringify(result));
+  assert.ok(response.ok && result.success !== false, JSON.stringify(result));
   return result;
 }
 const { instance } = await api("/health");
@@ -66,7 +66,12 @@ try {
   await api("/workspaces/active", "POST", { id: src });
   const initial = (await api("/workspaces/active")).workspace.panes[0];
   const layers = [initial.id];
-  for (const viewType of ["MemoView", "MemoView", "TerminalView"]) {
+  for (const viewType of [
+    "MemoView",
+    "TerminalView",
+    "MemoView",
+    "TerminalView",
+  ]) {
     const { newPane } = await api("/panes/stack", "POST", {
       paneId: initial.id,
       viewType,
@@ -81,6 +86,11 @@ try {
     tabs((await api("/workspaces/active")).workspace);
   const slot = page.getByTestId("workspace-pane-0");
   const activeTab = layers.at(-1);
+  await slot.getByTestId("pane-stack-tab-" + activeTab).click();
+  const originalOrder = await currentTabs();
+  const afterGrip = originalOrder.filter(
+    (id) => id !== initial.id && id !== activeTab,
+  );
   const host = await page
     .getByTestId("terminal-xterm-host-terminal-" + activeTab)
     .elementHandle({ timeout: 15000 });
@@ -93,7 +103,10 @@ try {
     anchor,
     "into",
   );
-  assert.deepEqual(await currentTabs(), layers.slice(1));
+  assert.deepEqual(
+    await currentTabs(),
+    originalOrder.filter((id) => id !== initial.id),
+  );
   assert.deepEqual(
     tabs((await state()).workspaces.find((ws) => ws.id === dst)),
     [initial.id],
@@ -109,15 +122,44 @@ try {
     afterOne.workspaceDisplayOrder.indexOf(solo.id) + 1,
     afterOne.workspaceDisplayOrder.indexOf(dst),
   );
-  assert.deepEqual(await currentTabs(), layers.slice(1, 3));
+  assert.deepEqual(await currentTabs(), afterGrip);
   assert.ok(await host.evaluate((el) => el.isConnected));
+
+  // 아래 바의 제목 자체를 끌어도 현재 탭 하나만 움직인다.
+  const lowerTitleTab = layers[2];
+  await slot.getByTestId("pane-stack-tab-" + lowerTitleTab).click();
+  await page.evaluate(async (id) => {
+    const { handleLxMessage } = await import("/src/lib/tauri-api.ts");
+    const reply = await handleLxMessage(
+      JSON.stringify({
+        action: "set-tab-title",
+        terminal_id: "terminal-" + id,
+        title: "코드 리뷰",
+      }),
+    );
+    if (!reply.success) throw new Error(reply.error);
+  }, lowerTitleTab);
+  await drag(
+    slot.getByTestId("terminal-pinned-info-title-terminal-" + lowerTitleTab),
+    anchor,
+    "into",
+  );
+  const retained = afterGrip.filter((id) => id !== lowerTitleTab);
+  assert.deepEqual(await currentTabs(), retained);
+  assert.ok(
+    tabs((await state()).workspaces.find((ws) => ws.id === dst)).includes(
+      lowerTitleTab,
+    ),
+  );
 
   await drag(slot.getByTestId("pane-stack-drag-all"), anchor, "after");
   const afterAll = await state();
-  const entire = afterAll.workspaces.find((ws) => ids(ws).includes(layers[1]));
+  const entire = afterAll.workspaces.find((ws) =>
+    ids(ws).includes(retained[0]),
+  );
   assert.ok(entire);
   created.push(entire.id);
-  assert.deepEqual(ids(entire), layers.slice(1, 3));
+  assert.deepEqual(ids(entire), retained);
   assert.equal(entire.panes[0].slotId, entire.panes[1].slotId);
   assert.equal(
     afterAll.workspaceDisplayOrder.indexOf(entire.id),
@@ -125,7 +167,7 @@ try {
   );
   assert.deepEqual(await currentTabs(), []);
   console.log(
-    "실제 탭 제목·현재 탭 그립·전체 스택 핸들 드롭과 터미널 DOM 보존 통과",
+    "위·아래 제목, 현재 탭 그립, 전체 스택 핸들 드롭과 터미널 DOM 보존 통과",
   );
 } finally {
   await page.mouse.up().catch(() => {});
