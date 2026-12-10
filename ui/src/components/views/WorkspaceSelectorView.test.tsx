@@ -2903,8 +2903,10 @@ describe("WorkspaceSelectorView", () => {
 
     // jsdom dataTransfer 스텁: types/getData/dropEffect 지원.
     const makePaneDataTransfer = (paneId: string) => ({
-      types: [PANE_DND_MIME],
-      data: { [PANE_DND_MIME]: paneId } as Record<string, string>,
+      get types() {
+        return Object.keys(this.data);
+      },
+      data: (paneId ? { [PANE_DND_MIME]: paneId } : {}) as Record<string, string>,
       getData(type: string) {
         return this.data[type] ?? "";
       },
@@ -3005,6 +3007,30 @@ describe("WorkspaceSelectorView", () => {
         expect(useSettingsStore.getState().workspaceSelector.sortOrder).toBe("manual");
       }
       expect(anchor.querySelector("[data-pane-drop]")).toBeNull();
+    });
+
+    it("목록의 비활성 탭 행을 마지막 여백에 드롭하면 그 탭만 새 워크스페이스에 담는다", () => {
+      const { srcId } = setup();
+      const store = useWorkspaceStore.getState();
+      const base = store.getActiveWorkspace()!.panes[0];
+      const activeId = store.stackPane(0, { type: "MemoView" })!;
+      render(<WorkspaceSelectorView />);
+      const dataTransfer = makePaneDataTransfer("");
+      fireEvent.dragStart(screen.getByTestId("pane-row-" + base.activeLayerId), { dataTransfer });
+      expect(dataTransfer.types).toEqual(["application/x-laymux-layer"]);
+      const tail = screen.getByTestId("workspace-list-tail");
+      fireEvent.dragOver(tail, { dataTransfer });
+      fireEvent.drop(tail, { dataTransfer });
+      const after = useWorkspaceStore.getState();
+      expect(
+        after.workspaces.find((ws) => ws.id === srcId)!.panes[0].layers.map((l) => l.id),
+      ).toEqual([activeId]);
+      expect(
+        after
+          .getOrderedWorkspaces()
+          .at(-1)!
+          .panes.map((slot) => slot.layers),
+      ).toEqual([base.layers]);
     });
 
     it("does nothing when dropping a pane back onto its own (source) workspace", () => {
