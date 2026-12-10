@@ -84,7 +84,8 @@ export function WorkspaceArea() {
     liveLayers.size !== mountedLayers.size ||
     [...liveLayers].some((id) => !mountedLayers.has(id))
   ) {
-    setMountedLayers(liveLayers);
+    const surviving = [...mountedLayers].filter((id) => liveLayers.has(id));
+    setMountedLayers(new Set([...surviving, ...liveLayers]));
   }
   if (!ws) return null;
   const indexMap = new Map(ws.panes.map((p, i) => [p.id, i]));
@@ -93,6 +94,7 @@ export function WorkspaceArea() {
     <PaneGrid
       containerTestId="workspace-area"
       backgroundWorkspaces={backgrounds}
+      layerMountOrder={mountedLayers}
       panes={ws.panes}
       showPaneNumbers
       containerClassName="relative h-full w-full"

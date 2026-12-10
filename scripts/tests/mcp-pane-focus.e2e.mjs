@@ -472,6 +472,27 @@ print(s)`;
     const state = await terminalState();
     assert.deepEqual(state, { ...beforeMove, workspace: moved.workspaceId });
     assert.ok(await layerBox.evaluate((el) => el.isConnected));
+    const actualGroup = await page.evaluate(async ({ id, oldGroup }) => {
+      const { onSyncBranch, handleLxMessage } = await import("/src/lib/tauri-api.ts");
+      let received;
+      const event = new Promise((resolve) => { received = resolve; });
+      const unlisten = await onSyncBranch((payload) => {
+        if (payload.terminalId === id && payload.branch === "pane-move-e2e") received(payload.groupId);
+      });
+      let timeout;
+      try {
+        await handleLxMessage(JSON.stringify({
+          action: "sync-branch", terminal_id: id, group_id: oldGroup, branch: "pane-move-e2e",
+        }));
+        return await Promise.race([event, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("lx 그룹 이벤트 시간 초과")), 5000);
+        })]);
+      } finally {
+        clearTimeout(timeout);
+        unlisten();
+      }
+    }, { id: bgSplit.terminalId, oldGroup: background.workspace.id });
+    assert.equal(actualGroup, moved.workspaceId);
   }
   await tool("move_pane_to_workspace", {
     pane_id: bgSplit.id,
@@ -673,6 +694,16 @@ print(s)`;
     window.__mcpWorkspaceEvents = [];
   });
   const shiftedOwner = await snapshot();
+  const inserted = await tool("move_pane_to_workspace", {
+    pane_id: bgSplit.id,
+    workspace_id: workspace.id,
+  });
+  const focusedIndex = await page.evaluate(async () => {
+    const { useGridStore } = await import("/src/stores/grid-store.ts");
+    return useGridStore.getState().focusedPaneIndex;
+  });
+  assert.ok(inserted.paneIndex < focusedIndex);
+  await unchanged("백그라운드 pane 삽입 중 입력 포커스 보존", shiftedOwner, true);
   await tool("split_pane", { pane_index: 0, direction: "horizontal", profile });
   await unchanged(
     "split before focused slot preserves input identity",

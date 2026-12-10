@@ -46,6 +46,7 @@ export interface PaneGridProps {
     workspaceName: string;
     panes: GridPane[];
   }>;
+  layerMountOrder?: ReadonlySet<string>;
   /** Generates data-testid for each pane. */
   testIdFn: (pane: GridPane, index: number) => string | undefined;
 
@@ -121,6 +122,7 @@ export interface PaneGridProps {
 
 export function PaneGrid({
   backgroundWorkspaces,
+  layerMountOrder,
   panes,
   testIdFn,
   isFocused,
@@ -160,7 +162,7 @@ export function PaneGrid({
   // id keeps a terminal mounted when its layer is activated, reordered or moved.
   const boxes = useMemo(() => {
     const groups = [{ workspaceId, workspaceName, panes }, ...(backgroundWorkspaces ?? [])];
-    return groups.flatMap((group, groupIndex) => {
+    const layers = groups.flatMap((group, groupIndex) => {
       const paneNumbers = showPaneNumbers ? computePaneNumbers(group.panes) : null;
       return group.panes.flatMap((slot, slotIndex) => {
         const activeIndex = activeLayerIndex(slot);
@@ -175,7 +177,12 @@ export function PaneGrid({
         }));
       });
     });
-  }, [panes, workspaceId, workspaceName, backgroundWorkspaces, showPaneNumbers]);
+    // 슬롯 위치는 좌표로 정한다. 기존 DOM 형제의 순서를 유지해야 백그라운드
+    // 레이어 삽입 시 브라우저가 입력 중인 textarea를 떼었다 붙이지 않는다.
+    if (!layerMountOrder) return layers;
+    const byId = new Map(layers.map((box) => [box.layer.id, box]));
+    return Array.from(layerMountOrder, (id) => byId.get(id)).filter((box) => box !== undefined);
+  }, [panes, workspaceId, workspaceName, backgroundWorkspaces, showPaneNumbers, layerMountOrder]);
   const revealed = useMemo(() => {
     const paneIds = new Set<string>();
     for (const { layer } of boxes) {

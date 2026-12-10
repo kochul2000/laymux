@@ -975,7 +975,7 @@ OSC 7은 일부 셸(예: PowerShell의 `prompt` 함수)이 프롬프트가 재�
 
 이전(2차 리뷰)에는 도착 집합을 `idle_targets` 전체로 잡았는데, 이는 "idle이면 `cd`가 항상 도착한다"는 잘못된 전제였다. PTY 부재·경로 변환 실패로 실제 `cd`가 안 나간 대상을 도착으로 오기록하면, 그 대상이 같은 경로로 재시도해도 `filter_targets_needing_cd`가 "이미 동일 CWD"로 보고 `cd`를 영구히 건너뛴다. busy(`Running`/`InteractiveApp`)로 `filter_targets_not_busy`에서 제외된 대상은 애초에 `idle_targets`에 들지 않아 도착 집합에서 자동 제외된다. `FileExplorer(WSL/순수 Linux 경로) → PowerShell` 변환 불가는 "미적용 → 상태 미갱신 → 재시도 가능"으로 처리한다(distro를 프론트에서 넘기는 enhancement는 별도 범위).
 
-**1회성 전파의 sync group 권위 소스 = `state.sync_groups` (2차 리뷰 P2, issue #293).** `resolve_propagate_source`는 그룹을 `session.config.sync_group`(stale 가능)이 아니라 멤버십의 권위 소스인 `state.sync_groups`에서 현재 그룹을 조회한다. `update_terminal_sync_group`은 `state.sync_groups` membership만 옮기고 `session.config.sync_group`은 갱신하지 않으므로, config를 읽으면 런타임에 그룹이 바뀐 터미널이 옛 그룹으로 전파되거나 no-op이 된다. 락 순서는 `terminals`(1) → `sync_groups`(10).
+**터미널 이동과 동기화 그룹.** 그룹 변경 시 카탈로그와 멤버십을 같은 임계 구역에서 갱신한다(락 순서 `terminals` → `sync_groups`). PTY 설치 전에 도착한 변경은 설치 시 적용한다. OSC와 `lx`의 기본 전파 대상은 실행 중인 터미널의 현재 그룹에서 구하며, 이미 열린 셸의 환경 변수에 남은 그룹 ID는 사용하지 않는다. 등록된 터미널이 없는 파일 탐색기 등은 호출자가 지정한 그룹을 사용한다. 명시적 대상 그룹과 전체 전파는 기존 계약을 따른다.
 
 ---
 

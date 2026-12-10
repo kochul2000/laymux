@@ -103,15 +103,16 @@ describe("WorkspaceArea stack rearrangement keeps terminal sessions (ADR-0297)",
       .getActiveWorkspace()!
       .panes[0].layers.find((layer) => layer.id === activeId)!;
     render(<WorkspaceArea />);
-    const strip = screen.getAllByTestId("pane-stack-strip")[0];
+    const strip = () =>
+      within(screen.getByTestId("workspace-pane-0")).getByTestId("pane-stack-strip");
     lifecycle.length = 0;
-    fireEvent.click(within(strip).getByTestId("pane-stack-add"));
+    fireEvent.click(within(strip()).getByTestId("pane-stack-add"));
 
     const slot = useWorkspaceStore.getState().getActiveWorkspace()!.panes[0];
     const addedId = slot.activeLayerId;
     expect(slot.layers.map((layer) => layer.id)).toEqual(["A", "L", "last", addedId]);
     expect(
-      within(screen.getAllByTestId("pane-stack-strip")[0])
+      within(strip())
         .getAllByRole("tab")
         .map((tab) => tab.getAttribute("data-testid")),
     ).toEqual(["A", "L", "last", addedId].map((id) => `pane-stack-tab-${id}`));
