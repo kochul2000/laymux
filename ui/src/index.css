@@ -2342,3 +2342,25 @@
   border-bottom: 1px solid currentColor;
   pointer-events: none;
 }
+
+.workspace-pane-drop-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--accent);
+}
+.workspace-pane-drop-line[data-pane-drop="after"] {
+  top: auto;
+  bottom: 0;
+}
+.workspace-pane-drop-line[data-pane-drop="into"] {
+  left: 9px;
+  right: 10px;
+  top: auto;
+  bottom: 4px;
+  height: 2px;
+}

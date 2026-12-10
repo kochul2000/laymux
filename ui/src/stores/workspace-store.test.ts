@@ -432,7 +432,7 @@ describe("WorkspaceStore", () => {
       }
     });
 
-    it("no-ops when the source workspace would be left empty (single pane)", () => {
+    it("leaves a fresh empty view when its only slot moves", () => {
       const { addWorkspace, layouts, workspaces } = useWorkspaceStore.getState();
       const srcId = workspaces[0].id; // single pane
       addWorkspace("Target", layouts[0].id);
@@ -445,7 +445,10 @@ describe("WorkspaceStore", () => {
       const afterSrc = useWorkspaceStore.getState().workspaces.find((w) => w.id === srcId)!;
       const afterTgt = useWorkspaceStore.getState().workspaces.find((w) => w.id === tgtId)!;
       expect(afterSrc.panes).toHaveLength(1);
-      expect(afterTgt.panes).toHaveLength(1);
+      expect(afterTgt.panes).toHaveLength(2);
+      expect(afterTgt.panes.map((pane) => pane.id)).toContain(onlyPane.id);
+      expect(afterSrc.panes[0].id).not.toBe(onlyPane.id);
+      expect(afterSrc.panes[0].layers[0].view.type).toBe("EmptyView");
     });
 
     it("no-ops when target equals source workspace", () => {

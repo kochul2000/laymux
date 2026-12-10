@@ -5211,11 +5211,26 @@ describe("pane rearrangement bridge (ADR-0298)", () => {
     expect(act("moveToWorkspace", { paneIndex: 0, workspaceId: "nope" }).success).toBe(false);
   });
 
-  it("moveToWorkspace refuses to empty the source workspace", () => {
+  it.each(["before", "after"])("moves a stack to a solo workspace %s its anchor", (placement) => {
+    const sourceId = active().id;
+    const layerId = stackOn(0);
+    const slot = active().panes[0];
+    const result = act("moveToWorkspace", { paneId: layerId, workspaceId: sourceId, placement });
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({ moved: true, paneIndex: 0, totalPanes: 1 });
+    const ordered = useWorkspaceStore.getState().getOrderedWorkspaces();
+    const index = ordered.findIndex((ws) => ws.id === sourceId);
+    expect(ordered[index + (placement === "before" ? -1 : 1)].panes).toEqual([
+      { ...slot, x: 0, y: 0, w: 1, h: 1 },
+    ]);
+    expect(active().id).toBe(sourceId);
+  });
+
+  it("moveToWorkspace supports the last pane", () => {
     useWorkspaceStore.getState().addWorkspace("Other", useWorkspaceStore.getState().layouts[0].id);
     const other = useWorkspaceStore.getState().workspaces.at(-1)!;
     while (active().panes.length > 1) act("remove", { paneIndex: 0 });
-    expect(act("moveToWorkspace", { paneIndex: 0, workspaceId: other.id }).success).toBe(false);
+    expect(act("moveToWorkspace", { paneIndex: 0, workspaceId: other.id }).success).toBe(true);
   });
 });
 

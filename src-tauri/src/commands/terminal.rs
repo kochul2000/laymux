@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
@@ -18,7 +18,7 @@ use crate::pty_geometry::{self, TerminalGeometryCapabilities};
 use crate::pty_trace;
 use crate::remote_server::{begin_human_control_operation, HumanControlOrigin, HumanControlPermit};
 use crate::state::AppState;
-use crate::terminal::{InitialExecutionHost, TerminalConfig, TerminalSession};
+use crate::terminal::{InitialExecutionHost, SyncGroup, TerminalConfig, TerminalSession};
 use crate::terminal_output;
 use crate::terminal_protocol::encode_terminal_input;
 
@@ -893,6 +893,17 @@ pub(crate) async fn create_terminal_session_inner(
             let _ = pty_handle.detach_for_reconnect();
             return Err("Terminal changed during reconnect".into());
         }
+    }
+    let pending_group = match state.pending_terminal_groups.lock_or_err() {
+        Ok(mut pending) => pending.remove(&id),
+        Err(error) => {
+            drop(ptys);
+            drop(groups);
+            drop(terminals);
+            return Err(terminate_uninstalled_pty(&pty_handle, error.to_string()));
+        }
+    };
+    if reconnect_generation.is_some() {
         // Keep all existing hook/task/title state. The adopting OSC gate opens
         // below only after this swap, so missed facts update the retained state.
         if let Some(mut previous) = terminals.remove(&id) {
@@ -902,6 +913,9 @@ pub(crate) async fn create_terminal_session_inner(
             session = previous;
         }
     }
+    install_terminal_sync_group(&mut groups, &mut session, pending_group);
+    let sync_group = session.config.sync_group.clone();
+    result.config.sync_group.clone_from(&sync_group);
     terminals.insert(id.clone(), session);
     // Only a create that actually produced a terminal uses up this id's one
     // adoption chance; a failed attempt may still adopt on retry. Leaf lock.
@@ -919,12 +933,6 @@ pub(crate) async fn create_terminal_session_inner(
         .lock_or_err()
         .ok()
         .and_then(|mut callbacks| callbacks.insert(id.clone(), registered_callback_state));
-    if !sync_group.is_empty() {
-        groups
-            .entry(sync_group.clone())
-            .or_insert_with(|| crate::terminal::SyncGroup::new(sync_group.clone()))
-            .add_terminal(id.clone());
-    }
     drop(ptys);
     drop(groups);
 
@@ -1635,6 +1643,10 @@ pub(crate) fn close_terminal_session_inner(
         id,
     )?;
 
+    state
+        .pending_terminal_groups
+        .lock_or_recover_for_discard("closing pending terminal group")
+        .remove(id);
     let Some(session) = terminals.remove(id) else {
         drop(terminals);
         if let Some(retirement) = output_retirement {
@@ -1958,13 +1970,6 @@ pub fn propagate_cwd_once(
 /// - 세션은 있으나 CWD 가 없거나 빈 문자열 → `Ok(None)` (전파 no-op)
 /// - 그 외 → `Ok(Some((cwd, sync_group)))`
 ///
-/// P2(issue #293): sync group 은 `session.config.sync_group` 이 아니라 멤버십의
-/// 권위 소스인 `state.sync_groups` 에서 현재 그룹을 조회한다. `update_terminal_sync_group`
-/// 은 `state.sync_groups` membership 만 옮기고 `session.config.sync_group` 은 갱신하지
-/// 않으므로, config 를 읽으면 런타임에 그룹이 바뀐 터미널이 stale 한 옛 그룹으로
-/// 전파되거나 no-op 이 된다. 권위 소스를 단일화(sync_groups 조회)해 stale 위험을 없앤다.
-///
-/// 락 순서: `terminals`(1) → `sync_groups`(8) (state.rs Lock ordering 준수).
 fn resolve_propagate_source(
     state: &AppState,
     terminal_id: &str,
@@ -2001,33 +2006,53 @@ pub fn update_terminal_sync_group(
     new_group: String,
     state: State<Arc<AppState>>,
 ) -> Result<(), String> {
+    set_terminal_sync_group(&state, &terminal_id, &new_group)
+}
+
+fn set_terminal_sync_group(state: &AppState, id: &str, new_group: &str) -> Result<(), String> {
+    let mut terminals = state.terminals.lock_or_err()?;
+    let Some(session) = terminals.get_mut(id) else {
+        // 생성이 끝날 때까지 미설치 터미널을 동기화 대상으로 공개하지 않는다.
+        state
+            .pending_terminal_groups
+            .lock_or_err()?
+            .insert(id.to_owned(), new_group.to_owned());
+        return Ok(());
+    };
     let mut groups = state.sync_groups.lock_or_err()?;
-
-    // Remove from all existing groups
-    let empty_groups: Vec<String> = groups
-        .iter_mut()
-        .filter_map(|(name, group)| {
-            group.remove_terminal(&terminal_id);
-            if group.terminal_ids.is_empty() {
-                Some(name.clone())
-            } else {
-                None
+    if session.config.sync_group != new_group {
+        if let Some(old) = groups.get_mut(&session.config.sync_group) {
+            old.remove_terminal(id);
+            if old.terminal_ids.is_empty() {
+                groups.remove(&session.config.sync_group);
             }
-        })
-        .collect();
-    for name in empty_groups {
-        groups.remove(&name);
+        }
+        session.config.sync_group = new_group.to_owned();
     }
-
-    // Add to new group (if non-empty)
-    if !new_group.is_empty() {
-        groups
-            .entry(new_group.clone())
-            .or_insert_with(|| crate::terminal::SyncGroup::new(new_group))
-            .add_terminal(terminal_id);
-    }
-
+    add_sync_group_member(&mut groups, session);
     Ok(())
+}
+
+// 호출자는 카탈로그와 그룹 락을 함께 잡고 있다. 재연결 시 session은 기존 카탈로그의 세션이다.
+fn install_terminal_sync_group(
+    groups: &mut HashMap<String, SyncGroup>,
+    session: &mut TerminalSession,
+    pending_group: Option<String>,
+) {
+    if let Some(pending) = pending_group {
+        session.config.sync_group = pending;
+    }
+    add_sync_group_member(groups, session);
+}
+
+fn add_sync_group_member(groups: &mut HashMap<String, SyncGroup>, session: &TerminalSession) {
+    let name = &session.config.sync_group;
+    if !name.is_empty() {
+        groups
+            .entry(name.clone())
+            .or_insert_with(|| SyncGroup::new(name.clone()))
+            .add_terminal(session.id.clone());
+    }
 }
 
 /// Holds a terminal's output for the OSC pass until the terminal is
@@ -2185,17 +2210,6 @@ impl TerminalOscPass {
         // ── Unified OSC processing loop ──
         // Single pass: parse all OSC sequences, match against presets, dispatch actions,
         // and emit structured events. Replaces the old per-code extraction blocks.
-        let sync_group = {
-            if let Ok(terms) = state_for_pty.terminals.lock_or_err() {
-                terms
-                    .get(&terminal_id)
-                    .map(|s| s.config.sync_group.clone())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            }
-        };
-
         let mut events = Vec::new();
         if let Ok(mut stream) = self.stream.lock_or_err() {
             stream.push(data, epoch, |event, epoch| events.push((event, epoch)));
@@ -2707,7 +2721,6 @@ impl TerminalOscPass {
                     &state_for_pty,
                     &app_clone,
                     &terminal_id,
-                    &sync_group,
                     &hook.action,
                     &event,
                 );
@@ -2723,7 +2736,6 @@ fn dispatch_osc_action(
     state: &AppState,
     app: &AppHandle,
     terminal_id: &str,
-    sync_group: &str,
     action: &OscAction,
     event: &osc::OscEvent,
 ) {
@@ -2736,7 +2748,7 @@ fn dispatch_osc_action(
                 state,
                 app,
                 terminal_id,
-                sync_group,
+                "",
                 &event.data,
                 false,
                 None,
@@ -2745,13 +2757,7 @@ fn dispatch_osc_action(
         }
         OscAction::SyncBranch => {
             if let Some(branch) = osc_hooks::extract_branch_from_command(&event.data) {
-                let _ = super::ipc_dispatch::do_sync_branch(
-                    state,
-                    app,
-                    terminal_id,
-                    sync_group,
-                    &branch,
-                );
+                let _ = super::ipc_dispatch::do_sync_branch(state, app, terminal_id, "", &branch);
             }
         }
         OscAction::Notify { level } => {
@@ -3806,46 +3812,50 @@ mod tests {
 
     #[test]
     fn resolve_propagate_source_uses_current_group_after_change() {
-        // P2 회귀(issue #293): update_terminal_sync_group 으로 런타임에 그룹을 바꾸면
-        // resolve_propagate_source 는 stale 한 config 가 아니라 새 멤버십(state.sync_groups)
-        // 기준으로 새 그룹을 해석해야 한다. update_terminal_sync_group 은 session.config.sync_group
-        // 을 갱신하지 않으므로, config 를 읽던 옛 구현은 여기서 옛 그룹으로 잘못 해석했다.
-        let state = std::sync::Arc::new(AppState::new());
-        {
-            let mut terminals = state.terminals.lock().unwrap();
-            // 초기 config.sync_group 은 old-group 으로 둬, config 와 멤버십이 어긋난 상황을 만든다.
-            let config = TerminalConfig {
-                sync_group: "old-group".into(),
-                ..Default::default()
-            };
-            let mut session = TerminalSession::new("t1".into(), config);
-            session.cwd = Some("/home/user/project".into());
-            terminals.insert("t1".into(), session);
-        }
-        {
-            let mut groups = state.sync_groups.lock().unwrap();
-            let mut group = crate::terminal::SyncGroup::new("old-group".into());
-            group.add_terminal("t1".into());
-            groups.insert("old-group".into(), group);
-        }
-
-        // 런타임에 new-group 으로 이동.
-        {
-            let mut groups = state.sync_groups.lock().unwrap();
-            if let Some(g) = groups.get_mut("old-group") {
-                g.remove_terminal("t1");
-            }
-            groups.retain(|_, g| !g.terminal_ids.is_empty());
-            let mut new_group = crate::terminal::SyncGroup::new("new-group".into());
-            new_group.add_terminal("t1".into());
-            groups.insert("new-group".into(), new_group);
-        }
-
-        // config.sync_group 은 여전히 old-group 이지만, 권위 소스는 new-group.
+        let state = AppState::new();
+        let mut session = TerminalSession::new("t1".into(), TerminalConfig::default());
+        session.cwd = Some("/home/user/project".into());
+        state.terminals.lock().unwrap().insert("t1".into(), session);
+        set_terminal_sync_group(&state, "t1", "old-group").unwrap();
+        set_terminal_sync_group(&state, "t1", "new-group").unwrap();
+        let terminals = state.terminals.lock().unwrap();
+        assert_eq!(terminals["t1"].config.sync_group, "new-group");
+        drop(terminals);
+        let groups = state.sync_groups.lock().unwrap();
+        assert!(!groups.contains_key("old-group"));
+        assert_eq!(groups["new-group"].terminal_ids, ["t1"]);
+        drop(groups);
         assert_eq!(
             resolve_propagate_source(&state, "t1").unwrap(),
             Some(("/home/user/project".into(), "new-group".into()))
         );
+    }
+
+    #[test]
+    fn move_before_pty_install_uses_latest_group_even_when_ungrouped() {
+        for destination in ["new-group", ""] {
+            let state = AppState::new();
+            set_terminal_sync_group(&state, "t1", "old-group").unwrap();
+            set_terminal_sync_group(&state, "t1", destination).unwrap();
+            assert!(state.sync_groups.lock().unwrap().is_empty());
+            let mut session = TerminalSession::new(
+                "t1".into(),
+                TerminalConfig {
+                    sync_group: "old-group".into(),
+                    ..Default::default()
+                },
+            );
+            let pending = state.pending_terminal_groups.lock().unwrap().remove("t1");
+            install_terminal_sync_group(
+                &mut state.sync_groups.lock().unwrap(),
+                &mut session,
+                pending,
+            );
+            assert_eq!(session.config.sync_group, destination);
+            let groups = state.sync_groups.lock().unwrap();
+            assert!(!groups.contains_key("old-group"));
+            assert_eq!(groups.contains_key(destination), !destination.is_empty());
+        }
     }
 
     // ── resolve_claude_detected ──

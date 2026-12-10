@@ -171,7 +171,7 @@ pub fn do_sync_cwd(
             return Ok(suppressed);
         }
 
-        let all_targets =
+        let (group_id, all_targets) =
             resolve_target_terminals(state, terminal_id, group_id, all, target_group)?;
 
         // 대상 cwd_receive 필터는 force 와 무관하게 항상 적용한다 (issue #375).
@@ -269,12 +269,15 @@ pub fn do_sync_branch(
     group_id: &str,
     branch: &str,
 ) -> Result<LxResponse, String> {
-    {
+    let group_id = {
         let mut terminals = state.terminals.lock_or_err()?;
         if let Some(session) = terminals.get_mut(terminal_id) {
             session.branch = Some(branch.to_string());
+            session.config.sync_group.clone()
+        } else {
+            group_id.to_owned()
         }
-    }
+    };
 
     let _ = app.emit(
         EVENT_SYNC_BRANCH,
@@ -287,7 +290,7 @@ pub fn do_sync_branch(
 
     let groups = state.sync_groups.lock_or_err()?;
     let count = groups
-        .get(group_id)
+        .get(&group_id)
         .map(|g| g.terminal_ids.len())
         .unwrap_or(0);
 
@@ -453,39 +456,30 @@ fn resolve_target_terminals(
     group_id: &str,
     all: bool,
     target_group: Option<&str>,
-) -> Result<Vec<String>, String> {
-    if all {
-        let terminals = state.terminals.lock_or_err()?;
-        Ok(terminals
+) -> Result<(String, Vec<String>), String> {
+    // lx의 환경 변수는 셸 시작 시점 값이다. 소스와 대상 목록은 같은 시점의 멤버십에서 구한다.
+    let terminals = state.terminals.lock_or_err()?;
+    let group = terminals
+        .get(source_terminal_id)
+        .map_or(group_id, |session| session.config.sync_group.as_str());
+    let targets = if all {
+        terminals
             .keys()
             .filter(|id| id.as_str() != source_terminal_id)
             .cloned()
-            .collect())
-    } else if let Some(target) = target_group {
-        let groups = state.sync_groups.lock_or_err()?;
-        Ok(groups
-            .get(target)
-            .map(|g| {
-                g.terminal_ids
-                    .iter()
-                    .filter(|id| id.as_str() != source_terminal_id)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default())
+            .collect()
     } else {
-        let groups = state.sync_groups.lock_or_err()?;
-        Ok(groups
-            .get(group_id)
-            .map(|g| {
-                g.terminal_ids
-                    .iter()
-                    .filter(|id| id.as_str() != source_terminal_id)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default())
-    }
+        state
+            .sync_groups
+            .lock_or_err()?
+            .get(target_group.unwrap_or(group))
+            .into_iter()
+            .flat_map(|g| &g.terminal_ids)
+            .filter(|id| id.as_str() != source_terminal_id)
+            .cloned()
+            .collect()
+    };
+    Ok((group.to_owned(), targets))
 }
 
 /// Write a command to all target terminals via their PTY handles.
@@ -1037,8 +1031,38 @@ mod tests {
             groups.insert("g1".into(), group);
         }
 
-        let targets = resolve_target_terminals(&state, "t1", "g1", false, None).unwrap();
+        let (_, targets) = resolve_target_terminals(&state, "t1", "g1", false, None).unwrap();
         assert_eq!(targets, vec!["t2", "t3"]);
+    }
+
+    #[test]
+    fn moved_lx_sender_uses_live_group_and_honors_explicit_destination() {
+        let state = AppState::new();
+        state.terminals.lock().unwrap().insert(
+            "src".into(),
+            TerminalSession::new(
+                "src".into(),
+                TerminalConfig {
+                    sync_group: "new".into(),
+                    ..Default::default()
+                },
+            ),
+        );
+        for (name, peer) in [("old", "old-peer"), ("new", "new-peer")] {
+            let mut group = crate::terminal::SyncGroup::new(name.into());
+            group.add_terminal(peer.into());
+            state.sync_groups.lock().unwrap().insert(name.into(), group);
+        }
+        let (sender, implicit) =
+            resolve_target_terminals(&state, "src", "old", false, None).unwrap();
+        assert_eq!(sender, "new");
+        assert_eq!(implicit, ["new-peer"]);
+        let (_, explicit) =
+            resolve_target_terminals(&state, "src", "old", false, Some("old")).unwrap();
+        assert_eq!(explicit, ["old-peer"]);
+        let (_, explorer) =
+            resolve_target_terminals(&state, "unregistered-explorer", "old", false, None).unwrap();
+        assert_eq!(explorer, ["old-peer"]);
     }
 
     #[test]
@@ -1060,7 +1084,7 @@ mod tests {
             );
         }
 
-        let mut targets = resolve_target_terminals(&state, "t1", "", true, None).unwrap();
+        let (_, mut targets) = resolve_target_terminals(&state, "t1", "", true, None).unwrap();
         targets.sort();
         assert_eq!(targets, vec!["t2", "t3"]);
     }
@@ -1076,7 +1100,8 @@ mod tests {
             groups.insert("other".into(), group);
         }
 
-        let targets = resolve_target_terminals(&state, "t1", "g1", false, Some("other")).unwrap();
+        let (_, targets) =
+            resolve_target_terminals(&state, "t1", "g1", false, Some("other")).unwrap();
         assert_eq!(targets, vec!["t4", "t5"]);
     }
 
@@ -1174,7 +1199,7 @@ mod tests {
 
         // Step 1: T1 triggers sync-cwd (user-initiated) — not propagated
         assert!(!is_propagated(&state, "t1").unwrap());
-        let targets = resolve_target_terminals(&state, "t1", "g1", false, None).unwrap();
+        let (_, targets) = resolve_target_terminals(&state, "t1", "g1", false, None).unwrap();
         assert_eq!(targets, vec!["t2", "t3"]);
 
         // Mark targets as propagated (simulating handle_lx_message behavior)
@@ -1554,7 +1579,13 @@ mod tests {
             let mut terminals = state.terminals.lock().unwrap();
             terminals.insert(
                 "t1".into(),
-                TerminalSession::new("t1".into(), TerminalConfig::default()),
+                TerminalSession::new(
+                    "t1".into(),
+                    TerminalConfig {
+                        sync_group: "g1".into(),
+                        ..Default::default()
+                    },
+                ),
             );
             terminals.insert(
                 "t2".into(),
@@ -1585,7 +1616,7 @@ mod tests {
             groups.insert("g1".into(), group);
         }
 
-        let all_targets = resolve_target_terminals(&state, "t1", "g1", false, None).unwrap();
+        let (_, all_targets) = resolve_target_terminals(&state, "t1", "g1", false, None).unwrap();
         assert_eq!(all_targets, vec!["t2", "t3"]);
 
         let (idle_targets, _) = filter_targets_not_busy(

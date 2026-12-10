@@ -2868,8 +2868,8 @@ impl McpHandler {
 
     /// Move a whole pane slot (every stacked layer) from the selected source workspace to
     /// another workspace (ADR-0298), like dropping a control bar on a workspace. The
-    /// target's largest pane is split to host it. Refuses to empty the source
-    /// workspace.
+    /// target's largest pane is split for placement=into. before/after creates a new
+    /// workspace containing only the moved slot. A last slot leaves an EmptyView.
     #[tool]
     async fn move_pane_to_workspace(
         &self,
@@ -2879,7 +2879,7 @@ impl McpHandler {
             "action",
             "panes",
             "moveToWorkspace",
-            json!({ "paneIndex": p.pane_index, "paneId": p.pane_id, "sourceWorkspaceId": p.source_workspace_id, "workspaceId": p.workspace_id }),
+            json!({ "paneIndex": p.pane_index, "paneId": p.pane_id, "sourceWorkspaceId": p.source_workspace_id, "workspaceId": p.workspace_id, "placement": p.placement }),
         )
         .await
     }

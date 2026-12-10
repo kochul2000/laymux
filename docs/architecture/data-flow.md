@@ -135,8 +135,9 @@ Automation 레이어 표시는 포커스를 옮기지 않으며 `focus` 인자�
 
 - 같은 드래그(컨트롤바 빈 영역에서 시작)를 **WorkspaceSelectorView 의 워크스페이스 항목** 위로 드롭하면, 그 Pane 이 원래 워크스페이스에서 제거되고 대상 워크스페이스로 이동(추가)된다.
 - 소스 제거는 `removePane` 과 동일한 `removePaneAndRedistribute`(인접 Pane 이 공간 흡수). 대상 추가는 대상의 **가장 큰 Pane 을 반으로 분할**(긴 축 기준)해 그 자리에 옮겨온 Pane 을 둔다 — Pane id 와 view 설정은 보존.
-- 실제 이동은 `workspace-store.movePaneToWorkspace(paneId, targetWorkspaceId)` 한 곳에서 수행한다. 소스가 Pane 1개뿐이면(워크스페이스가 비게 됨) 무시하고, 같은 워크스페이스·미존재 paneId/대상도 무시.
-- 워크스페이스 항목은 재정렬(reorder, `text/plain`)과 이동(move, `application/x-laymux-pane`) drop 을 같은 핸들러에서 MIME(`isPaneDrag`)으로 분기한다. 이동 drop 은 sort 모드와 무관하게 항상 동작하며, 끌어온 워크스페이스는 액센트 링으로 하이라이트된다.
+- 목록의 pane 행도 같은 슬롯 MIME을 사용한다. 항목 본문에서는 안쪽 가로선이 나타나고, 항목 위·아래 6px 이내(짧은 항목은 높이의 1/4 이내)와 마지막 항목 아래 여백에서는 경계선이 나타난다. 경계에 놓으면 해당 위치에 전체 크기의 단일 슬롯 워크스페이스를 만든다. 알림순이라면 현재 순서를 수동 정렬로 고정한다.
+- UI와 Automation 모두 `dropPaneOnWorkspace`를 거쳐 스토어에서 출발·도착 레이아웃을 한 번에 갱신한다. 마지막 슬롯의 자리는 새 EmptyView가 차지한다. 활성 워크스페이스를 유지하며 닫기 대기 중인 대상은 거부한다. 워크스페이스 레이어는 하나의 PaneGrid에서 ID를 키로 렌더하여 미방문 도착지에서도 실행 중인 셸과 터미널 화면을 보존한다. [ADR-0391](../adr/0391-pane-workspace-drop-placement.md)
+
 
 ---
 
@@ -341,7 +342,7 @@ ResizeObserver의 hidden→visible 분기에서는 `FitAddon.proposeDimensions()
 
 최초 마운트의 0축 크기는 renderer 시작만 막고 terminal session 시작은 막지 않는다([ADR-0161](../adr/0161-rendererless-terminal-session-startup.md)). `TerminalView`는 xterm의 기본 `80×24` grid로 PTY를 만들고 output listener·cache/snapshot replay·rendererless checkpoint를 연결한다. xterm parser와 buffer는 `terminal.open()` 전에도 byte를 처리하므로 그 사이 출력과 Remote checkpoint가 보존된다. `ResizeObserver`가 최초 양의 폭과 높이를 보고하면 같은 xterm instance에 DOM renderer를 정확히 한 번 열고 fit/WebGL/focus를 수행하고, 그 첫 fitted grid를 authoritative PTY geometry로 동기화한다. 이 동기화는 PTY 생성 또는 초기 local-control 판정과 순서가 뒤집혀도 dirty 상태를 유지하고 성공할 때까지 기존 backend resize retry 경로를 사용한다. 0축 entry 자체로는 `fit()`이나 PTY resize를 보내지 않는다.
 
-**워크스페이스 전환은 remount 가 아니다.** `WorkspaceArea` 는 한 번 활성화된 워크스페이스를 계속 마운트해 둔 채 `display:none` 으로만 감추고(`PaneGrid` 도 pane 박스에 같은 처리), `TerminalView` 의 xterm/PTY 수명은 `[instanceId, profile, …]` 에 달려 있으며 `resizePane` 은 pane id 를 보존한다. 따라서 전환도 pane resize 도 `TerminalView` 를 unmount 하지 않고, `TERMINAL_ATTACH_SNAPSHOT_MAX_BYTES` snapshot replay 는 두 경로 어디에도 없다 — 남는 것은 위 hide→show 복귀의 atlas 재생성과 공통 스케줄러를 통과하는 fit 하나다. 실제로 remount 하는 경로는 profile 변경, hidden pane 회수(#269), `movePaneToWorkspace` 뿐이다. 폭주 중 레이아웃 변경이 프론트를 수십 초 무응답으로 만드는 비용은 이 replay 가 아니라 §8.8 의 출력 백로그이며, `attaches`/`attachReplayBytes` 카운터가 이 판정을 실기에서도 반증 가능하게 한다([ADR-0080](../adr/0080-output-backlog-coalescing-and-out-of-band-frontend-vitals.md)).
+**워크스페이스 전환은 remount 가 아니다.** `WorkspaceArea` 는 공통 `PaneGrid`에서 비활성 pane 박스를 `display:none`으로 감추고, `TerminalView` 의 xterm/PTY 수명은 `[instanceId, profile, …]` 에 달려 있으며 `resizePane` 은 pane id 를 보존한다. 따라서 전환도 pane resize 도 `TerminalView` 를 unmount 하지 않고, `TERMINAL_ATTACH_SNAPSHOT_MAX_BYTES` snapshot replay 는 두 경로 어디에도 없다 — 남는 것은 위 hide→show 복귀의 atlas 재생성과 공통 스케줄러를 통과하는 fit 하나다. 프로필 변경이나 숨은 pane 회수(#269)는 컴포넌트를 해제한다. 워크스페이스 간 이동은 레이어 ID와 마운트를 유지한다([ADR-0391](../adr/0391-pane-workspace-drop-placement.md)). 폭주 중 레이아웃 변경이 프론트를 수십 초 무응답으로 만드는 비용은 이 replay 가 아니라 §8.8 의 출력 백로그이며, `attaches`/`attachReplayBytes` 카운터가 이 판정을 실기에서도 반증 가능하게 한다([ADR-0080](../adr/0080-output-backlog-coalescing-and-out-of-band-frontend-vitals.md)).
 
 **스택 레이어 전환도 remount 가 아니다**([ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)). `PaneGrid` 는 슬롯을 레이어 박스로 평탄화해 그린다. 각 박스는 슬롯 rect 를 그대로 쓰는 그리드 형제이고 **레이어 id 로 key** 하며, 활성 레이어만 보이고 나머지는 `display:none` 이다. 그래서 활성 레이어 전환·순서 변경·슬롯 간 레이어 이동은 `TerminalView` 를 unmount 하지 않고, 비활성 레이어는 비활성 워크스페이스 pane 과 같은 hide→show 복귀 경로(atlas 재생성 + fit 한 번)와 parser admission background 클래스를 탄다. 비활성 워크스페이스의 hidden 회수(#269)는 레이어 단위로 걸러지고 레이어가 모두 회수된 슬롯은 그리지 않는다. 시작 코디네이터는 활성 워크스페이스의 보이는 레이어 → 보이는 dock → 숨은 스택 레이어 순으로 연다.
 

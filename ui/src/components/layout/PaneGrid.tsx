@@ -40,6 +40,13 @@ interface CwdDefaults {
 
 export interface PaneGridProps {
   panes: GridPane[];
+  /** Background workspace layers share the active grid's React parent across moves. */
+  backgroundWorkspaces?: ReadonlyArray<{
+    workspaceId: string;
+    workspaceName: string;
+    panes: GridPane[];
+  }>;
+  layerMountOrder?: ReadonlySet<string>;
   /** Generates data-testid for each pane. */
   testIdFn: (pane: GridPane, index: number) => string | undefined;
 
@@ -114,6 +121,8 @@ export interface PaneGridProps {
 }
 
 export function PaneGrid({
+  backgroundWorkspaces,
+  layerMountOrder,
   panes,
   testIdFn,
   isFocused,
@@ -144,8 +153,6 @@ export function PaneGrid({
   const size = useContainerSize(containerRef);
   const hoverIdleSeconds = useSettingsStore((s) => s.controlBar.hoverIdleSeconds);
   const hover = useHoverTimer(hoverIdleSeconds, isActive);
-  // Spatial reading-order pane numbers (issue #256). Derived from geometry, never cached.
-  const paneNumbers = showPaneNumbers ? computePaneNumbers(panes) : null;
 
   // The app-global coordinator reveals only one starting terminal at a time.
   // Other view types do not allocate a PTY/xterm renderer and mount immediately.
@@ -153,20 +160,29 @@ export function PaneGrid({
   // Every content layer is rendered as its own box keyed by layer id, sharing
   // its slot's rect; only the active layer is shown (ADR-0297). Keying by layer
   // id keeps a terminal mounted when its layer is activated, reordered or moved.
-  const boxes = useMemo(
-    () =>
-      panes.flatMap((slot, slotIndex) => {
+  const boxes = useMemo(() => {
+    const groups = [{ workspaceId, workspaceName, panes }, ...(backgroundWorkspaces ?? [])];
+    const layers = groups.flatMap((group, groupIndex) => {
+      const paneNumbers = showPaneNumbers ? computePaneNumbers(group.panes) : null;
+      return group.panes.flatMap((slot, slotIndex) => {
         const activeIndex = activeLayerIndex(slot);
         return slot.layers.map((layer, layerIndex) => ({
           slot,
           slotIndex,
           layer,
-          layerIndex,
           active: layerIndex === activeIndex,
+          group,
+          foreground: groupIndex === 0,
+          paneNumbers,
         }));
-      }),
-    [panes],
-  );
+      });
+    });
+    // 슬롯 위치는 좌표로 정한다. 기존 DOM 형제의 순서를 유지해야 백그라운드
+    // 레이어 삽입 시 브라우저가 입력 중인 textarea를 떼었다 붙이지 않는다.
+    if (!layerMountOrder) return layers;
+    const byId = new Map(layers.map((box) => [box.layer.id, box]));
+    return Array.from(layerMountOrder, (id) => byId.get(id)).filter((box) => box !== undefined);
+  }, [panes, workspaceId, workspaceName, backgroundWorkspaces, showPaneNumbers, layerMountOrder]);
   const revealed = useMemo(() => {
     const paneIds = new Set<string>();
     for (const { layer } of boxes) {
@@ -191,11 +207,9 @@ export function PaneGrid({
   const terminalRestarts = useTerminalRestartStore(
     useShallow((s) => {
       const mine: Record<string, TerminalRestartRequest> = {};
-      for (const pane of panes) {
-        for (const layer of pane.layers) {
-          const request = s.requests[layer.id];
-          if (request) mine[layer.id] = request;
-        }
+      for (const { layer } of boxes) {
+        const request = s.requests[layer.id];
+        if (request) mine[layer.id] = request;
       }
       return mine;
     }),
@@ -287,13 +301,15 @@ export function PaneGrid({
       className={containerClassName}
       style={containerStyle}
     >
-      {boxes.map(({ slot: pane, slotIndex: i, layer, active }) => {
+      {boxes.map(({ slot: pane, slotIndex: i, layer, active, foreground, group, paneNumbers }) => {
         // Slot-level state (focus, hover, drag, geometry) keys on the slot id;
         // content-level state (view, terminal, restart, reveal) on the layer id.
-        const focused = active && isFocused(pane.id);
+        const focused = foreground && active && isFocused(pane.id);
         const isHovered =
-          active && (hover.hoveredId === pane.id || (isHoveredOverride?.(pane.id) ?? false));
-        const shown = isActive && active;
+          foreground &&
+          active &&
+          (hover.hoveredId === pane.id || (isHoveredOverride?.(pane.id) ?? false));
+        const shown = foreground && isActive && active;
 
         const canSendCwd = supportsCwdSend(layer.view.type);
         const canReceiveCwd = supportsCwdReceive(layer.view.type);
@@ -313,14 +329,14 @@ export function PaneGrid({
         return (
           <div
             key={layer.id}
-            data-testid={active ? testIdFn(pane, i) : undefined}
+            data-testid={foreground && active ? testIdFn(pane, i) : undefined}
             data-pane-index={i}
             data-layer-id={layer.id}
             data-layer-active={active ? "true" : "false"}
             className="absolute overflow-hidden"
             onMouseDown={(e) => {
               e.stopPropagation();
-              if (!isActive) return;
+              if (!foreground || !isActive) return;
               onPaneFocus(pane.id);
             }}
             onMouseEnter={() => isActive && hover.activate(pane.id)}
@@ -406,13 +422,13 @@ export function PaneGrid({
                   contentPaneId={layer.id}
                   currentView={layer.view}
                   hovered={shown && isHovered}
-                  isActive={isActive}
+                  isActive={foreground && isActive}
                   cwdSendOn={cwdSendOn}
                   cwdReceiveOn={cwdReceiveOn}
                   paneNumber={paneNumbers?.get(layer.id)}
-                  workspaceId={workspaceId}
-                  workspaceName={workspaceName}
-                  dndEnabled={dndEnabled}
+                  workspaceId={group.workspaceId}
+                  workspaceName={group.workspaceName}
+                  dndEnabled={foreground && dndEnabled}
                   onPaneDragStart={(e) => handleDragStart(e, pane.id)}
                   onPaneDragEnd={handleDragEnd}
                   showListHideToggle={location === "workspace"}
@@ -475,12 +491,12 @@ export function PaneGrid({
                       viewType={layer.view.type}
                       viewConfig={layer.view}
                       onSelectView={
-                        onSetPaneView
+                        foreground && onSetPaneView
                           ? (config) => onSetPaneView(pane.id, config, layer.id)
                           : undefined
                       }
-                      workspaceName={workspaceName}
-                      workspaceId={workspaceId}
+                      workspaceName={group.workspaceName}
+                      workspaceId={group.workspaceId}
                       paneId={layer.id}
                       isFocused={focused}
                       emptyViewContext={emptyViewContext}

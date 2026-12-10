@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useMemo, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { useWorkspaceStore } from "@/stores/workspace-store";
+import { useWorkspaceStore, type WorkspaceDropPlacement } from "@/stores/workspace-store";
 import { useGridStore } from "@/stores/grid-store";
 import { useNotificationStore } from "@/stores/notification-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -26,7 +26,8 @@ import type { PaneLayer, WorkspacePane } from "@/stores/types";
 import { persistSession } from "@/lib/persist-session";
 import { useUiStore } from "@/stores/ui-store";
 import { useRenameWorkspaceStore } from "@/stores/rename-workspace-store";
-import { getPaneDragData, isPaneDrag } from "@/lib/pane-dnd";
+import { dropPaneOnWorkspace } from "@/lib/workspace-pane-drop";
+import { getPaneDragData, isPaneDrag, setPaneDragData } from "@/lib/pane-dnd";
 import { markNotificationsRead } from "@/lib/tauri-api";
 import { toTerminalId } from "@/lib/pane-ids";
 import { getPaneInstanceId } from "@/lib/view-instance-id";
@@ -104,6 +105,15 @@ interface DropIndicator {
   position: "top" | "bottom";
 }
 
+/** Both sides of a shared separator accept a new workspace. */
+function paneDropPlacement(event: React.DragEvent): WorkspaceDropPlacement {
+  const { top, bottom, height } = event.currentTarget.getBoundingClientRect();
+  const edge = Math.min(6, height / 4);
+  if (event.clientY < top + edge) return "before";
+  if (event.clientY > bottom - edge) return "after";
+  return "into";
+}
+
 interface DragContext {
   enabled: boolean;
   onDragStart: (e: React.DragEvent, wsId: string) => void;
@@ -126,7 +136,7 @@ function WorkspaceItem({
   pathEllipsis,
   drag,
   dropIndicator,
-  isPaneDropTarget,
+  paneDropPlacementHere,
   onPaneDragOver,
   onPaneDragLeave,
   onPaneDrop,
@@ -152,7 +162,7 @@ function WorkspaceItem({
   drag: DragContext;
   dropIndicator: DropIndicator | null;
   // Pane 을 이 워크스페이스 위로 끌어왔는지(하이라이트용)와 그 drop 핸들러 (issue #380).
-  isPaneDropTarget: boolean;
+  paneDropPlacementHere?: WorkspaceDropPlacement;
   onPaneDragOver: (e: React.DragEvent, wsId: string) => void;
   onPaneDragLeave: (e: React.DragEvent) => void;
   onPaneDrop: (e: React.DragEvent, wsId: string) => void;
@@ -198,18 +208,18 @@ function WorkspaceItem({
       onDragEnd={drag.onDragEnd}
       className="workspace-item-animated relative shrink-0 cursor-pointer"
       style={{
-        background: isPaneDropTarget
-          ? "var(--accent-12)"
-          : isActive
-            ? "var(--accent-08)"
-            : hovered
-              ? "var(--active-bg)"
-              : "transparent",
+        background:
+          paneDropPlacementHere === "into"
+            ? "var(--accent-12)"
+            : isActive
+              ? "var(--accent-08)"
+              : hovered
+                ? "var(--active-bg)"
+                : "transparent",
         borderLeft: isActive ? "3px solid var(--accent)" : "3px solid transparent",
         borderBottom: "1px solid var(--border)",
-        boxShadow: isPaneDropTarget
-          ? "inset 0 0 0 2px var(--accent)"
-          : dropIndicator?.wsId === ws.id
+        boxShadow:
+          dropIndicator?.wsId === ws.id
             ? dropIndicator.position === "top"
               ? "inset 0 2px 0 0 var(--accent)"
               : "inset 0 -2px 0 0 var(--accent)"
@@ -218,6 +228,9 @@ function WorkspaceItem({
         paddingRight: 10,
       }}
     >
+      {paneDropPlacementHere && (
+        <div data-pane-drop={paneDropPlacementHere} className="workspace-pane-drop-line" />
+      )}
       <div className="workspace-item-content">
         {/* Row 1: Index + Workspace name + terminal count + badge + close */}
         <div data-testid={`ws-row-1-${ws.id}`} className="flex items-center justify-between">
@@ -386,6 +399,13 @@ function WorkspaceItem({
                     const paneIndex = paneIndexById.get(pane.id) ?? -1;
                     const paneNumber = paneNumbers.get(pane.id) ?? paneIndex + 1;
                     const isFocusedPane = isActive && gridFocused === paneIndex && pane.activeLayer;
+                    const rowDragProps = {
+                      draggable: true,
+                      onDragStart: (event: React.DragEvent) => {
+                        event.stopPropagation();
+                        setPaneDragData(event, panes[paneIndex].id);
+                      },
+                    };
                     if (pane.view.type === "TerminalView") {
                       const termId = toTerminalId(pane.id);
                       const ts = summary.terminalSummaries.find((t) => t.id === termId);
@@ -394,6 +414,7 @@ function WorkspaceItem({
                         <button
                           type="button"
                           key={pane.id}
+                          {...rowDragProps}
                           data-testid={`pane-row-${pane.id}`}
                           aria-label={t("item.openPane", {
                             workspace: ws.name,
@@ -437,6 +458,7 @@ function WorkspaceItem({
                       <button
                         type="button"
                         key={pane.id}
+                        {...rowDragProps}
                         data-testid={`pane-row-${pane.id}`}
                         aria-label={t("item.openPane", {
                           workspace: ws.name,
@@ -839,7 +861,10 @@ export function WorkspaceSelectorView() {
   const [showNotifPanel, setShowNotifPanel] = useState(false);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   // 어떤 워크스페이스 위로 pane 을 끌어왔는지(이동 drop 타겟 하이라이트, issue #380).
-  const [paneDropWsId, setPaneDropWsId] = useState<string | null>(null);
+  const [paneTarget, setPaneTarget] = useState<{
+    id: string;
+    placement: WorkspaceDropPlacement;
+  } | null>(null);
   const [undoItem, setUndoItem] = useState<HiddenUndoItem | null>(null);
   const undoNonceRef = useRef(0);
   const hiddenChipRef = useRef<HTMLButtonElement>(null);
@@ -855,7 +880,6 @@ export function WorkspaceSelectorView() {
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const duplicateWorkspace = useWorkspaceStore((s) => s.duplicateWorkspace);
   const addWorkspace = useWorkspaceStore((s) => s.addWorkspace);
-  const movePaneToWorkspace = useWorkspaceStore((s) => s.movePaneToWorkspace);
   const reorderWorkspaces = useWorkspaceStore((s) => s.reorderWorkspaces);
   const workspaceDisplayOrder = useWorkspaceStore((s) => s.workspaceDisplayOrder);
   const layouts = useWorkspaceStore((s) => s.layouts);
@@ -969,30 +993,37 @@ export function WorkspaceSelectorView() {
   // PaneGrid 컨트롤바의 드래그 핸들에서 시작된 pane 드래그를 워크스페이스 항목 위로
   // 드롭하면 그 워크스페이스로 pane 을 이동한다. 워크스페이스 재정렬과 달리 sort 모드와
   // 무관하게 항상 동작한다.
-  const handlePaneDragOver = useCallback((e: React.DragEvent, wsId: string) => {
-    // preventDefault 를 호출해야 drop 이 허용된다(HTML5 DnD 규약).
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    setPaneDropWsId((prev) => (prev === wsId ? prev : wsId));
-  }, []);
+  const handlePaneDragOver = useCallback(
+    (e: React.DragEvent, id: string, placement = paneDropPlacement(e)) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = "move";
+      setPaneTarget((prev) =>
+        prev?.id === id && prev.placement === placement ? prev : { id, placement },
+      );
+    },
+    [],
+  );
+
+  const clearPaneTarget = useCallback(() => setPaneTarget(null), []);
+  useEffect(() => {
+    window.addEventListener("dragend", clearPaneTarget);
+    return () => window.removeEventListener("dragend", clearPaneTarget);
+  }, [clearPaneTarget]);
 
   const handlePaneDragLeave = useCallback((e: React.DragEvent) => {
-    // 자식 요소로 이동하는 leave 는 무시(하이라이트 깜빡임 방지).
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    setPaneDropWsId(null);
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) setPaneTarget(null);
   }, []);
 
   const handlePaneDrop = useCallback(
-    (e: React.DragEvent, wsId: string) => {
+    (e: React.DragEvent, id: string, placement = paneDropPlacement(e)) => {
       e.preventDefault();
-      setPaneDropWsId(null);
+      e.stopPropagation();
+      setPaneTarget(null);
       const paneId = getPaneDragData(e);
-      if (paneId) {
-        movePaneToWorkspace(paneId, wsId);
-        persistSession();
-      }
+      if (paneId) dropPaneOnWorkspace(paneId, id, placement);
     },
-    [movePaneToWorkspace],
+    [],
   );
 
   const isManualSort = workspaceSortOrder === "manual";
@@ -1181,10 +1212,7 @@ export function WorkspaceSelectorView() {
       )}
 
       {/* Workspace list */}
-      <div
-        data-testid="workspace-list"
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1"
-      >
+      <div data-testid="workspace-list" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {selectorWorkspaces.map((ws, idx) => {
           const isActive = ws.id === activeWorkspaceId;
           // Compute summary from frontend stores (event-driven, no polling).
@@ -1237,7 +1265,7 @@ export function WorkspaceSelectorView() {
               pathEllipsis={pathEllipsis}
               drag={dragContext}
               dropIndicator={dropIndicator}
-              isPaneDropTarget={paneDropWsId === ws.id}
+              paneDropPlacementHere={paneTarget?.id === ws.id ? paneTarget.placement : undefined}
               onPaneDragOver={handlePaneDragOver}
               onPaneDragLeave={handlePaneDragLeave}
               onPaneDrop={handlePaneDrop}
@@ -1282,42 +1310,45 @@ export function WorkspaceSelectorView() {
             />
           );
         })}
-        {/* Drop zone: empty area below the last workspace item → append to end */}
-        {/* Gate on `isManualSort` directly, not `dragContext.enabled`: the drag
-            handlers close over refs, so reading a property off that object
-            during render counts as a render-phase ref access. */}
-        {isManualSort && (
-          <div
-            className="min-h-[40px] flex-1"
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = "move";
-              const lastWs = selectorWorkspaces[selectorWorkspaces.length - 1];
-              if (!lastWs || dragIdRef.current === lastWs.id) {
-                setDropIndicator(null);
-                return;
-              }
-              dropPositionRef.current = "bottom";
-              setDropIndicator((prev) =>
-                prev?.wsId === lastWs.id && prev?.position === "bottom"
-                  ? prev
-                  : { wsId: lastWs.id, position: "bottom" },
-              );
-            }}
-            onDragLeave={() => setDropIndicator(null)}
-            onDrop={(e) => {
-              e.preventDefault();
+        {/* 마지막 항목 아래 여백도 그 항목의 아래 경계로 처리한다. */}
+        <div
+          data-testid="workspace-list-tail"
+          className="min-h-[40px] flex-1"
+          onDragOver={(e) => {
+            const lastWs = selectorWorkspaces.at(-1);
+            if (lastWs && isPaneDrag(e)) return handlePaneDragOver(e, lastWs.id, "after");
+            if (!isManualSort || !dragIdRef.current) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            if (!lastWs || dragIdRef.current === lastWs.id) {
               setDropIndicator(null);
-              const lastWs = selectorWorkspaces[selectorWorkspaces.length - 1];
-              const fromId = dragIdRef.current;
-              if (fromId && lastWs && fromId !== lastWs.id) {
-                reorderWorkspaces(fromId, lastWs.id, "bottom");
-                persistSession();
-              }
-              dragIdRef.current = null;
-            }}
-          />
-        )}
+              return;
+            }
+            dropPositionRef.current = "bottom";
+            setDropIndicator((prev) =>
+              prev?.wsId === lastWs.id && prev?.position === "bottom"
+                ? prev
+                : { wsId: lastWs.id, position: "bottom" },
+            );
+          }}
+          onDragLeave={(e) => {
+            handlePaneDragLeave(e);
+            setDropIndicator(null);
+          }}
+          onDrop={(e) => {
+            const lastWs = selectorWorkspaces.at(-1);
+            if (lastWs && isPaneDrag(e)) return handlePaneDrop(e, lastWs.id, "after");
+            if (!isManualSort) return;
+            e.preventDefault();
+            setDropIndicator(null);
+            const fromId = dragIdRef.current;
+            if (fromId && lastWs && fromId !== lastWs.id) {
+              reorderWorkspaces(fromId, lastWs.id, "bottom");
+              persistSession();
+            }
+            dragIdRef.current = null;
+          }}
+        />
       </div>
 
       {/* #6: Notifications section header — matches Workspaces section style */}

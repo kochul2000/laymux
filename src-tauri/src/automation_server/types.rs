@@ -194,10 +194,22 @@ pub struct MergePanesBody {
     pub target_index: usize,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceDropPlacement {
+    #[default]
+    Into,
+    Before,
+    After,
+}
+
 /// `POST /api/v1/panes/{index}/move-to-workspace` (ADR-0298): carry a whole
 /// slot (every layer) to another workspace.
 #[derive(Deserialize)]
 pub struct MovePaneToWorkspaceBody {
+    #[serde(default)]
+    pub placement: WorkspaceDropPlacement,
     #[serde(rename = "sourceWorkspaceId")]
     pub source_workspace_id: Option<String>,
     #[serde(rename = "paneId")]
@@ -605,6 +617,11 @@ mod tests {
         let body: MovePaneToWorkspaceBody =
             serde_json::from_str(r#"{"workspaceId":"ws-2"}"#).unwrap();
         assert_eq!(body.workspace_id, "ws-2");
+        assert!(matches!(body.placement, WorkspaceDropPlacement::Into));
+        assert!(serde_json::from_str::<MovePaneToWorkspaceBody>(
+            r#"{"workspaceId":"ws-2","placement":"invalid"}"#
+        )
+        .is_err());
         for path in [
             "/api/v1/panes/layers/move",
             "/api/v1/panes/layers/extract",

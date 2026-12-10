@@ -115,6 +115,8 @@ pub struct AppState {
     pub agent_usage: crate::agent_hooks::usage::AgentUsage,
     pub terminals: Arc<Mutex<HashMap<String, TerminalSession>>>,
     pub sync_groups: Mutex<HashMap<String, SyncGroup>>,
+    /// PTY 설치 전에 도착한 그룹 변경. terminals 락 아래에서만 접근하는 리프 락.
+    pub pending_terminal_groups: Mutex<HashMap<String, String>>,
     pub pty_handles: Mutex<HashMap<String, PtyHandle>>,
     pub ipc_socket_path: Mutex<Option<String>>,
     pub output_buffers: Arc<Mutex<HashMap<String, TerminalOutputBuffer>>>,
@@ -414,6 +416,7 @@ impl AppState {
             agent_mcp_inspections: Default::default(),
             agent_usage: Default::default(),
             sync_groups: Mutex::new(HashMap::new()),
+            pending_terminal_groups: Mutex::new(HashMap::new()),
             pty_handles: Mutex::new(HashMap::new()),
             ipc_socket_path: Mutex::new(None),
             output_buffers: Arc::new(Mutex::new(HashMap::new())),

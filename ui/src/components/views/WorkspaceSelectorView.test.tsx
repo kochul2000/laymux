@@ -2954,6 +2954,59 @@ describe("WorkspaceSelectorView", () => {
       expect(afterTgt.panes).toHaveLength(2);
     });
 
+    it.each([
+      ["before", 101],
+      ["into", 150],
+      ["after", 199],
+      ["tail", 240],
+    ] as const)("드래그한 목록 행의 %s 표시와 실제 목적지가 일치한다", (placement, clientY) => {
+      const { srcId, tgtId } = setup();
+      useSettingsStore.getState().setWorkspaceSelector({ sortOrder: "notification" });
+      const slot = useWorkspaceStore.getState().getActiveWorkspace()!.panes[0];
+      const outerDragOver = vi.fn();
+      const outerDrop = vi.fn();
+      render(
+        <div onDragOver={outerDragOver} onDrop={outerDrop}>
+          <WorkspaceSelectorView />
+        </div>,
+      );
+      const dataTransfer = makePaneDataTransfer("");
+      const row = screen.getByTestId("pane-row-" + slot.activeLayerId);
+      expect(row.draggable).toBe(true);
+      fireEvent.dragStart(row, { dataTransfer });
+      expect(dataTransfer.getData(PANE_DND_MIME)).toBe(slot.id);
+      expect(dataTransfer.getData("text/plain")).toBe("");
+      const anchor = screen.getByTestId("workspace-item-" + tgtId);
+      vi.spyOn(anchor, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 200, 100));
+      const target = placement === "tail" ? screen.getByTestId("workspace-list-tail") : anchor;
+      for (const type of ["dragover", "drop"]) {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY });
+        Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+        fireEvent(target, event);
+        if (type === "dragover")
+          expect(anchor.querySelector("[data-pane-drop]")).toHaveAttribute(
+            "data-pane-drop",
+            placement === "tail" ? "after" : placement,
+          );
+      }
+      expect(outerDragOver).not.toHaveBeenCalled();
+      expect(outerDrop).not.toHaveBeenCalled();
+      const state = useWorkspaceStore.getState();
+      expect(state.activeWorkspaceId).toBe(srcId);
+      const ordered = state.getOrderedWorkspaces();
+      const index = ordered.findIndex((ws) => ws.id === tgtId);
+      if (placement === "into") {
+        expect(ordered[index].panes.map((p) => p.id)).toContain(slot.id);
+        expect(useSettingsStore.getState().workspaceSelector.sortOrder).toBe("notification");
+      } else {
+        expect(ordered[index + (placement === "before" ? -1 : 1)].panes).toEqual([
+          { ...slot, x: 0, y: 0, w: 1, h: 1 },
+        ]);
+        expect(useSettingsStore.getState().workspaceSelector.sortOrder).toBe("manual");
+      }
+      expect(anchor.querySelector("[data-pane-drop]")).toBeNull();
+    });
+
     it("does nothing when dropping a pane back onto its own (source) workspace", () => {
       const { srcId } = setup();
       const movedPaneId = useWorkspaceStore.getState().workspaces.find((w) => w.id === srcId)!
