@@ -1,4 +1,4 @@
-/** 그리드 컨트롤바와 선택 목록 행에서 운반하는 슬롯 ID. 드롭 위치가 교환·워크스페이스 이동을 결정한다. */
+/** 단일 pane과 스택 전체 핸들이 운반하는 슬롯 ID. */
 export const PANE_DND_MIME = "application/x-laymux-pane";
 
 /** dataTransfer 에 드래그 중인 paneId 를 기록한다. */
@@ -27,6 +27,10 @@ export function isPaneDrag(e: React.DragEvent): boolean {
  * slot's stack.
  */
 export const LAYER_DND_MIME = "application/x-laymux-layer";
+
+export function isWorkspacePaneDrag(e: React.DragEvent): boolean {
+  return isPaneDrag(e) || (e.dataTransfer.types?.includes(LAYER_DND_MIME) ?? false);
+}
 
 export function setLayerDragData(e: React.DragEvent, layerId: string): void {
   e.dataTransfer.setData(LAYER_DND_MIME, layerId);

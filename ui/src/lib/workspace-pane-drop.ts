@@ -1,12 +1,16 @@
 import { useSettingsStore } from "@/stores/settings-store";
 import { useNotificationStore } from "@/stores/notification-store";
-import { useWorkspaceStore, type WorkspaceDropPlacement } from "@/stores/workspace-store";
+import {
+  useWorkspaceStore,
+  type WorkspaceDropPlacement,
+  type WorkspaceMoveSource,
+} from "@/stores/workspace-store";
 import { keepGridFocusOnSlot } from "./keep-grid-focus-on-slot";
 import { persistSession } from "./persist-session";
 import { sortWorkspaces } from "./workspace-sort";
 
 export function dropPaneOnWorkspace(
-  paneId: string,
+  subject: WorkspaceMoveSource,
   anchorId: string,
   placement: WorkspaceDropPlacement,
 ) {
@@ -23,7 +27,7 @@ export function dropPaneOnWorkspace(
       ).map((ws) => ws.id)
     : undefined;
   const moved = keepGridFocusOnSlot(() =>
-    store.movePaneToWorkspace(paneId, anchorId, placement, order),
+    store.movePaneToWorkspace(subject, anchorId, placement, order),
   );
   if (moved) {
     if (freezeOrder) settings.setWorkspaceSelector({ sortOrder: "manual" });

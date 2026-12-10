@@ -239,8 +239,8 @@ pub async fn api_docs() -> impl IntoResponse {
             },
             {
                 "method": "POST", "path": "/api/v1/panes/{index}/move-to-workspace",
-                "description": "Carry a whole slot (every layer) of the active workspace to another workspace (ADR-0298), like dropping a control bar on a workspace. Placement into splits the target's largest pane. Placement before or after creates a solo workspace beside the given workspaceId. A last slot leaves an empty view. Response: moved, workspaceId, paneIndex, paneNumber, totalPanes.",
-                "body": { "workspaceId": "string", "placement": "into (default) | before | after", "sourceWorkspaceId": "optional string", "paneId": "optional string" }
+                "description": "Move the source slot to a workspace, or pass layerId to move only that tab. Placement into splits the target's largest pane. Placement before or after creates a solo workspace beside the given workspaceId. A last slot leaves an empty view. Response: moved, workspaceId, paneIndex, paneNumber, totalPanes.",
+                "body": { "workspaceId": "string", "placement": "into (default) | before | after", "sourceWorkspaceId": "optional string", "paneId": "optional string", "layerId": "optional string" }
             },
             {
                 "method": "DELETE", "path": "/api/v1/panes/{index}",

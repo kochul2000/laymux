@@ -208,6 +208,8 @@ pub enum WorkspaceDropPlacement {
 /// slot (every layer) to another workspace.
 #[derive(Deserialize)]
 pub struct MovePaneToWorkspaceBody {
+    #[serde(rename = "layerId")]
+    pub layer_id: Option<String>,
     #[serde(default)]
     pub placement: WorkspaceDropPlacement,
     #[serde(rename = "sourceWorkspaceId")]
@@ -617,6 +619,10 @@ mod tests {
         let body: MovePaneToWorkspaceBody =
             serde_json::from_str(r#"{"workspaceId":"ws-2"}"#).unwrap();
         assert_eq!(body.workspace_id, "ws-2");
+        assert!(body.layer_id.is_none());
+        let one: MovePaneToWorkspaceBody =
+            serde_json::from_str(r#"{"workspaceId":"ws-2","layerId":"tab"}"#).unwrap();
+        assert_eq!(one.layer_id.as_deref(), Some("tab"));
         assert!(matches!(body.placement, WorkspaceDropPlacement::Into));
         assert!(serde_json::from_str::<MovePaneToWorkspaceBody>(
             r#"{"workspaceId":"ws-2","placement":"invalid"}"#

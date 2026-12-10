@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { PaneLayer, ViewInstanceConfig, WorkspacePane } from "@/stores/types";
 import { activeLayerIndex } from "@/lib/pane-layers";
@@ -14,7 +14,13 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { computePaneNumbers } from "@/lib/pane-numbers";
 import { propagateCwdOnceForPane } from "@/lib/propagate-cwd-once";
 import { supportsCwdReceive, supportsCwdSend } from "@/lib/view-cwd-capability";
-import { PANE_DND_MIME, setPaneDragData } from "@/lib/pane-dnd";
+import {
+  getLayerDragData,
+  LAYER_DND_MIME,
+  PANE_DND_MIME,
+  setLayerDragData,
+  setPaneDragData,
+} from "@/lib/pane-dnd";
 import { PaneLoadingPlaceholder } from "@/components/ui/PaneLoadingPlaceholder";
 import { useTerminalStartupStore } from "@/stores/terminal-startup-store";
 import {
@@ -228,6 +234,22 @@ export function PaneGrid({
   const [dropBandPx, setDropBandPx] = useState(STACK_DROP_BAND_PX);
   const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
   const layerDragEnabled = isActive && !!onMoveLayer;
+  const handleDragEnd = useCallback(() => {
+    dragSrcRef.current = null;
+    setDraggingLayerId(null);
+    setDragOverId(null);
+  }, []);
+  useEffect(() => {
+    if (!dndEnabled && !layerDragEnabled) return;
+    // 목적지의 선택 목록이 drop 전파를 멈추고 원래 탭이 제거돼도 드래그를 끝낸다.
+    const finishDrop = () => window.setTimeout(handleDragEnd, 0);
+    window.addEventListener("drop", finishDrop, true);
+    window.addEventListener("dragend", handleDragEnd, true);
+    return () => {
+      window.removeEventListener("drop", finishDrop, true);
+      window.removeEventListener("dragend", handleDragEnd, true);
+    };
+  }, [dndEnabled, layerDragEnabled, handleDragEnd]);
 
   /** Merge band height of a slot box: at most a third of a short slot. */
   const bandFor = (e: React.DragEvent): number => {
@@ -248,7 +270,7 @@ export function PaneGrid({
     setPaneDragData(e, paneId);
   };
   const handleDragOver = (e: React.DragEvent, paneId: string) => {
-    if (draggingLayerId) {
+    if (draggingLayerId || e.dataTransfer.types?.includes(LAYER_DND_MIME)) {
       // A tab can join any other slot; its own slot reorders in the strip.
       const ownSlot = panes.find((pane) => pane.layers.some((l) => l.id === draggingLayerId));
       if (!layerDragEnabled || ownSlot?.id === paneId) return;
@@ -270,8 +292,8 @@ export function PaneGrid({
     }
   };
   const handleDrop = (e: React.DragEvent, paneId: string) => {
-    if (draggingLayerId) {
-      const layerId = draggingLayerId;
+    const layerId = draggingLayerId ?? getLayerDragData(e);
+    if (layerId) {
       e.preventDefault();
       setDraggingLayerId(null);
       setDragOverId(null);
@@ -287,10 +309,6 @@ export function PaneGrid({
     if (!srcId || srcId === paneId) return;
     if (zone === "stack") onMergeSlot?.(srcId, paneId);
     else onSwapPanes?.(srcId, paneId);
-  };
-  const handleDragEnd = () => {
-    dragSrcRef.current = null;
-    setDragOverId(null);
   };
 
   return (
@@ -400,10 +418,10 @@ export function PaneGrid({
                   onAdd={onStackPane ? () => onStackPane(pane.id, pane.layers.length) : undefined}
                   onSplitOut={onExtractLayer}
                   onTabDragStart={layerDragEnabled ? setDraggingLayerId : undefined}
-                  onTabDragEnd={() => {
-                    setDraggingLayerId(null);
-                    setDragOverId(null);
-                  }}
+                  onTabDragEnd={handleDragEnd}
+                  onStackDragStart={
+                    foreground && dndEnabled ? (e) => handleDragStart(e, pane.id) : undefined
+                  }
                   draggingLayerId={draggingLayerId}
                   onDropLayer={
                     layerDragEnabled
@@ -429,7 +447,15 @@ export function PaneGrid({
                   workspaceId={group.workspaceId}
                   workspaceName={group.workspaceName}
                   dndEnabled={foreground && dndEnabled}
-                  onPaneDragStart={(e) => handleDragStart(e, pane.id)}
+                  singleTabDrag={pane.layers.length > 1 && layerDragEnabled}
+                  onPaneDragStart={(e) => {
+                    if (pane.layers.length > 1 && layerDragEnabled) {
+                      setLayerDragData(e, layer.id);
+                      setDraggingLayerId(layer.id);
+                    } else {
+                      handleDragStart(e, pane.id);
+                    }
+                  }}
                   onPaneDragEnd={handleDragEnd}
                   showListHideToggle={location === "workspace"}
                   actions={{

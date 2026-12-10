@@ -1069,6 +1069,12 @@
     }
   },
   "workspace": {
+    "drag": {
+      "stack": "Move stack",
+      "stackHelp": "Drag all tabs together",
+      "activeTab": "Drag the current tab only",
+      "tab": "Drag to move this tab only"
+    },
     "commandStatus": {
       "working": "Active",
       "success": "Command succeeded",

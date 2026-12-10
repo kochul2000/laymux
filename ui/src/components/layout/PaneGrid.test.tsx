@@ -927,6 +927,23 @@ describe("PaneGrid layer rearrangement (ADR-0297)", () => {
     useTerminalStartupStore.setState({ revealedPaneIds: new Set(["A", "a2", "a3", "B"]) });
   });
 
+  it("스택 위 탭과 아래 바는 각각 한 장을 운반하고 전체 핸들만 슬롯을 운반한다", () => {
+    render(<PaneGrid {...props} onMoveLayer={vi.fn()} onSwapPanes={vi.fn()} />);
+    const slot = within(screen.getByTestId("re-pane-0"));
+    for (const [source, type, id] of [
+      ["pane-stack-tab-a2", "application/x-laymux-layer", "a2"],
+      ["pane-control-bar", "application/x-laymux-layer", "A"],
+      ["pane-control-drag-tab", "application/x-laymux-layer", "A"],
+      ["pane-stack-drag-all", "application/x-laymux-pane", "A"],
+    ]) {
+      const dataTransfer = makeDataTransfer();
+      const handle = slot.getByTestId(source);
+      fireEvent.dragStart(handle, { dataTransfer });
+      expect(dataTransfer.data).toEqual({ [type]: id });
+      fireEvent.dragEnd(handle);
+    }
+  });
+
   it("reorders a tab inside its strip", () => {
     const onMoveLayer = vi.fn();
     render(<PaneGrid {...props} onMoveLayer={onMoveLayer} />);

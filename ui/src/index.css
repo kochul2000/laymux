@@ -1583,6 +1583,34 @@
     user-select: none;
     transition: background var(--transition-fast);
   }
+  .pane-stack-drag-handle,
+  .pane-tab-drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    cursor: grab;
+    user-select: none;
+  }
+  .pane-stack-drag-handle {
+    gap: 4px;
+    padding: 0 6px;
+    border-right: 1px solid var(--border);
+    font-size: var(--fs-xs);
+    white-space: nowrap;
+  }
+  .pane-tab-drag-handle {
+    padding: 0 2px;
+  }
+  .pane-stack-drag-handle:hover,
+  .pane-tab-drag-handle:hover {
+    color: var(--text-primary);
+    background: var(--hover-bg);
+  }
+  .pane-stack-tab[draggable="true"] {
+    cursor: grab;
+  }
   .pane-stack-tab:hover {
     background: var(--hover-bg);
   }

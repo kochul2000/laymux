@@ -1,4 +1,5 @@
 import { useState, useMemo, useCallback, useRef, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { useSettingsStore, type ControlBarMode } from "@/stores/settings-store";
 import { useResolvedKeybinding } from "@/lib/keybinding-registry";
 import { useOverridesStore } from "@/stores/overrides-store";
@@ -21,6 +22,7 @@ import {
   EyeOffIcon,
   KeyboardIcon,
   LayersIcon,
+  GripVerticalIcon,
   MinusIcon,
   PencilIcon,
   PinIcon,
@@ -100,6 +102,7 @@ interface PaneControlBarProps {
   dndEnabled?: boolean;
   /** 빈 영역 드래그 시작 핸들러(paneId 는 PaneGrid 가 클로저로 주입). */
   onPaneDragStart?: (e: React.DragEvent) => void;
+  singleTabDrag?: boolean;
   /** 드래그 종료 핸들러. */
   onPaneDragEnd?: () => void;
   /**
@@ -684,6 +687,7 @@ export function PaneControlBar({
   workspaceId,
   workspaceName,
   dndEnabled,
+  singleTabDrag,
   onPaneDragStart,
   onPaneDragEnd,
   showListHideToggle,
@@ -759,6 +763,7 @@ export function PaneControlBar({
 
   // pane swap 드래그 속성(issue #386). 현재 보이는 바 컨테이너(pinned/hover/ViewHeader)에
   // 동일하게 적용한다. 빈 영역에서 시작한 드래그만 swap 으로 처리(아래 헬퍼 참조).
+  const { t } = useTranslation("workspace");
   const dragProps = useMemo(
     () => barDragProps(dndEnabled, onPaneDragStart, onPaneDragEnd),
     [dndEnabled, onPaneDragStart, onPaneDragEnd],
@@ -779,17 +784,45 @@ export function PaneControlBar({
   const showPropagateCwd = supportsCwdSend(currentView.type) && actions.onPropagateCwdOnce != null;
   const leftPaneControls = useMemo(
     () =>
-      showPropagateCwd && actions.onPropagateCwdOnce ? (
-        <PropagateCwdOnceBtn onClick={actions.onPropagateCwdOnce} />
+      (singleTabDrag && dndEnabled) || (showPropagateCwd && actions.onPropagateCwdOnce) ? (
+        <>
+          {singleTabDrag && dndEnabled && (
+            <span
+              className="pane-tab-drag-handle"
+              data-testid="pane-control-drag-tab"
+              draggable
+              title={t("drag.activeTab")}
+              aria-label={t("drag.activeTab")}
+              onDragStart={(e) => {
+                e.stopPropagation();
+                onPaneDragStart?.(e);
+              }}
+              onDragEnd={onPaneDragEnd}
+            >
+              <GripVerticalIcon size={14} />
+            </span>
+          )}
+          {showPropagateCwd && actions.onPropagateCwdOnce && (
+            <PropagateCwdOnceBtn onClick={actions.onPropagateCwdOnce} />
+          )}
+        </>
       ) : null,
-    [showPropagateCwd, actions.onPropagateCwdOnce],
+    [
+      singleTabDrag,
+      dndEnabled,
+      onPaneDragStart,
+      onPaneDragEnd,
+      t,
+      showPropagateCwd,
+      actions.onPropagateCwdOnce,
+    ],
   );
 
   // 좌측 아이콘(pane 번호 배지 + propagate 버튼)을 한 컨테이너로 묶는다. 우측 컨트롤과
   // 동일하게 바 오버레이(issue #320: 평소 반투명, hover 시 불투명)를 그대로 따른다 —
   // 별도 불투명 배경 칩을 두지 않아 좌/우 아이콘이 같은 방식으로 보인다.
   // 좌측 아이콘이 하나도 없으면 컨테이너 자체를 렌더하지 않는다.
-  const hasLeftIcons = paneNumber != null || showPropagateCwd;
+  const hasLeftIcons = paneNumber != null || showPropagateCwd || singleTabDrag;
   const leftIcons = hasLeftIcons ? (
     <div data-testid="pane-control-bar-left-solid" className="flex shrink-0 items-center">
       <PaneNumberBadge

@@ -150,6 +150,7 @@ const defaultWorkspace: Workspace = {
   ],
 };
 
+export type WorkspaceMoveSource = string | { layerId: string };
 export type WorkspaceDropPlacement = "into" | "before" | "after";
 
 function insertIntoLargestPane(panes: WorkspacePane[], moved: WorkspacePane): WorkspacePane[] {
@@ -266,9 +267,9 @@ interface WorkspaceState {
     workspaceId?: string,
   ) => void;
   swapPanes: (srcIndex: number, tgtIndex: number, workspaceId?: string) => void;
-  /** Move a whole slot into a workspace, or into a new workspace beside the anchor. */
+  /** A pane id moves the slot. An explicit layer id moves one tab. */
   movePaneToWorkspace: (
-    paneId: string,
+    subject: WorkspaceMoveSource,
     anchorId: string,
     placement?: WorkspaceDropPlacement,
     displayOrder?: string[],
@@ -650,7 +651,8 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     }));
   },
 
-  movePaneToWorkspace: (paneId, anchorId, placement = "into", displayOrder) => {
+  movePaneToWorkspace: (subject, anchorId, placement = "into", displayOrder) => {
+    const paneId = typeof subject === "string" ? subject : subject.layerId;
     const { workspaces, pendingWorkspaceCloses, workspaceDisplayOrder } = get();
     const source =
       workspaces.find((w) => w.panes.some((p) => p.id === paneId)) ??
@@ -665,32 +667,49 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     if (placement === "into" && source === anchor) return null;
 
     const index = findSlotIndex(source.panes, paneId);
-    const moved = source.panes[index];
+    const slot = source.panes[index];
     const full = { x: 0, y: 0, w: 1, h: 1 };
-    const remaining =
-      source.panes.length === 1
-        ? [makeSlot(generateId("pane"), full, { type: "EmptyView" })]
-        : removePaneAndRedistribute(source.panes, index);
+    let moved = slot;
+    let remaining: WorkspacePane[] | null;
+    let renamedSourceId: string | undefined;
+    const layer =
+      typeof subject === "object" ? slot.layers.find((l) => l.id === subject.layerId) : undefined;
+    if (typeof subject === "object" && !layer) return null;
+    if (layer && slot.layers.length > 1) {
+      const kept = removeLayer(slot, layer.id)!;
+      if (slot.id === layer.id) renamedSourceId = generateId("pane");
+      remaining = source.panes.map((p) =>
+        p === slot ? { ...kept, id: renamedSourceId ?? kept.id } : p,
+      );
+      moved = { ...full, id: layer.id, activeLayerId: layer.id, layers: [layer] };
+    } else {
+      remaining =
+        source.panes.length === 1
+          ? [makeSlot(generateId("pane"), full, { type: "EmptyView" })]
+          : removePaneAndRedistribute(source.panes, index);
+    }
     if (!remaining) return null;
     const updated = workspaces.map((ws) => (ws === source ? { ...ws, panes: remaining } : ws));
+    let target: Workspace;
     if (placement === "into") {
-      const target = { ...anchor, panes: insertIntoLargestPane(anchor.panes, moved) };
-      set({ workspaces: updated.map((ws) => (ws === anchor ? target : ws)) });
-      return target;
+      target = { ...anchor, panes: insertIntoLargestPane(anchor.panes, moved) };
+      updated[workspaces.indexOf(anchor)] = target;
+      set({ workspaces: updated });
+    } else {
+      target = {
+        id: generateId("ws"),
+        name: ensureUniqueName("Workspace", workspaces),
+        panes: [{ ...moved, ...full }],
+      };
+      const order = [
+        ...new Set([...(displayOrder ?? workspaceDisplayOrder), ...workspaces.map((ws) => ws.id)]),
+      ];
+      const offset = placement === "after" ? 1 : 0;
+      order.splice(order.indexOf(anchorId) + offset, 0, target.id);
+      updated.splice(workspaces.indexOf(anchor) + offset, 0, target);
+      set({ workspaces: updated, workspaceDisplayOrder: order });
     }
-
-    const target = {
-      id: generateId("ws"),
-      name: ensureUniqueName("Workspace", workspaces),
-      panes: [{ ...moved, ...full }],
-    };
-    const order = [
-      ...new Set([...(displayOrder ?? workspaceDisplayOrder), ...workspaces.map((ws) => ws.id)]),
-    ];
-    const offset = placement === "after" ? 1 : 0;
-    order.splice(order.indexOf(anchorId) + offset, 0, target.id);
-    updated.splice(workspaces.indexOf(anchor) + offset, 0, target);
-    set({ workspaces: updated, workspaceDisplayOrder: order });
+    if (renamedSourceId) movePaneOverride(slot.id, renamedSourceId);
     return target;
   },
 

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
-import { PlusIcon, XIcon } from "@/components/ui/icons";
+import { LayersIcon, PlusIcon, XIcon } from "@/components/ui/icons";
 import { useResolvedKeybinding } from "@/lib/keybinding-registry";
 import { getLayerDragData, LAYER_DND_MIME, setLayerDragData } from "@/lib/pane-dnd";
 import { toTerminalId } from "@/lib/pane-ids";
@@ -24,6 +25,7 @@ export interface PaneStackStripProps {
   /** Tab drag lifecycle, so the grid knows a layer (not a slot) is in flight. */
   onTabDragStart?: (layerId: string) => void;
   onTabDragEnd?: () => void;
+  onStackDragStart?: (e: React.DragEvent) => void;
   /** Layer currently being dragged anywhere in the grid, if any. */
   draggingLayerId?: string | null;
   /** Drop a dragged layer at `index` among this strip's other layers. */
@@ -58,9 +60,11 @@ export function PaneStackStrip({
   onSplitOut,
   onTabDragStart,
   onTabDragEnd,
+  onStackDragStart,
   draggingLayerId,
   onDropLayer,
 }: PaneStackStripProps) {
+  const { t } = useTranslation("workspace");
   const stackKeys = useResolvedKeybinding("pane.stack");
   const layerKeys = useResolvedKeybinding("pane.layer");
   const [dropMark, setDropMark] = useState<DropMark>(null);
@@ -169,6 +173,23 @@ export function PaneStackStrip({
       }
       onDrop={dropEnabled ? (e) => finishDrop(e, null) : undefined}
     >
+      {onStackDragStart && (
+        <span
+          className="pane-stack-drag-handle"
+          data-testid="pane-stack-drag-all"
+          draggable
+          title={t("drag.stackHelp")}
+          aria-label={t("drag.stackHelp")}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            onStackDragStart(e);
+          }}
+          onDragEnd={onTabDragEnd}
+        >
+          <LayersIcon size={13} />
+          {t("drag.stack")}
+        </span>
+      )}
       {layers.map((layer, index) => {
         const isActive = layer.id === activeLayerId;
         const number = paneNumbers?.get(layer.id);
@@ -183,7 +204,7 @@ export function PaneStackStrip({
             data-active={isActive ? "true" : "false"}
             data-drop={dropMark?.layerId === layer.id ? dropMark.side : undefined}
             data-testid={`pane-stack-tab-${layer.id}`}
-            title={tab.title}
+            title={onTabDragStart ? tab.title + "\n" + t("drag.tab") : tab.title}
             draggable={Boolean(onTabDragStart)}
             onClick={() => onActivate(layer.id)}
             onAuxClick={(e) => {
