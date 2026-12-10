@@ -996,6 +996,7 @@ export function WorkspaceSelectorView() {
   const handlePaneDragOver = useCallback(
     (e: React.DragEvent, id: string, placement = paneDropPlacement(e)) => {
       e.preventDefault();
+      e.stopPropagation();
       e.dataTransfer.dropEffect = "move";
       setPaneTarget((prev) =>
         prev?.id === id && prev.placement === placement ? prev : { id, placement },
@@ -1017,6 +1018,7 @@ export function WorkspaceSelectorView() {
   const handlePaneDrop = useCallback(
     (e: React.DragEvent, id: string, placement = paneDropPlacement(e)) => {
       e.preventDefault();
+      e.stopPropagation();
       setPaneTarget(null);
       const paneId = getPaneDragData(e);
       if (paneId) dropPaneOnWorkspace(paneId, id, placement);

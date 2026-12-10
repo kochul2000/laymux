@@ -2963,7 +2963,13 @@ describe("WorkspaceSelectorView", () => {
       const { srcId, tgtId } = setup();
       useSettingsStore.getState().setWorkspaceSelector({ sortOrder: "notification" });
       const slot = useWorkspaceStore.getState().getActiveWorkspace()!.panes[0];
-      render(<WorkspaceSelectorView />);
+      const outerDragOver = vi.fn();
+      const outerDrop = vi.fn();
+      render(
+        <div onDragOver={outerDragOver} onDrop={outerDrop}>
+          <WorkspaceSelectorView />
+        </div>,
+      );
       const dataTransfer = makePaneDataTransfer("");
       const row = screen.getByTestId("pane-row-" + slot.activeLayerId);
       expect(row.draggable).toBe(true);
@@ -2983,6 +2989,8 @@ describe("WorkspaceSelectorView", () => {
             placement === "tail" ? "after" : placement,
           );
       }
+      expect(outerDragOver).not.toHaveBeenCalled();
+      expect(outerDrop).not.toHaveBeenCalled();
       const state = useWorkspaceStore.getState();
       expect(state.activeWorkspaceId).toBe(srcId);
       const ordered = state.getOrderedWorkspaces();
