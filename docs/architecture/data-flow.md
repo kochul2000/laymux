@@ -123,7 +123,7 @@ Automation 레이어 표시는 포커스를 옮기지 않으며 `focus` 인자�
 
 ### 위치 교환 (드래그&드롭, issue #377, 재설계 #386)
 
-- **단일 pane의 컨트롤바 빈 영역 또는 스택의 ‘스택 전체’ 핸들을 드래그**해 다른 Pane 위로 드롭하면 두 Pane의 `{ x, y, w, h }` 가 교환된다(view/콘텐츠는 그대로, 슬롯 위치만 swap). 스택 핸들은 탭 줄에 표시한다.
+- **Pane 컨트롤바(PaneControlBar)의 버튼 없는 빈 영역을 드래그**해 다른 Pane 위로 드롭하면 두 Pane의 `{ x, y, w, h }` 가 교환된다(view/콘텐츠는 그대로, 슬롯 위치만 swap). 스택은 컨트롤바가 활성 탭 한 장을 옮기므로, 탭 줄 맨 왼쪽 그립 아이콘이나 탭 줄 빈 곳을 드래그해 슬롯을 옮긴다. 좌하단/우상단 floating 핸들은 콘텐츠와 겹쳐(issue #386) 폐기했다.
 - 바 컨테이너 자체가 `draggable` 이며, `onDragStart` 에서 `e.target !== e.currentTarget` 이면(= 버튼/select 등 자식 위에서 시작) `preventDefault` 로 드래그를 취소한다 — 빈 영역(바 배경)에서 시작한 드래그만 swap 으로 처리하고, 버튼 클릭/포커스는 정상 동작한다.
 - 컨트롤바는 모드별로 다른 바(hover 오버레이 / pinned / adaptive floating / minimized)와 ViewHeader 기반 바를 렌더하므로, 동일한 draggable 속성을 공통 헬퍼(`barDragProps`)로 만들어 현재 보이는 바 컨테이너에 일관 적용한다. ViewHeader 를 쓰는 View 는 `PaneControlContext.barDragProps` 로 전달받아 자기 바에 펼친다.
 - 네이티브 HTML5 DnD(`draggable` + `dataTransfer`)를 사용 — WorkspaceSelectorView 의 워크스페이스 재정렬과 동일 패턴. 별도 DnD 라이브러리 없음.
@@ -135,7 +135,7 @@ Automation 레이어 표시는 포커스를 옮기지 않으며 `focus` 인자�
 
 - 탭 또는 슬롯을 **WorkspaceSelectorView의 워크스페이스 항목**에 드롭하면 해당 단위가 도착지에 독립 슬롯으로 추가된다.
 - 한 탭만 꺼내어 출발 슬롯에 다른 탭이 남으면 출발지의 격자를 유지한다. 슬롯을 비울 때는 `removePane`과 동일한 `removePaneAndRedistribute`(인접 Pane 이 공간 흡수). 대상 추가는 대상의 **가장 큰 Pane 을 반으로 분할**(긴 축 기준)해 그 자리에 옮겨온 Pane 을 둔다 — Pane id 와 view 설정은 보존.
-- 스택 탭과 선택 목록의 레이어 행은 레이어 MIME을 운반한다. 아래 바와 그립은 활성 탭 한 장, ‘스택 전체’ 핸들은 슬롯 MIME으로 모든 탭을 옮긴다. [ADR-0392](../adr/0392-stack-tab-and-slot-drag.md) 항목 본문에서는 안쪽 가로선이 나타나고, 항목 위·아래 6px 이내(짧은 항목은 높이의 1/4 이내)와 마지막 항목 아래 여백에서는 경계선이 나타난다. 경계에 놓으면 해당 위치에 전체 크기의 단일 슬롯 워크스페이스를 만든다. 알림순이라면 현재 순서를 수동 정렬로 고정한다.
+- 스택 탭, 스택의 아래 컨트롤바(활성 탭), 선택 목록의 레이어 행은 레이어 MIME으로 탭 한 장을, 탭 줄의 그립과 빈 곳은 슬롯 MIME으로 스택 전체를 운반한다. 이동 단위는 `lib/pane-drag-label.ts`가 드래그 이미지(`탭: 제목`·`스택 · 탭 N개`)와 목록의 놓을 곳 문구로 알린다. 단일 pane 드래그는 기존 스냅숏을 유지한다. [ADR-0392](../adr/0392-stack-tab-and-slot-drag.md) 항목 본문에서는 안쪽 가로선이 나타나고, 항목 위·아래 6px 이내(짧은 항목은 높이의 1/4 이내)와 마지막 항목 아래 여백에서는 경계선이 나타난다. 경계에 놓으면 해당 위치에 전체 크기의 단일 슬롯 워크스페이스를 만든다. 알림순이라면 현재 순서를 수동 정렬로 고정한다.
 - UI와 Automation 모두 `dropPaneOnWorkspace`를 거쳐 스토어에서 출발·도착 레이아웃을 한 번에 갱신한다. 마지막 슬롯의 자리는 새 EmptyView가 차지한다. 활성 워크스페이스를 유지하며 닫기 대기 중인 대상은 거부한다. 워크스페이스 레이어는 하나의 PaneGrid에서 ID를 키로 렌더하여 미방문 도착지에서도 실행 중인 셸과 터미널 화면을 보존한다. [ADR-0391](../adr/0391-pane-workspace-drop-placement.md)
 
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
 import type { PaneLayer, ViewInstanceConfig, WorkspacePane } from "@/stores/types";
 import { activeLayerIndex } from "@/lib/pane-layers";
@@ -21,6 +22,10 @@ import {
   setLayerDragData,
   setPaneDragData,
 } from "@/lib/pane-dnd";
+import { beginPaneDragLabel } from "@/lib/pane-drag-label";
+import { toTerminalId } from "@/lib/pane-ids";
+import { layerTabTitle, layerTitleInput } from "@/lib/pane-stack-title";
+import { useTerminalStore } from "@/stores/terminal-store";
 import { PaneLoadingPlaceholder } from "@/components/ui/PaneLoadingPlaceholder";
 import { useTerminalStartupStore } from "@/stores/terminal-startup-store";
 import {
@@ -204,6 +209,7 @@ export function PaneGrid({
   // 드롭 타겟 하이라이트용. dataTransfer 에도 id 를 실어 jsdom/실제 양쪽에서 동작.
   const dndEnabled = isActive && !!onSwapPanes;
   const dragSrcRef = useRef<string | null>(null);
+  const { t } = useTranslation("workspace");
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   // Restart requests live in a store, not local state, so the workspace-wide
   // clear can request one from outside this component (ADR-0113). The store is
@@ -265,9 +271,28 @@ export function PaneGrid({
     return e.clientY - rect.top < bandFor(e) ? "stack" : "swap";
   };
 
-  const handleDragStart = (e: React.DragEvent, paneId: string) => {
-    dragSrcRef.current = paneId;
-    setPaneDragData(e, paneId);
+  const handleDragStart = (e: React.DragEvent, pane: WorkspacePane) => {
+    dragSrcRef.current = pane.id;
+    setPaneDragData(e, pane.id);
+    // A lone pane keeps the browser snapshot; a stack names how many tabs travel.
+    if (pane.layers.length > 1) {
+      beginPaneDragLabel(e, {
+        unit: "stack",
+        text: t("drag.stack", { count: pane.layers.length }),
+      });
+    }
+  };
+  // The control bar shows the active tab, so in a stack it carries that tab alone.
+  const handleActiveTabDragStart = (e: React.DragEvent, layer: PaneLayer) => {
+    const instance = useTerminalStore
+      .getState()
+      .instances.find((candidate) => candidate.id === toTerminalId(layer.id));
+    setLayerDragData(e, layer.id);
+    beginPaneDragLabel(e, {
+      unit: "tab",
+      text: t("drag.tab", { title: layerTabTitle(layerTitleInput(layer, instance)) }),
+    });
+    setDraggingLayerId(layer.id);
   };
   const handleDragOver = (e: React.DragEvent, paneId: string) => {
     if (draggingLayerId || e.dataTransfer.types?.includes(LAYER_DND_MIME)) {
@@ -420,7 +445,7 @@ export function PaneGrid({
                   onTabDragStart={layerDragEnabled ? setDraggingLayerId : undefined}
                   onTabDragEnd={handleDragEnd}
                   onStackDragStart={
-                    foreground && dndEnabled ? (e) => handleDragStart(e, pane.id) : undefined
+                    foreground && dndEnabled ? (e) => handleDragStart(e, pane) : undefined
                   }
                   draggingLayerId={draggingLayerId}
                   onDropLayer={
@@ -447,15 +472,11 @@ export function PaneGrid({
                   workspaceId={group.workspaceId}
                   workspaceName={group.workspaceName}
                   dndEnabled={foreground && dndEnabled}
-                  singleTabDrag={pane.layers.length > 1 && layerDragEnabled}
-                  onPaneDragStart={(e) => {
-                    if (pane.layers.length > 1 && layerDragEnabled) {
-                      setLayerDragData(e, layer.id);
-                      setDraggingLayerId(layer.id);
-                    } else {
-                      handleDragStart(e, pane.id);
-                    }
-                  }}
+                  onPaneDragStart={(e) =>
+                    pane.layers.length > 1 && layerDragEnabled
+                      ? handleActiveTabDragStart(e, layer)
+                      : handleDragStart(e, pane)
+                  }
                   onPaneDragEnd={handleDragEnd}
                   showListHideToggle={location === "workspace"}
                   actions={{

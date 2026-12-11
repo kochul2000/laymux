@@ -1070,10 +1070,11 @@
   },
   "workspace": {
     "drag": {
-      "stack": "Move stack",
-      "stackHelp": "Drag all tabs together",
-      "activeTab": "Drag the current tab only",
-      "tab": "Drag to move this tab only"
+      "tab": "Tab: {{title}}",
+      "stack": "Stack · {{count}} tabs",
+      "stackHandle": "Move the whole stack",
+      "into": "{{subject}} → this workspace",
+      "newWorkspace": "{{subject}} → new workspace"
     },
     "commandStatus": {
       "working": "Active",

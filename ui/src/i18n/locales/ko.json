@@ -1070,10 +1070,11 @@
   },
   "workspace": {
     "drag": {
-      "stack": "스택 전체 이동",
-      "stackHelp": "모든 탭을 함께 이동",
-      "activeTab": "현재 탭만 이동",
-      "tab": "드래그하여 이 탭만 이동"
+      "tab": "탭: {{title}}",
+      "stack": "스택 · 탭 {{count}}개",
+      "stackHandle": "스택 전체 이동",
+      "into": "{{subject}} → 이 워크스페이스",
+      "newWorkspace": "{{subject}} → 새 워크스페이스"
     },
     "commandStatus": {
       "working": "활동 중",

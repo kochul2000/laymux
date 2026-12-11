@@ -34,8 +34,10 @@ async function workspace(name) {
   return workspace.id;
 }
 
-async function drag(handle, anchor, placement) {
+async function drag(handle, anchor, placement, unit) {
   await handle.scrollIntoViewIfNeeded();
+  // 목록이 길면 목적지가 화면 밖이므로 드래그 전에 보이게 한다.
+  await anchor.scrollIntoViewIfNeeded();
   const from = await handle.boundingBox();
   const to = await anchor.boundingBox();
   assert.ok(from && to);
@@ -56,6 +58,12 @@ async function drag(handle, anchor, placement) {
   await page.mouse.move(x + 1, y);
   await anchor
     .locator('[data-pane-drop="' + placement + '"]')
+    .waitFor({ timeout: 5000 });
+  // 놓을 곳 문구가 드래그를 시작한 단위를 말한다(ADR-0392).
+  await anchor
+    .locator(
+      '[data-pane-drop-hint="' + placement + '"][data-unit="' + unit + '"]',
+    )
     .waitFor({ timeout: 5000 });
   await page.mouse.up();
   await page.waitForFunction(() => !document.querySelector("[data-pane-drop]"));
@@ -88,7 +96,7 @@ try {
   const activeTab = layers.at(-1);
   await slot.getByTestId("pane-stack-tab-" + activeTab).click();
   const originalOrder = await currentTabs();
-  const afterGrip = originalOrder.filter(
+  const remaining = originalOrder.filter(
     (id) => id !== initial.id && id !== activeTab,
   );
   const host = await page
@@ -102,6 +110,7 @@ try {
       .locator(".pane-stack-tab-title"),
     anchor,
     "into",
+    "tab",
   );
   assert.deepEqual(
     await currentTabs(),
@@ -112,7 +121,13 @@ try {
     [initial.id],
   );
 
-  await drag(slot.getByTestId("pane-control-drag-tab"), anchor, "before");
+  // 활성 탭도 위 탭에서 끌면 그 탭 한 장만 움직인다.
+  await drag(
+    slot.getByTestId("pane-stack-tab-" + activeTab),
+    anchor,
+    "before",
+    "tab",
+  );
   const afterOne = await state();
   const solo = afterOne.workspaces.find((ws) => ids(ws).includes(activeTab));
   assert.ok(solo);
@@ -122,11 +137,11 @@ try {
     afterOne.workspaceDisplayOrder.indexOf(solo.id) + 1,
     afterOne.workspaceDisplayOrder.indexOf(dst),
   );
-  assert.deepEqual(await currentTabs(), afterGrip);
+  assert.deepEqual(await currentTabs(), remaining);
   assert.ok(await host.evaluate((el) => el.isConnected));
 
-  // 아래 바의 제목 자체를 끌어도 현재 탭 하나만 움직인다.
-  const lowerTitleTab = layers[2];
+  // 아래 바는 활성 탭을 보여주므로 제목을 끌면 그 탭 한 장만 움직인다.
+  const lowerTitleTab = remaining[1];
   await slot.getByTestId("pane-stack-tab-" + lowerTitleTab).click();
   await page.evaluate(async (id) => {
     const { handleLxMessage } = await import("/src/lib/tauri-api.ts");
@@ -139,12 +154,22 @@ try {
     );
     if (!reply.success) throw new Error(reply.error);
   }, lowerTitleTab);
+  // 제목은 pinned 바에만 그려지므로 사용자 기본 모드와 무관하게 이 슬롯만 고정한다.
+  const slotId = (await api("/workspaces/active")).workspace.panes[0].slotId;
+  await page.evaluate(async (id) => {
+    const { useOverridesStore } =
+      await import("/src/stores/overrides-store.ts");
+    useOverridesStore
+      .getState()
+      .setPaneOverride(id, { controlBarMode: "pinned" });
+  }, slotId);
   await drag(
     slot.getByTestId("terminal-pinned-info-title-terminal-" + lowerTitleTab),
     anchor,
     "into",
+    "tab",
   );
-  const retained = afterGrip.filter((id) => id !== lowerTitleTab);
+  const retained = remaining.filter((id) => id !== lowerTitleTab);
   assert.deepEqual(await currentTabs(), retained);
   assert.ok(
     tabs((await state()).workspaces.find((ws) => ws.id === dst)).includes(
@@ -152,7 +177,8 @@ try {
     ),
   );
 
-  await drag(slot.getByTestId("pane-stack-drag-all"), anchor, "after");
+  // 탭 줄 왼쪽 그립은 남은 탭을 순서와 활성 선택을 유지한 채 함께 옮긴다.
+  await drag(slot.getByTestId("pane-stack-drag-all"), anchor, "after", "stack");
   const afterAll = await state();
   const entire = afterAll.workspaces.find((ws) =>
     ids(ws).includes(retained[0]),
@@ -167,7 +193,7 @@ try {
   );
   assert.deepEqual(await currentTabs(), []);
   console.log(
-    "위·아래 제목, 현재 탭 그립, 전체 스택 핸들 드롭과 터미널 DOM 보존 통과",
+    "위 탭·아래 바 한 장, 그립 스택 전체 드롭, 단위 문구와 터미널 DOM 보존 통과",
   );
 } finally {
   await page.mouse.up().catch(() => {});
