@@ -63,6 +63,7 @@ import {
   Square,
   SquareTerminal,
   Star,
+  Trash2,
   TriangleAlert,
   Type,
   Upload,
@@ -348,6 +349,10 @@ export function SquareIcon(props: IconProps) {
 
 export function StarIcon(props: IconProps) {
   return renderIcon(Star, props);
+}
+
+export function TrashIcon(props: IconProps) {
+  return renderIcon(Trash2, props);
 }
 
 export function WarningIcon(props: IconProps) {

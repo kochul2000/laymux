@@ -2469,38 +2469,21 @@ impl McpHandler {
 
     // ── Workspace (4) ──
 
-    /// List workspaces. Pass summary=true for compact output (id, name, paneCount, isActive).
-    /// paneCount counts stacked layers, not pane slots.
+    /// List workspaces. Pass summary=true for compact output (id, name, paneCount, isActive,
+    /// hidden). paneCount counts stacked layers, not pane slots. hidden=true marks workspaces
+    /// the user hid from the selector list; pendingWorkspaceCloses lists closes still restorable.
     #[tool]
     async fn list_workspaces(
         &self,
         Parameters(p): Parameters<ListWorkspacesParam>,
     ) -> Result<CallToolResult, ErrorData> {
         self.bridge_transform("query", "workspaces", "list", json!({}), |data| {
-            if !p.summary.unwrap_or(false) {
+            if !p.summary.unwrap_or(false) || data.get("workspaces").is_none() {
                 return Ok(());
             }
-            if let Some(workspaces) = data.get("workspaces").and_then(|v| v.as_array()) {
-                let active_id = data.get("activeWorkspaceId").and_then(|v| v.as_str());
-                let summary: Vec<Value> = workspaces
-                    .iter()
-                    .map(|ws| {
-                        let ws_id = ws.get("id").and_then(|v| v.as_str());
-                        json!({
-                            "id": ws.get("id"),
-                            "name": ws.get("name"),
-                            "paneCount": ws.get("panes").and_then(|p| p.as_array()).map(|a| a.len()),
-                            "isActive": active_id.is_some() && ws_id == active_id,
-                        })
-                    })
-                    .collect();
-                let active_workspace_id = data.get("activeWorkspaceId").cloned();
-                *data = json!({
-                    "workspaces": summary,
-                    "workspaceSummaries": summary,
-                    "activeWorkspaceId": active_workspace_id,
-                });
-            }
+            let mut summary = workspace_list_summary(data);
+            summary["workspaceSummaries"] = summary["workspaces"].clone();
+            *data = summary;
             Ok(())
         })
         .await
@@ -2624,7 +2607,8 @@ impl McpHandler {
         self.bridge("action", "workspaces", "add", params).await
     }
 
-    /// Delete a workspace by ID. Cannot delete the last workspace.
+    /// Delete a workspace by ID immediately, with no undo. Cannot delete the last workspace.
+    /// Prefer close_workspace when the user should be able to restore it.
     #[tool]
     async fn delete_workspace(
         &self,
@@ -2634,6 +2618,39 @@ impl McpHandler {
             "action",
             "workspaces",
             "remove",
+            json!({ "id": p.workspace_id }),
+        )
+        .await
+    }
+
+    /// Close a workspace like the user's close button: it disappears now and is removed after a
+    /// 5 second host-owned grace, during which restore_workspace_close (or the desktop toast)
+    /// brings it back unchanged. Works for hidden workspaces without showing or opening them;
+    /// a restored hidden workspace stays hidden. The last visible workspace cannot be closed.
+    #[tool]
+    async fn close_workspace(
+        &self,
+        Parameters(p): Parameters<WorkspaceIdParam>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.bridge(
+            "action",
+            "workspaces",
+            "requestClose",
+            json!({ "id": p.workspace_id }),
+        )
+        .await
+    }
+
+    /// Cancel a pending close_workspace within its grace period. Fails if it already expired.
+    #[tool]
+    async fn restore_workspace_close(
+        &self,
+        Parameters(p): Parameters<WorkspaceIdParam>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.bridge(
+            "action",
+            "workspaces",
+            "restoreClose",
             json!({ "id": p.workspace_id }),
         )
         .await
@@ -4053,6 +4070,7 @@ pub(crate) fn workspace_list_summary(data: &Value) -> Value {
                             .and_then(|p| p.as_array())
                             .map(|a| a.len()),
                         "isActive": active_id.is_some() && ws_id == active_id,
+                        "hidden": ws.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false),
                     })
                 })
                 .collect()
@@ -4061,6 +4079,10 @@ pub(crate) fn workspace_list_summary(data: &Value) -> Value {
     json!({
         "workspaces": summary,
         "activeWorkspaceId": data.get("activeWorkspaceId").cloned().unwrap_or(Value::Null),
+        "pendingWorkspaceCloses": data
+            .get("pendingWorkspaceCloses")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
     })
 }
 
@@ -5548,6 +5570,37 @@ mod tests {
         assert_eq!(ws[0]["isActive"], true);
         assert_eq!(ws[1]["isActive"], false);
         assert_eq!(summary["activeWorkspaceId"], "ws-a");
+    }
+
+    #[test]
+    fn workspace_list_summary_exposes_hidden_flag_and_pending_closes() {
+        let data = json!({
+            "workspaces": [
+                { "id": "ws-a", "name": "alpha", "panes": [{}], "hidden": false },
+                { "id": "ws-b", "name": "beta", "panes": [{}], "hidden": true },
+                { "id": "ws-c", "name": "legacy", "panes": [] },
+            ],
+            "activeWorkspaceId": "ws-a",
+            "pendingWorkspaceCloses": [{ "id": "ws-b", "name": "beta", "expiresAt": 5000 }],
+        });
+        let summary = workspace_list_summary(&data);
+        assert_eq!(summary["workspaces"][0]["hidden"], false);
+        assert_eq!(summary["workspaces"][1]["hidden"], true);
+        assert_eq!(summary["workspaces"][2]["hidden"], false);
+        assert_eq!(summary["pendingWorkspaceCloses"][0]["id"], "ws-b");
+    }
+
+    #[test]
+    fn workspace_close_grace_tools_are_registered_and_release_visible() {
+        let router = McpHandler::tool_router();
+        let release_tools = McpHandler::visible_tools_from_router(&router, false);
+        for name in ["close_workspace", "restore_workspace_close"] {
+            assert!(router.has_route(name), "tool not registered: {name}");
+            assert!(
+                release_tools.iter().any(|tool| tool.name.as_ref() == name),
+                "close grace tool must stay visible on release: {name}"
+            );
+        }
     }
 
     #[test]

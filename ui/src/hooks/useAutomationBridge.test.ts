@@ -3596,6 +3596,28 @@ describe("spatial pane numbers (issue #256)", () => {
     expect(byId[`terminal-${BL}`]).toBe(3);
   });
 
+  it("workspaces.list marks hidden workspaces so automation can close them without showing them", () => {
+    useWorkspaceStore.getState().addWorkspace("Hidden", "default-layout");
+    const hiddenId = useWorkspaceStore.getState().workspaces[1].id;
+    useUiStore.getState().setWorkspaceHidden(hiddenId, true);
+
+    const result = handleAutomationRequest({
+      requestId: "hidden-workspaces",
+      category: "query",
+      target: "workspaces",
+      method: "list",
+      params: {},
+    });
+    const workspaces = (result.data as Record<string, unknown>).workspaces as Array<
+      Record<string, unknown>
+    >;
+
+    expect(workspaces.map((workspace) => [workspace.id, workspace.hidden])).toEqual([
+      ["ws-default", false],
+      [hiddenId, true],
+    ]);
+  });
+
   it("workspaces.list enriches every workspace pane and carries the PC selector summary", () => {
     seedDivergentWorkspace();
     useTerminalStore.getState().updateInstanceInfo(`terminal-${TR}`, {

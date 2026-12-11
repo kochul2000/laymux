@@ -17,6 +17,7 @@ import {
 } from "@/lib/tauri-api";
 import type { TerminalSummaryResponse } from "@/lib/tauri-api";
 import { useUiStore } from "@/stores/ui-store";
+import { WORKSPACE_CLOSE_GRACE_MS } from "@/lib/workspace-close-timing";
 import { useRenameWorkspaceStore } from "@/stores/rename-workspace-store";
 
 vi.mock("@/lib/persist-session", () => ({
@@ -2729,6 +2730,79 @@ describe("WorkspaceSelectorView", () => {
       expect(useUiStore.getState().hiddenWorkspaceIds).toEqual(new Set(["ws-3"]));
       expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("ws-2");
       expect(useUiStore.getState().hiddenShelfOpen).toBe(false);
+      expect(screen.queryByTestId("hidden-items-shelf")).not.toBeInTheDocument();
+    });
+
+    it("closes a hidden workspace from the shelf without opening or showing it", () => {
+      useUiStore.getState().setWorkspaceHidden("ws-2", true);
+      useUiStore.getState().setWorkspaceHidden("ws-3", true);
+      useUiStore.getState().setHiddenShelfOpen(true);
+      render(<WorkspaceSelectorView />);
+
+      const closeButton = screen.getByTestId("hidden-workspace-close-ws-2");
+      expect(closeButton).toHaveAccessibleName("Close Project B without opening it");
+      fireEvent.click(closeButton);
+
+      // Single activation starts the host-owned undo grace (ADR-0354); the
+      // workspace is neither removed yet, nor opened, nor shown again.
+      expect(useWorkspaceStore.getState().pendingWorkspaceCloses.map((p) => p.id)).toEqual([
+        "ws-2",
+      ]);
+      expect(useWorkspaceStore.getState().workspaces.some((ws) => ws.id === "ws-2")).toBe(true);
+      expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("ws-1");
+      expect(useUiStore.getState().hiddenWorkspaceIds.has("ws-2")).toBe(true);
+      expect(screen.queryByTestId("hidden-workspace-ws-2")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("workspace-item-ws-2")).not.toBeInTheDocument();
+      expect(screen.getByTestId("hidden-items-chip")).toHaveTextContent("Hidden 1");
+      expect(screen.getByRole("status")).toHaveTextContent("Closing Project B");
+    });
+
+    it("restoring a close started from the shelf returns the workspace to the shelf, still hidden", () => {
+      useUiStore.getState().setWorkspaceHidden("ws-2", true);
+      useUiStore.getState().setHiddenShelfOpen(true);
+      render(<WorkspaceSelectorView />);
+
+      fireEvent.click(screen.getByTestId("hidden-workspace-close-ws-2"));
+      expect(screen.queryByTestId("hidden-items-chip")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("undo-snackbar-action"));
+
+      expect(useWorkspaceStore.getState().pendingWorkspaceCloses).toHaveLength(0);
+      expect(useUiStore.getState().hiddenWorkspaceIds.has("ws-2")).toBe(true);
+      expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("ws-1");
+      expect(screen.getByTestId("hidden-workspace-ws-2")).toBeInTheDocument();
+      expect(screen.queryByTestId("workspace-item-ws-2")).not.toBeInTheDocument();
+    });
+
+    it("removes the hidden workspace when the close grace expires", () => {
+      vi.useFakeTimers();
+      try {
+        useUiStore.getState().setWorkspaceHidden("ws-2", true);
+        useUiStore.getState().setHiddenShelfOpen(true);
+        render(<WorkspaceSelectorView />);
+
+        fireEvent.click(screen.getByTestId("hidden-workspace-close-ws-2"));
+        act(() => {
+          vi.advanceTimersByTime(WORKSPACE_CLOSE_GRACE_MS);
+        });
+
+        expect(useWorkspaceStore.getState().workspaces.some((ws) => ws.id === "ws-2")).toBe(false);
+        expect(useWorkspaceStore.getState().pendingWorkspaceCloses).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("moves keyboard focus into the workspace controls after closing the last hidden item", async () => {
+      const user = userEvent.setup();
+      useUiStore.getState().setWorkspaceHidden("ws-2", true);
+      useUiStore.getState().setHiddenShelfOpen(true);
+      render(<WorkspaceSelectorView />);
+
+      screen.getByTestId("hidden-workspace-close-ws-2").focus();
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => expect(screen.getByTestId("sort-order-toggle")).toHaveFocus());
       expect(screen.queryByTestId("hidden-items-shelf")).not.toBeInTheDocument();
     });
 

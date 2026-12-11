@@ -1293,15 +1293,17 @@ lease 갱신에 성공한 heartbeat 응답은 항상 경로 없는 PC 뷰어 신
 
 `write_to_terminal`·`write_to_neighbor`·`broadcast_write`·`execute_command`는 exec lock을 선택할 때 terminal output generation을 함께 캡처한다. async lock 대기 뒤 실제 write admission은 `terminals → terminal-output session registry → pty_handles` 순서의 한 임계구역에서 generation 일치와 handle 존재를 재검증하고 그 `PtyHandle`을 clone한다. operation의 body·제출 CR은 이 clone만 사용하며 terminal id로 handle table을 다시 조회하지 않는다. admission 뒤 close가 이기면 old handle 종료로 남은 write가 실패하고, 같은 id로 생성된 새 terminal에는 입력하지 않는다([ADR-0088](../adr/0088-pty-output-fatal-generation-teardown.md)).
 
-**워크스페이스 (6)**:
+**워크스페이스 (8)**:
 
 | Tool | 구현 방식 | 설명 |
 |------|-----------|------|
-| `list_workspaces` | bridge_request | 워크스페이스 목록 (summary 옵션). summary 의 `paneCount` 는 **레이어 수**다(스택 레이어마다 1, [ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) — `create_workspace`·`identify_caller`·`move_pane_to_workspace` 등의 `paneCount`/`totalPanes` 는 슬롯 수라 스택이 있으면 값이 다르다 |
+| `list_workspaces` | bridge_request | 워크스페이스 목록 (summary 옵션). 각 항목의 `hidden`은 selector 숨김 여부, 최상위 `pendingWorkspaceCloses`는 복원 가능한 닫기 대기 목록이다. summary 의 `paneCount` 는 **레이어 수**다(스택 레이어마다 1, [ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) — `create_workspace`·`identify_caller`·`move_pane_to_workspace` 등의 `paneCount`/`totalPanes` 는 슬롯 수라 스택이 있으면 값이 다르다 |
 | `get_active_workspace` | bridge_request | 활성 워크스페이스 상세. `panes` 는 레이어마다 한 항목(`id`·`view`·`terminalId`·`paneNumber` 는 레이어, `paneIndex`·rect 는 슬롯)이고 `slotId`·`layerIndex`·`layerCount`·`activeLayer` 를 함께 싣는다. 스택이 없으면 항목은 이전과 같다 ([ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) |
 | `switch_workspace` | bridge_request | 워크스페이스 전환 |
 | `create_workspace` | bridge_request | 워크스페이스 생성 (레이아웃/프로필 지정). 새 워크스페이스로 전환하지 않는다 — 이동은 `switch_workspace` ([ADR-0324](../adr/0324-automation-never-navigates-user.md)) |
-| `delete_workspace` | bridge_request | 워크스페이스 삭제 |
+| `delete_workspace` | bridge_request | 워크스페이스 즉시 삭제(복원 불가). Automation `workspaces.remove`/DELETE와 같다 |
+| `close_workspace` | bridge_request | 사용자 닫기와 같은 5초 복원 유예 시작(`workspaces.requestClose`, [ADR-0354](../adr/0354-workspace-close-undo-grace-period.md)). 숨긴 workspace도 표시·전환 없이 닫으며 복원하면 숨김 상태로 돌아온다([ADR-0392](../adr/0392-hidden-workspace-shelf-close-without-opening.md)). 마지막 표시 workspace는 거부 |
+| `restore_workspace_close` | bridge_request | 유예 중인 닫기 취소(`workspaces.restoreClose`). 만료·없는 요청은 오류 |
 | `rename_workspace` | bridge_request | 워크스페이스 이름 변경 |
 
 **그리드/팬 (13)**:
@@ -1342,7 +1344,7 @@ MCP 공통 `bridge_raw`는 frontend 거부 본문(`success:false`)을 `CallToolR
 | 재배치·격자 조회 6 | `swap_panes`, `merge_panes`, `move_pane_layer`, `extract_pane_layer`, `move_pane_to_workspace`, `get_grid_state` | 대상 workspace 직접 지정 또는 레이어 소유권 해석으로 활성 한정 제거 |
 | 레이어 표시 1 | `activate_pane_layer` | 이미 안정적인 레이어 ID로 전역 해석. 현재 입력 중인 콘텐츠를 숨기지 않는 ADR-0342 불변식 유지 |
 | 터미널·입출력·실행 10 | `list_terminals`, `identify_caller`, `write_to_terminal`, `write_to_neighbor`, `read_terminal_output`, `get_terminal_states`, `execute_command`, `search_terminal_output`, `broadcast_write`, `focus_terminal` | 이미 ID·workspace·caller 기반. focus만 명시적 탐색, 입출력에 탐색 불필요. 실행은 살아 있는 shell 검증 유지 |
-| workspace·layout 7 | `list_workspaces`, `get_active_workspace`, `create_workspace`, `rename_workspace`, `delete_workspace`, `switch_workspace`, `list_layouts` | 목록은 전체 구조 제공, CRUD는 ID 기반, active 조회·switch만 현재 화면을 명시적으로 다룸. 활성 workspace 자체 삭제 시 대체 선택은 필요 |
+| workspace·layout 9 | `list_workspaces`, `get_active_workspace`, `create_workspace`, `rename_workspace`, `delete_workspace`, `close_workspace`, `restore_workspace_close`, `switch_workspace`, `list_layouts` | 목록은 전체 구조 제공, CRUD는 ID 기반, active 조회·switch만 현재 화면을 명시적으로 다룸. 활성 workspace 자체 삭제 시 대체 선택은 필요 |
 | 설정 10 | `get_settings_context`, `describe_settings`, `get_settings`, `export_settings`, `validate_settings`, `update_settings`, `describe_remote_settings`, `get_remote_settings`, `validate_remote_settings`, `update_remote_settings` | PC·Remote 대상 및 revision·권한 경계를 유지. workspace 활성화 불필요 |
 | 관측·알림·메모 10 | `list_profiles`, `list_memos`, `read_memo`, `get_claude_usage`, `get_grok_usage`, `get_worktree_usage`, `list_notifications`, `send_notification`, `clear_notifications`, `take_screenshot` | 전역·안정 ID·명시 경로 기반. screenshot은 현재 표시 화면 캡처라는 본래 범위 유지 |
 | 파일 표시 3 | `open_file_viewer`, `show_image`, `close_file_viewer` | 사용자가 요청한 공유 뷰어 표시·닫기. 백그라운드 pane 접근과 별개 |
