@@ -1309,6 +1309,27 @@ impl McpHandler {
         }
     }
 
+    /// Close-grace bridge action shared with REST `/workspaces/{id}/close|restore-close`:
+    /// on success it emits the same workspace-state-changed event so `workspace://list`
+    /// and `workspace://active` subscribers see the pending list change.
+    async fn workspace_close_action(
+        &self,
+        method: &str,
+        workspace_id: String,
+    ) -> Result<CallToolResult, ErrorData> {
+        let detail = json!({ "id": workspace_id });
+        match self
+            .bridge_raw("action", "workspaces", method, detail.clone())
+            .await
+        {
+            Ok(data) => {
+                super::handlers_bridge::emit_workspace_state_changed(&self.state, method, detail);
+                Ok(json_result(&data))
+            }
+            Err(e) => Ok(e),
+        }
+    }
+
     /// Lock output_buffers mutex, returning a tool error on poisoned lock.
     fn lock_output_buffers(
         &self,
@@ -2632,13 +2653,8 @@ impl McpHandler {
         &self,
         Parameters(p): Parameters<WorkspaceIdParam>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.bridge(
-            "action",
-            "workspaces",
-            "requestClose",
-            json!({ "id": p.workspace_id }),
-        )
-        .await
+        self.workspace_close_action("requestClose", p.workspace_id)
+            .await
     }
 
     /// Cancel a pending close_workspace within its grace period. Fails if it already expired.
@@ -2647,13 +2663,8 @@ impl McpHandler {
         &self,
         Parameters(p): Parameters<WorkspaceIdParam>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.bridge(
-            "action",
-            "workspaces",
-            "restoreClose",
-            json!({ "id": p.workspace_id }),
-        )
-        .await
+        self.workspace_close_action("restoreClose", p.workspace_id)
+            .await
     }
 
     /// Rename a workspace.
@@ -4083,6 +4094,10 @@ pub(crate) fn workspace_list_summary(data: &Value) -> Value {
             .get("pendingWorkspaceCloses")
             .cloned()
             .unwrap_or_else(|| json!([])),
+        "workspaceCloseServerTime": data
+            .get("workspaceCloseServerTime")
+            .cloned()
+            .unwrap_or(Value::Null),
     })
 }
 
@@ -5582,12 +5597,15 @@ mod tests {
             ],
             "activeWorkspaceId": "ws-a",
             "pendingWorkspaceCloses": [{ "id": "ws-b", "name": "beta", "expiresAt": 5000 }],
+            "workspaceCloseServerTime": 1000,
         });
         let summary = workspace_list_summary(&data);
         assert_eq!(summary["workspaces"][0]["hidden"], false);
         assert_eq!(summary["workspaces"][1]["hidden"], true);
         assert_eq!(summary["workspaces"][2]["hidden"], false);
         assert_eq!(summary["pendingWorkspaceCloses"][0]["id"], "ws-b");
+        // Remaining grace is expiresAt - workspaceCloseServerTime (host clock).
+        assert_eq!(summary["workspaceCloseServerTime"], 1000);
     }
 
     #[test]

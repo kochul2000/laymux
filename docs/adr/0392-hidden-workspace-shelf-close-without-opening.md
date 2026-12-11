@@ -22,8 +22,8 @@ MCP에도 같은 공백이 있다. `delete_workspace`는 Automation의 즉시 �
 - 활성 workspace를 바꾸지 않고, workspace를 다시 표시하지 않는다. 대기 중 workspace는 기존 규칙대로 보관함·chip 개수·목록·이동 후보에서 빠진다.
 - `hiddenWorkspaceIds`는 대기 동안 유지한다. 복원은 대기만 취소하므로 workspace는 숨긴 상태 그대로 보관함에 돌아온다. 유예가 만료되면 기존 `removeWorkspace`가 제거하고 `useHiddenItemsCoordinator`가 stale hidden ID를 정리한다.
 - 포커스는 다른 행 action과 같은 규칙을 따른다. 다음 hidden 행으로 옮기고, 마지막 행이면 workspace 컨트롤로 옮긴다.
-- MCP는 release·dev 공통 도구 `close_workspace`(`workspaces.requestClose`)와 `restore_workspace_close`(`workspaces.restoreClose`)를 제공한다. 둘은 REST `/api/v1/workspaces/{id}/close`·`restore-close`와 같은 bridge action이며 데스크톱 토스트와 같은 대기 목록을 공유한다. `delete_workspace`는 즉시 제거 계약을 유지하고 설명에 복원 불가를 명시한다.
-- bridge `workspaces.list`의 각 workspace는 `hidden` boolean을 싣는다. MCP `list_workspaces` summary와 `workspace://list` 리소스는 `hidden`과 최상위 `pendingWorkspaceCloses`를 함께 노출한다. 필드 추가만이므로 기존 소비자는 영향을 받지 않는다.
+- MCP는 release·dev 공통 도구 `close_workspace`(`workspaces.requestClose`)와 `restore_workspace_close`(`workspaces.restoreClose`)를 제공한다. 둘은 REST `/api/v1/workspaces/{id}/close`·`restore-close`와 같은 bridge action이며 데스크톱 토스트와 같은 대기 목록을 공유한다. 성공하면 REST와 같은 `workspace-state-changed` 이벤트를 내보내 `workspace://` 리소스 구독자에게 알린다. `delete_workspace`는 즉시 제거 계약을 유지하고 설명에 복원 불가를 명시한다.
+- bridge `workspaces.list`의 각 workspace는 `hidden` boolean을 싣는다. MCP `list_workspaces` summary와 `workspace://list` 리소스는 `hidden`과 최상위 `pendingWorkspaceCloses`·`workspaceCloseServerTime`을 함께 노출한다. 필드 추가만이므로 기존 소비자는 영향을 받지 않는다.
 
 ## Alternatives Considered
 

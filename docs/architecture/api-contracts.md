@@ -1122,7 +1122,7 @@ Bearer 토큰(`key`) 필드는 없다 — 인증은 IP allowlist 미들웨어가
 | GET | `/api/v1/update` | PC updater 공통 상태 snapshot 조회. 따라가는 채널(`channel`: `stable` 또는 `beta`)을 함께 실어 보낸다(ADR-0190) (`Cache-Control: no-store`) |
 | POST | `/api/v1/update/check` | 현재 채널 매니페스트 즉시 확인. 실행 중인 작업이 있으면 그 snapshot 반환 |
 | POST | `/api/v1/update/install` | 발견된 update 다운로드·서명 검증·설치·재시작 예약. 프로세스 종료 전에 수락 snapshot 반환 |
-| GET | `/api/v1/workspaces` | 워크스페이스 목록 |
+| GET | `/api/v1/workspaces` | 워크스페이스 목록. 각 workspace에 selector 숨김 여부 `hidden`을 싣는다 |
 | GET | `/api/v1/workspaces/active` | 활성 워크스페이스 |
 | POST | `/api/v1/workspaces/active` | 워크스페이스 전환 |
 | POST | `/api/v1/workspaces` | 워크스페이스 생성 (layoutId로 Layout 지정) |
@@ -1297,7 +1297,7 @@ lease 갱신에 성공한 heartbeat 응답은 항상 경로 없는 PC 뷰어 신
 
 | Tool | 구현 방식 | 설명 |
 |------|-----------|------|
-| `list_workspaces` | bridge_request | 워크스페이스 목록 (summary 옵션). 각 항목의 `hidden`은 selector 숨김 여부, 최상위 `pendingWorkspaceCloses`는 복원 가능한 닫기 대기 목록이다. summary 의 `paneCount` 는 **레이어 수**다(스택 레이어마다 1, [ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) — `create_workspace`·`identify_caller`·`move_pane_to_workspace` 등의 `paneCount`/`totalPanes` 는 슬롯 수라 스택이 있으면 값이 다르다 |
+| `list_workspaces` | bridge_request | 워크스페이스 목록 (summary 옵션). 각 항목의 `hidden`은 selector 숨김 여부, 최상위 `pendingWorkspaceCloses`는 복원 가능한 닫기 대기 목록이며 남은 유예는 `expiresAt - workspaceCloseServerTime`이다. summary 의 `paneCount` 는 **레이어 수**다(스택 레이어마다 1, [ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) — `create_workspace`·`identify_caller`·`move_pane_to_workspace` 등의 `paneCount`/`totalPanes` 는 슬롯 수라 스택이 있으면 값이 다르다 |
 | `get_active_workspace` | bridge_request | 활성 워크스페이스 상세. `panes` 는 레이어마다 한 항목(`id`·`view`·`terminalId`·`paneNumber` 는 레이어, `paneIndex`·rect 는 슬롯)이고 `slotId`·`layerIndex`·`layerCount`·`activeLayer` 를 함께 싣는다. 스택이 없으면 항목은 이전과 같다 ([ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) |
 | `switch_workspace` | bridge_request | 워크스페이스 전환 |
 | `create_workspace` | bridge_request | 워크스페이스 생성 (레이아웃/프로필 지정). 새 워크스페이스로 전환하지 않는다 — 이동은 `switch_workspace` ([ADR-0324](../adr/0324-automation-never-navigates-user.md)) |
@@ -1344,7 +1344,7 @@ MCP 공통 `bridge_raw`는 frontend 거부 본문(`success:false`)을 `CallToolR
 | 재배치·격자 조회 6 | `swap_panes`, `merge_panes`, `move_pane_layer`, `extract_pane_layer`, `move_pane_to_workspace`, `get_grid_state` | 대상 workspace 직접 지정 또는 레이어 소유권 해석으로 활성 한정 제거 |
 | 레이어 표시 1 | `activate_pane_layer` | 이미 안정적인 레이어 ID로 전역 해석. 현재 입력 중인 콘텐츠를 숨기지 않는 ADR-0342 불변식 유지 |
 | 터미널·입출력·실행 10 | `list_terminals`, `identify_caller`, `write_to_terminal`, `write_to_neighbor`, `read_terminal_output`, `get_terminal_states`, `execute_command`, `search_terminal_output`, `broadcast_write`, `focus_terminal` | 이미 ID·workspace·caller 기반. focus만 명시적 탐색, 입출력에 탐색 불필요. 실행은 살아 있는 shell 검증 유지 |
-| workspace·layout 9 | `list_workspaces`, `get_active_workspace`, `create_workspace`, `rename_workspace`, `delete_workspace`, `close_workspace`, `restore_workspace_close`, `switch_workspace`, `list_layouts` | 목록은 전체 구조 제공, CRUD는 ID 기반, active 조회·switch만 현재 화면을 명시적으로 다룸. 활성 workspace 자체 삭제 시 대체 선택은 필요 |
+| workspace·layout 7 | `list_workspaces`, `get_active_workspace`, `create_workspace`, `rename_workspace`, `delete_workspace`, `switch_workspace`, `list_layouts` | 목록은 전체 구조 제공, CRUD는 ID 기반, active 조회·switch만 현재 화면을 명시적으로 다룸. 활성 workspace 자체 삭제 시 대체 선택은 필요 |
 | 설정 10 | `get_settings_context`, `describe_settings`, `get_settings`, `export_settings`, `validate_settings`, `update_settings`, `describe_remote_settings`, `get_remote_settings`, `validate_remote_settings`, `update_remote_settings` | PC·Remote 대상 및 revision·권한 경계를 유지. workspace 활성화 불필요 |
 | 관측·알림·메모 10 | `list_profiles`, `list_memos`, `read_memo`, `get_claude_usage`, `get_grok_usage`, `get_worktree_usage`, `list_notifications`, `send_notification`, `clear_notifications`, `take_screenshot` | 전역·안정 ID·명시 경로 기반. screenshot은 현재 표시 화면 캡처라는 본래 범위 유지 |
 | 파일 표시 3 | `open_file_viewer`, `show_image`, `close_file_viewer` | 사용자가 요청한 공유 뷰어 표시·닫기. 백그라운드 pane 접근과 별개 |
@@ -1447,7 +1447,7 @@ tool 폴링 대신 구독 가능한 read-only 상태를 MCP Resources 로 노출
 | URI | 내용 |
 |---|---|
 | `workspace://active` | 활성 워크스페이스 (panes + activity) |
-| `workspace://list` | 워크스페이스 요약 목록. `paneCount` 는 `list_workspaces(summary)` 와 같이 레이어 수 |
+| `workspace://list` | 워크스페이스 요약 목록. `paneCount` 는 `list_workspaces(summary)` 와 같이 레이어 수. 각 항목의 `hidden`, 최상위 `pendingWorkspaceCloses`·`workspaceCloseServerTime`을 함께 싣는다. 갱신 알림은 Automation·MCP 경로의 변경만 보내므로 데스크톱 조작과 닫기 유예 만료 뒤에는 다시 읽는다 |
 | `profile://list` | 터미널 프로파일 목록 |
 | `terminal://{id}` | 단일 터미널 상태 |
 | `terminal://{id}/output` | 최근 터미널 출력 (ANSI 제거 텍스트) |

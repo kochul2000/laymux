@@ -2774,6 +2774,22 @@ describe("WorkspaceSelectorView", () => {
       expect(screen.queryByTestId("workspace-item-ws-2")).not.toBeInTheDocument();
     });
 
+    it("show all during a pending close keeps the closing workspace hidden for its restore", () => {
+      useUiStore.getState().setWorkspaceHidden("ws-2", true);
+      useUiStore.getState().setWorkspaceHidden("ws-3", true);
+      useUiStore.getState().setHiddenShelfOpen(true);
+      render(<WorkspaceSelectorView />);
+
+      fireEvent.click(screen.getByTestId("hidden-workspace-close-ws-2"));
+      fireEvent.click(screen.getByTestId("hidden-items-restore-all"));
+
+      expect(useUiStore.getState().hiddenWorkspaceIds).toEqual(new Set(["ws-2"]));
+      fireEvent.click(screen.getByTestId("undo-snackbar-action"));
+      expect(useUiStore.getState().hiddenWorkspaceIds.has("ws-2")).toBe(true);
+      expect(screen.queryByTestId("workspace-item-ws-2")).not.toBeInTheDocument();
+      expect(screen.getByTestId("workspace-item-ws-3")).toBeInTheDocument();
+    });
+
     it("removes the hidden workspace when the close grace expires", () => {
       vi.useFakeTimers();
       try {
