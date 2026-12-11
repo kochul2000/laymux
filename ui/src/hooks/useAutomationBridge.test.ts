@@ -5213,6 +5213,34 @@ describe("pane rearrangement bridge (ADR-0298)", () => {
     expect(act("merge", { sourceIndex: 0, targetIndex: 0 }).success).toBe(false);
   });
 
+  it.each(["into", "before", "after"])(
+    "moves only the requested inactive tab %s a workspace",
+    (placement) => {
+      const store = useWorkspaceStore.getState();
+      const original = active().panes[0];
+      const selected = stackOn(0);
+      store.addWorkspace("Other", store.layouts[0].id);
+      const other = useWorkspaceStore.getState().workspaces.at(-1)!.id;
+      const layerId = original.activeLayerId;
+      const before = useWorkspaceStore.getState().workspaces;
+      expect(
+        act("moveToWorkspace", { paneIndex: 1, layerId, workspaceId: other, placement }).success,
+      ).toBe(false);
+      expect(useWorkspaceStore.getState().workspaces).toBe(before);
+      const result = act("moveToWorkspace", { layerId, workspaceId: other, placement });
+      expect(result.success).toBe(true);
+      expect(active().panes[0].layers.map((l) => l.id)).toEqual([selected]);
+      expect(active().panes[0].activeLayerId).toBe(selected);
+      expect(active().panes[0].id).not.toBe(original.id);
+      const { workspaceId, paneIndex } = result.data as { workspaceId: string; paneIndex: number };
+      const destination = useWorkspaceStore
+        .getState()
+        .workspaces.find((ws) => ws.id === workspaceId)!;
+      expect(destination.panes[paneIndex].layers).toEqual(original.layers);
+      if (placement !== "into") expect(destination.panes).toHaveLength(1);
+    },
+  );
+
   it("moveToWorkspace carries a whole slot to another workspace", () => {
     const layerId = stackOn(0);
     const slotId = active().panes[0].id;

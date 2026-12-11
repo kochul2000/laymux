@@ -454,6 +454,22 @@ print(s)`;
         workspace: instance?.workspaceId,
       };
     }, bgSplit.id);
+  // 같은 PTY의 탭 한 장을 배경 스택에서 분리한 뒤, 원래 이웃 탭과 입력 주인을 검증한다.
+  const { newPane: sibling } = await tool("stack_pane", {
+    pane_id: bgSplit.id,
+    view_type: "MemoView",
+  });
+  const splitTab = await tool("move_pane_to_workspace", {
+    layer_id: bgSplit.id,
+    workspace_id: destination.workspace.id,
+    placement: "before",
+  });
+  createdIds.push(splitTab.workspaceId);
+  assert.equal(splitTab.totalPanes, 1);
+  const sourceGrid = await tool("get_grid_state", bgScope);
+  assert.ok(sourceGrid.panes.some((layer) => layer.paneId === sibling.id));
+  assert.ok(!sourceGrid.panes.some((layer) => layer.paneId === bgSplit.id));
+  await unchanged("백그라운드 스택에서 한 탭만 꺼내기", owner);
   const beforeMove = await terminalState();
   assert.ok(beforeMove.ready && beforeMove.generation != null);
   const layerBox = await page

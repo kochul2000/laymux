@@ -1069,6 +1069,13 @@
     }
   },
   "workspace": {
+    "drag": {
+      "tab": "탭: {{title}}",
+      "stack": "스택 · 탭 {{count}}개",
+      "stackHandle": "스택 전체 이동",
+      "into": "{{subject}} → 이 워크스페이스",
+      "newWorkspace": "{{subject}} → 새 워크스페이스"
+    },
     "commandStatus": {
       "working": "활동 중",
       "success": "명령 성공",

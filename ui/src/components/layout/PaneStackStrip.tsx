@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
-import { PlusIcon, XIcon } from "@/components/ui/icons";
+import { GripVerticalIcon, PlusIcon, XIcon } from "@/components/ui/icons";
 import { useResolvedKeybinding } from "@/lib/keybinding-registry";
 import { getLayerDragData, LAYER_DND_MIME, setLayerDragData } from "@/lib/pane-dnd";
+import { beginPaneDragLabel } from "@/lib/pane-drag-label";
 import { toTerminalId } from "@/lib/pane-ids";
-import { layerTabTitle } from "@/lib/pane-stack-title";
+import { layerTabTitle, layerTitleInput } from "@/lib/pane-stack-title";
 import { useNotificationStore } from "@/stores/notification-store";
 import { useTerminalStore } from "@/stores/terminal-store";
 import type { PaneLayer } from "@/stores/types";
@@ -24,6 +26,8 @@ export interface PaneStackStripProps {
   /** Tab drag lifecycle, so the grid knows a layer (not a slot) is in flight. */
   onTabDragStart?: (layerId: string) => void;
   onTabDragEnd?: () => void;
+  /** Drag the whole stack: from the leading grip or the strip's empty area. */
+  onStackDragStart?: (e: React.DragEvent) => void;
   /** Layer currently being dragged anywhere in the grid, if any. */
   draggingLayerId?: string | null;
   /** Drop a dragged layer at `index` among this strip's other layers. */
@@ -45,7 +49,8 @@ function isLayerDrag(e: React.DragEvent, draggingLayerId?: string | null): boole
  * Fixed top row of a stacked slot (ADR-0297): one tab per layer plus an add
  * button. Click activates, middle-click or × closes, `+` stacks a new layer,
  * dragging a tab reorders it or moves it to another slot, and the tab context
- * menu splits a layer out into its own slot. Only rendered for slots holding
+ * menu splits a layer out into its own slot. The leading grip and the strip's
+ * empty area drag the whole stack (ADR-0393). Only rendered for slots holding
  * two or more layers.
  */
 export function PaneStackStrip({
@@ -58,14 +63,19 @@ export function PaneStackStrip({
   onSplitOut,
   onTabDragStart,
   onTabDragEnd,
+  onStackDragStart,
   draggingLayerId,
   onDropLayer,
 }: PaneStackStripProps) {
+  const { t } = useTranslation("workspace");
   const stackKeys = useResolvedKeybinding("pane.stack");
   const layerKeys = useResolvedKeybinding("pane.layer");
   const [dropMark, setDropMark] = useState<DropMark>(null);
   const [menu, setMenu] = useState<{ layerId: string; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  // dragstart reports the strip as its target, so the press decides whether a
+  // drag from a button (add) should stay a click instead.
+  const pressedRef = useRef<EventTarget | null>(null);
   const terminalIds = layers.map((layer) =>
     layer.view.type === "TerminalView" ? toTerminalId(layer.id) : null,
   );
@@ -76,17 +86,7 @@ export function PaneStackStrip({
       layers.map((layer, index) => {
         const id = terminalIds[index];
         const instance = id ? s.instances.find((candidate) => candidate.id === id) : undefined;
-        return layerTabTitle({
-          viewType: layer.view.type,
-          title: instance?.title,
-          label: instance?.label,
-          profile:
-            instance?.profile ||
-            (typeof layer.view.profile === "string" ? layer.view.profile : undefined),
-          cwd:
-            instance?.cwd ||
-            (typeof layer.view.lastCwd === "string" ? layer.view.lastCwd : undefined),
-        });
+        return layerTabTitle(layerTitleInput(layer, instance));
       }),
     ),
   );
@@ -168,7 +168,38 @@ export function PaneStackStrip({
           : undefined
       }
       onDrop={dropEnabled ? (e) => finishDrop(e, null) : undefined}
+      draggable={Boolean(onStackDragStart)}
+      onPointerDown={
+        onStackDragStart
+          ? (e) => {
+              pressedRef.current = e.target;
+            }
+          : undefined
+      }
+      onDragStart={
+        onStackDragStart
+          ? (e) => {
+              const pressed = pressedRef.current;
+              if (pressed instanceof Element && pressed.closest("button")) {
+                e.preventDefault();
+                return;
+              }
+              onStackDragStart(e);
+            }
+          : undefined
+      }
+      onDragEnd={onStackDragStart ? onTabDragEnd : undefined}
     >
+      {onStackDragStart && (
+        <span
+          className="pane-stack-drag-handle"
+          data-testid="pane-stack-drag-all"
+          title={t("drag.stackHandle")}
+          aria-label={t("drag.stackHandle")}
+        >
+          <GripVerticalIcon size={14} />
+        </span>
+      )}
       {layers.map((layer, index) => {
         const isActive = layer.id === activeLayerId;
         const number = paneNumbers?.get(layer.id);
@@ -208,6 +239,10 @@ export function PaneStackStrip({
                 ? (e) => {
                     e.stopPropagation();
                     setLayerDragData(e, layer.id);
+                    beginPaneDragLabel(e, {
+                      unit: "tab",
+                      text: t("drag.tab", { title: tab.title }),
+                    });
                     onTabDragStart(layer.id);
                   }
                 : undefined

@@ -110,7 +110,9 @@ pub(super) struct MovePaneToWorkspaceParam {
     /// into moves to workspace_id (default). before/after creates a solo workspace beside that id.
     #[serde(default)]
     pub(super) placement: super::super::types::WorkspaceDropPlacement,
-    /// Optional 0-based slot index within source_workspace_id; every layer moves.
+    /// Optional stable layer id. Moves only this tab; can be used alone.
+    pub(super) layer_id: Option<String>,
+    /// Optional 0-based slot index within source_workspace_id.
     pub(super) pane_index: Option<u64>,
     /// Stable slot or layer id. Resolves its workspace directly; no switch_workspace needed.
     pub(super) pane_id: Option<String>,
@@ -215,6 +217,12 @@ mod tests {
         assert_eq!(moved.source_workspace_id.as_deref(), Some("source"));
         assert_eq!(moved.workspace_id, "destination");
         assert!(moved.pane_index.is_none());
+        assert!(moved.layer_id.is_none());
+        let one: MovePaneToWorkspaceParam = serde_json::from_value(json!({
+            "layer_id": "tab", "workspace_id": "destination", "placement": "before"
+        }))
+        .unwrap();
+        assert_eq!(one.layer_id.as_deref(), Some("tab"));
     }
 
     #[test]

@@ -516,7 +516,7 @@ pub async fn panes_move_to_workspace(
     Path(index): Path<usize>,
     Json(body): Json<MovePaneToWorkspaceBody>,
 ) -> impl IntoResponse {
-    let params = serde_json::json!({ "paneIndex": index, "paneId": body.pane_id, "sourceWorkspaceId": body.source_workspace_id, "workspaceId": body.workspace_id, "placement": body.placement });
+    let params = serde_json::json!({ "paneIndex": index, "paneId": body.pane_id, "sourceWorkspaceId": body.source_workspace_id, "workspaceId": body.workspace_id, "placement": body.placement, "layerId": body.layer_id });
     match bridge_request(&state, "action", "panes", "moveToWorkspace", params).await {
         Ok(data) => (StatusCode::OK, Json(data)),
         Err(e) => e,

@@ -1587,6 +1587,24 @@
     user-select: none;
     transition: background var(--transition-fast);
   }
+  /* The leading grip and the strip's empty area carry the whole stack (ADR-0393). */
+  .pane-stack-strip[draggable="true"],
+  .pane-stack-tab[draggable="true"] {
+    cursor: grab;
+  }
+  .pane-stack-drag-handle {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    padding: 0 3px;
+    border-right: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .pane-stack-drag-handle:hover {
+    color: var(--text-primary);
+    background: var(--hover-bg);
+  }
   .pane-stack-tab:hover {
     background: var(--hover-bg);
   }
@@ -2367,4 +2385,50 @@
   top: auto;
   bottom: 4px;
   height: 2px;
+}
+/* Pane drag unit (ADR-0393): the drag image and the drop hint name what travels. */
+.pane-drag-chip {
+  position: fixed;
+  top: -1000px;
+  left: -1000px;
+  padding: 3px 9px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* A stack reads as cards piled behind the chip. */
+.pane-drag-chip[data-unit="stack"] {
+  box-shadow:
+    3px 3px 0 -1px var(--bg-base),
+    3px 3px 0 0 var(--accent);
+}
+.workspace-pane-drop-hint {
+  position: absolute;
+  right: 10px;
+  top: 4px;
+  z-index: 3;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  padding: 1px 7px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--bg-base);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.workspace-pane-drop-hint[data-pane-drop-hint="before"] {
+  top: 6px;
+}
+.workspace-pane-drop-hint[data-pane-drop-hint="after"] {
+  top: auto;
+  bottom: 6px;
 }

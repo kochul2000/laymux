@@ -1,3 +1,4 @@
+import type { PaneLayer } from "@/stores/types";
 import { viewLabel } from "@/lib/view-labels";
 import { abbreviatePath, shortWorkspaceLabel } from "@/lib/workspace-summary";
 
@@ -43,4 +44,25 @@ export function layerTabTitle(input: LayerTitleInput): string {
   const env = shortWorkspaceLabel(input.profile || input.label || "Terminal");
   const cwd = input.cwd || (title && isPathLikeTitle(title) ? title : undefined);
   return cwd ? `${env} · ${lastSegment(cwd)}` : input.profile || input.label || "Terminal";
+}
+
+/** Live facts of a layer's terminal, when it has one. */
+export interface LayerTitleInstance {
+  title?: string;
+  label?: string;
+  profile?: string;
+  cwd?: string;
+}
+
+/** Title input for a layer: the live terminal wins, the saved view config fills in. */
+export function layerTitleInput(layer: PaneLayer, instance?: LayerTitleInstance): LayerTitleInput {
+  return {
+    viewType: layer.view.type,
+    title: instance?.title,
+    label: instance?.label,
+    profile:
+      instance?.profile ||
+      (typeof layer.view.profile === "string" ? layer.view.profile : undefined),
+    cwd: instance?.cwd || (typeof layer.view.lastCwd === "string" ? layer.view.lastCwd : undefined),
+  };
 }

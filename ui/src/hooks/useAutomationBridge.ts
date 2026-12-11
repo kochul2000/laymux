@@ -1056,7 +1056,14 @@ const handlers: HandlerMap = {
       });
     },
     moveToWorkspace: (p) => {
-      const ctx = resolveAutomationPane({ ...p, workspaceId: p.sourceWorkspaceId });
+      const layerId = p.layerId;
+      if (layerId != null && (typeof layerId !== "string" || !layerId))
+        return err("layerId must be a non-empty string");
+      const ctx = resolveAutomationPane({
+        ...p,
+        paneId: p.paneId ?? layerId,
+        workspaceId: p.sourceWorkspaceId,
+      });
       if ("err" in ctx) return ctx.err;
       const workspaceId = p.workspaceId;
       const target = useWorkspaceStore.getState().workspaces.find((w) => w.id === workspaceId);
@@ -1065,9 +1072,19 @@ const handlers: HandlerMap = {
       if (placement !== "into" && placement !== "before" && placement !== "after")
         return err("placement must be into, before or after");
       const slotId = ctx.pane.id;
-      const moved = dropPaneOnWorkspace(slotId, target.id, placement);
+      if (typeof layerId === "string" && !ctx.pane.layers.some((layer) => layer.id === layerId))
+        return err("layerId does not belong to the source pane");
+      const moved = dropPaneOnWorkspace(
+        typeof layerId === "string" ? { layerId } : slotId,
+        target.id,
+        placement,
+      );
       if (!moved) return err("Pane could not be moved to that workspace");
-      const paneIndex = moved.panes.findIndex((pane) => pane.id === slotId);
+      const paneIndex = moved.panes.findIndex((pane) =>
+        typeof layerId === "string"
+          ? pane.layers.some((layer) => layer.id === layerId)
+          : pane.id === slotId,
+      );
       if (paneIndex < 0) return err(`Pane ${p.paneIndex as number} could not be moved`);
       return ok({
         moved: true,

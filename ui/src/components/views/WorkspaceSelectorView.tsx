@@ -27,8 +27,20 @@ import { persistSession } from "@/lib/persist-session";
 import { useUiStore } from "@/stores/ui-store";
 import { useRenameWorkspaceStore } from "@/stores/rename-workspace-store";
 import { dropPaneOnWorkspace } from "@/lib/workspace-pane-drop";
-import { getPaneDragData, isPaneDrag, setPaneDragData } from "@/lib/pane-dnd";
+import {
+  getLayerDragData,
+  getPaneDragData,
+  isWorkspacePaneDrag,
+  setLayerDragData,
+  setPaneDragData,
+} from "@/lib/pane-dnd";
 import { markNotificationsRead } from "@/lib/tauri-api";
+import {
+  beginPaneDragLabel,
+  currentPaneDragLabel,
+  type PaneDragLabel,
+} from "@/lib/pane-drag-label";
+import { layerTabTitle } from "@/lib/pane-stack-title";
 import { toTerminalId } from "@/lib/pane-ids";
 import { getPaneInstanceId } from "@/lib/view-instance-id";
 import { computePaneNumbers } from "@/lib/pane-numbers";
@@ -137,6 +149,7 @@ function WorkspaceItem({
   drag,
   dropIndicator,
   paneDropPlacementHere,
+  paneDropLabel,
   onPaneDragOver,
   onPaneDragLeave,
   onPaneDrop,
@@ -163,6 +176,8 @@ function WorkspaceItem({
   dropIndicator: DropIndicator | null;
   // Pane 을 이 워크스페이스 위로 끌어왔는지(하이라이트용)와 그 drop 핸들러 (issue #380).
   paneDropPlacementHere?: WorkspaceDropPlacement;
+  /** What the pane drag in flight carries, shown beside the drop line (ADR-0393). */
+  paneDropLabel?: PaneDragLabel | null;
   onPaneDragOver: (e: React.DragEvent, wsId: string) => void;
   onPaneDragLeave: (e: React.DragEvent) => void;
   onPaneDrop: (e: React.DragEvent, wsId: string) => void;
@@ -194,7 +209,7 @@ function WorkspaceItem({
       onDragOver={(e) => {
         // Pane 드래그(이동)와 워크스페이스 재정렬 드래그를 같은 항목에서 모두 받는다.
         // pane MIME 가 실려 있으면 이동 경로, 아니면 기존 재정렬 경로.
-        if (isPaneDrag(e)) onPaneDragOver(e, ws.id);
+        if (isWorkspacePaneDrag(e)) onPaneDragOver(e, ws.id);
         else drag.onDragOver(e, ws.id);
       }}
       onDragLeave={(e) => {
@@ -202,7 +217,7 @@ function WorkspaceItem({
         drag.onDragLeave(e);
       }}
       onDrop={(e) => {
-        if (isPaneDrag(e)) onPaneDrop(e, ws.id);
+        if (isWorkspacePaneDrag(e)) onPaneDrop(e, ws.id);
         else drag.onDrop(e, ws.id);
       }}
       onDragEnd={drag.onDragEnd}
@@ -230,6 +245,18 @@ function WorkspaceItem({
     >
       {paneDropPlacementHere && (
         <div data-pane-drop={paneDropPlacementHere} className="workspace-pane-drop-line" />
+      )}
+      {paneDropPlacementHere && paneDropLabel && (
+        <div
+          data-testid={`workspace-pane-drop-hint-${ws.id}`}
+          data-pane-drop-hint={paneDropPlacementHere}
+          data-unit={paneDropLabel.unit}
+          className="workspace-pane-drop-hint"
+        >
+          {t(paneDropPlacementHere === "into" ? "drag.into" : "drag.newWorkspace", {
+            subject: paneDropLabel.text,
+          })}
+        </div>
       )}
       <div className="workspace-item-content">
         {/* Row 1: Index + Workspace name + terminal count + badge + close */}
@@ -399,13 +426,22 @@ function WorkspaceItem({
                     const paneIndex = paneIndexById.get(pane.id) ?? -1;
                     const paneNumber = paneNumbers.get(pane.id) ?? paneIndex + 1;
                     const isFocusedPane = isActive && gridFocused === paneIndex && pane.activeLayer;
-                    const rowDragProps = {
+                    // 스택의 행은 그 탭 한 장, 단일 pane 행은 슬롯을 운반한다(ADR-0393).
+                    const rowDragProps = (title: string) => ({
                       draggable: true,
                       onDragStart: (event: React.DragEvent) => {
                         event.stopPropagation();
-                        setPaneDragData(event, panes[paneIndex].id);
+                        if (panes[paneIndex].layers.length > 1) {
+                          setLayerDragData(event, pane.id);
+                          beginPaneDragLabel(event, {
+                            unit: "tab",
+                            text: t("drag.tab", { title }),
+                          });
+                        } else {
+                          setPaneDragData(event, panes[paneIndex].id);
+                        }
                       },
-                    };
+                    });
                     if (pane.view.type === "TerminalView") {
                       const termId = toTerminalId(pane.id);
                       const ts = summary.terminalSummaries.find((t) => t.id === termId);
@@ -414,7 +450,15 @@ function WorkspaceItem({
                         <button
                           type="button"
                           key={pane.id}
-                          {...rowDragProps}
+                          {...rowDragProps(
+                            layerTabTitle({
+                              viewType: pane.view.type,
+                              title: ts.title,
+                              label: ts.label,
+                              profile: ts.profile,
+                              cwd: ts.cwd ?? undefined,
+                            }),
+                          )}
                           data-testid={`pane-row-${pane.id}`}
                           aria-label={t("item.openPane", {
                             workspace: ws.name,
@@ -458,7 +502,7 @@ function WorkspaceItem({
                       <button
                         type="button"
                         key={pane.id}
-                        {...rowDragProps}
+                        {...rowDragProps(layerTabTitle({ viewType: pane.view.type }))}
                         data-testid={`pane-row-${pane.id}`}
                         aria-label={t("item.openPane", {
                           workspace: ws.name,
@@ -864,6 +908,7 @@ export function WorkspaceSelectorView() {
   const [paneTarget, setPaneTarget] = useState<{
     id: string;
     placement: WorkspaceDropPlacement;
+    label: PaneDragLabel | null;
   } | null>(null);
   const [undoItem, setUndoItem] = useState<HiddenUndoItem | null>(null);
   const undoNonceRef = useRef(0);
@@ -998,8 +1043,11 @@ export function WorkspaceSelectorView() {
       e.preventDefault();
       e.stopPropagation();
       e.dataTransfer.dropEffect = "move";
+      const label = currentPaneDragLabel();
       setPaneTarget((prev) =>
-        prev?.id === id && prev.placement === placement ? prev : { id, placement },
+        prev?.id === id && prev.placement === placement && prev.label === label
+          ? prev
+          : { id, placement, label },
       );
     },
     [],
@@ -1020,8 +1068,9 @@ export function WorkspaceSelectorView() {
       e.preventDefault();
       e.stopPropagation();
       setPaneTarget(null);
-      const paneId = getPaneDragData(e);
-      if (paneId) dropPaneOnWorkspace(paneId, id, placement);
+      const layerId = getLayerDragData(e);
+      const subject = layerId ? { layerId } : getPaneDragData(e);
+      if (subject) dropPaneOnWorkspace(subject, id, placement);
     },
     [],
   );
@@ -1271,6 +1320,7 @@ export function WorkspaceSelectorView() {
               drag={dragContext}
               dropIndicator={dropIndicator}
               paneDropPlacementHere={paneTarget?.id === ws.id ? paneTarget.placement : undefined}
+              paneDropLabel={paneTarget?.id === ws.id ? paneTarget.label : undefined}
               onPaneDragOver={handlePaneDragOver}
               onPaneDragLeave={handlePaneDragLeave}
               onPaneDrop={handlePaneDrop}
@@ -1321,7 +1371,7 @@ export function WorkspaceSelectorView() {
           className="min-h-[40px] flex-1"
           onDragOver={(e) => {
             const lastWs = selectorWorkspaces.at(-1);
-            if (lastWs && isPaneDrag(e)) return handlePaneDragOver(e, lastWs.id, "after");
+            if (lastWs && isWorkspacePaneDrag(e)) return handlePaneDragOver(e, lastWs.id, "after");
             if (!isManualSort || !dragIdRef.current) return;
             e.preventDefault();
             e.dataTransfer.dropEffect = "move";
@@ -1342,7 +1392,7 @@ export function WorkspaceSelectorView() {
           }}
           onDrop={(e) => {
             const lastWs = selectorWorkspaces.at(-1);
-            if (lastWs && isPaneDrag(e)) return handlePaneDrop(e, lastWs.id, "after");
+            if (lastWs && isWorkspacePaneDrag(e)) return handlePaneDrop(e, lastWs.id, "after");
             if (!isManualSort) return;
             e.preventDefault();
             setDropIndicator(null);
