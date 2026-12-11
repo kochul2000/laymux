@@ -5,7 +5,7 @@ function dragEvent(setDragImage?: (el: Element, x: number, y: number) => void) {
   return { dataTransfer: { setDragImage } } as unknown as React.DragEvent;
 }
 
-describe("pane drag label (ADR-0392)", () => {
+describe("pane drag label (ADR-0393)", () => {
   afterEach(() => {
     window.dispatchEvent(new Event("dragend"));
     vi.useRealTimers();

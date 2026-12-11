@@ -135,7 +135,7 @@ Automation 레이어 표시는 포커스를 옮기지 않으며 `focus` 인자�
 
 - 탭 또는 슬롯을 **WorkspaceSelectorView의 워크스페이스 항목**에 드롭하면 해당 단위가 도착지에 독립 슬롯으로 추가된다.
 - 한 탭만 꺼내어 출발 슬롯에 다른 탭이 남으면 출발지의 격자를 유지한다. 슬롯을 비울 때는 `removePane`과 동일한 `removePaneAndRedistribute`(인접 Pane 이 공간 흡수). 대상 추가는 대상의 **가장 큰 Pane 을 반으로 분할**(긴 축 기준)해 그 자리에 옮겨온 Pane 을 둔다 — Pane id 와 view 설정은 보존.
-- 스택 탭, 스택의 아래 컨트롤바(활성 탭), 선택 목록의 레이어 행은 레이어 MIME으로 탭 한 장을, 탭 줄의 그립과 빈 곳은 슬롯 MIME으로 스택 전체를 운반한다. 이동 단위는 `lib/pane-drag-label.ts`가 드래그 이미지(`탭: 제목`·`스택 · 탭 N개`)와 목록의 놓을 곳 문구로 알린다. 단일 pane 드래그는 기존 스냅숏을 유지한다. [ADR-0392](../adr/0392-stack-tab-and-slot-drag.md) 항목 본문에서는 안쪽 가로선이 나타나고, 항목 위·아래 6px 이내(짧은 항목은 높이의 1/4 이내)와 마지막 항목 아래 여백에서는 경계선이 나타난다. 경계에 놓으면 해당 위치에 전체 크기의 단일 슬롯 워크스페이스를 만든다. 알림순이라면 현재 순서를 수동 정렬로 고정한다.
+- 스택 탭, 스택의 아래 컨트롤바(활성 탭), 선택 목록의 레이어 행은 레이어 MIME으로 탭 한 장을, 탭 줄의 그립과 빈 곳은 슬롯 MIME으로 스택 전체를 운반한다. 이동 단위는 `lib/pane-drag-label.ts`가 드래그 이미지(`탭: 제목`·`스택 · 탭 N개`)와 목록의 놓을 곳 문구로 알린다. 단일 pane 드래그는 기존 스냅숏을 유지한다. [ADR-0393](../adr/0393-stack-tab-and-slot-drag.md) 항목 본문에서는 안쪽 가로선이 나타나고, 항목 위·아래 6px 이내(짧은 항목은 높이의 1/4 이내)와 마지막 항목 아래 여백에서는 경계선이 나타난다. 경계에 놓으면 해당 위치에 전체 크기의 단일 슬롯 워크스페이스를 만든다. 알림순이라면 현재 순서를 수동 정렬로 고정한다.
 - UI와 Automation 모두 `dropPaneOnWorkspace`를 거쳐 스토어에서 출발·도착 레이아웃을 한 번에 갱신한다. 마지막 슬롯의 자리는 새 EmptyView가 차지한다. 활성 워크스페이스를 유지하며 닫기 대기 중인 대상은 거부한다. 워크스페이스 레이어는 하나의 PaneGrid에서 ID를 키로 렌더하여 미방문 도착지에서도 실행 중인 셸과 터미널 화면을 보존한다. [ADR-0391](../adr/0391-pane-workspace-drop-placement.md)
 
 
@@ -1148,6 +1148,7 @@ Selector와 `workspace.close` 단축키는 `requestWorkspaceClose`를 호출한�
 - active workspace를 숨길 때의 visible fallback은 일반 workspace 전환과 같은 `workspace-transition.ts`의 `switchActiveWorkspace` 착지 경로를 사용한다. 따라서 이전 dock focus를 지우고 전역 `focusedPaneIndex`를 fallback workspace의 유효 pane으로 다시 계산한 뒤 숨김 raw state를 적용한다(issue #578, [ADR-0081](../adr/0081-pane-focus-transition-single-owner.md)). Selector 클릭·생성·복제, 키보드, Automation/Remote, 외부 상태 주입을 수선하는 coordinator도 각자 store를 조립하지 않고 같은 전환 소유자를 사용한다.
 - **Pane 숨김은 PC workspace grid 의 각 pane 컨트롤바 eye 토글로 제어한다**(숨김·복원 모두). PC selector 의 pane 요약 행에는 숨김 버튼이 없고, 숨겨진 pane 행은 목록에서 필터된다. Remote drawer의 workspace·pane 행은 `⋯` 관리 메뉴·스킵 두 버튼으로 통일하며 숨기기·복원·닫기는 대상별 관리 dialog에 둔다. hidden pane은 선택 불가·저강조 행으로 남고 자신의 메뉴에서 복원한다. 닫기는 두 번 활성화로 지목한 레이어 또는 workspace만 제거하고 마지막 대상을 보호한다. workspace 롱클릭은 전환 없이 이름 변경 입력에 바로 진입한다([ADR-0322](../adr/0322-remote-item-management-menus.md)). dock pane은 어느 표면에서도 workspace-list 숨김 대상이 아니다([ADR-0153](../adr/0153-remote-hidden-item-visibility-controls.md)).
 - 보관함의 기본 복원(행 클릭)은 workspace 를 다시 표시하고 활성화한 뒤 보관함을 닫으며, eye 버튼은 표시만 하고 다른 hidden workspace가 남아 있으면 보관함을 유지한다. "모두 표시"는 hidden workspace set 만 비우고 개별 숨김 pane flag 는 유지한다.
+- 보관함 행의 휴지통 버튼은 workspace를 표시하거나 열지 않고 `requestWorkspaceClose`로 닫기 유예를 시작한다. 활성 workspace와 hidden flag는 바꾸지 않으므로 닫기 토스트에서 복원하면 숨긴 상태로 보관함에 돌아오고, 만료되면 기존 제거와 stale ID 정리를 탄다([ADR-0392](../adr/0392-hidden-workspace-shelf-close-without-opening.md)).
 - workspace 를 복원해도 그 아래 pane 의 raw hidden flag 는 유지된다(복원은 pane 토글 소관).
 - active workspace를 숨길 때는 현재 정렬 순서에서 다음 visible workspace를 먼저 활성화한다. 마지막 visible workspace는 숨길 수 없다. `useHiddenItemsCoordinator`는 Automation·세션 교체·구조 삭제처럼 selector 밖에서 raw state가 바뀌는 경우에도 이 불변식과 stale ID 정리를 즉시 적용한다.
 - 명시적 `setPaneHidden`/`setWorkspaceHidden` 복원은 같은 store 전환에서 관련 `evictedPaneIds`를 지운다. 유효 hidden workspace 가 0 이 되면(hidden pane 존재 여부와 무관하게) 보관함도 닫힌다.

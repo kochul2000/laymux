@@ -1,5 +1,5 @@
 /**
- * Names what a pane drag carries — one stack tab or the whole stack (ADR-0392).
+ * Names what a pane drag carries — one stack tab or the whole stack (ADR-0393).
  *
  * The unit is fixed when the drag starts, so the drag image shows it at once and
  * drop targets can repeat it. dataTransfer payloads are unreadable during

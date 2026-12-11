@@ -1113,7 +1113,9 @@
       "hideAndMove": "숨기고 다음 workspace로 이동",
       "hideConfirm": "{{name}}을(를) 숨기려면 다시 클릭",
       "showAndOpenLabel": "{{name}}을(를) 다시 표시하고 열기",
-      "showOnlyWorkspaceLabel": "{{name}}을(를) 다시 표시만 하기"
+      "showOnlyWorkspaceLabel": "{{name}}을(를) 다시 표시만 하기",
+      "closeWorkspace": "열지 않고 닫기",
+      "closeWorkspaceLabel": "{{name}}을(를) 열지 않고 닫기"
     },
     "layout": {
       "options": "레이아웃 옵션",

@@ -927,7 +927,7 @@ describe("PaneGrid layer rearrangement (ADR-0297)", () => {
     useTerminalStartupStore.setState({ revealedPaneIds: new Set(["A", "a2", "a3", "B"]) });
   });
 
-  it("탭과 아래 바는 탭 한 장을, 왼쪽 그립과 탭 줄 빈 곳은 스택 전체를 운반한다 (ADR-0392)", () => {
+  it("탭과 아래 바는 탭 한 장을, 왼쪽 그립과 탭 줄 빈 곳은 스택 전체를 운반한다 (ADR-0393)", () => {
     render(<PaneGrid {...props} onMoveLayer={vi.fn()} onSwapPanes={vi.fn()} />);
     const slot = within(screen.getByTestId("re-pane-0"));
     // 활성 탭 A 는 슬롯과 ID 가 같으므로 MIME 종류로 단위를 가린다.
@@ -947,7 +947,7 @@ describe("PaneGrid layer rearrangement (ADR-0297)", () => {
     expect(slot.getByTestId("pane-stack-drag-all").textContent).toBe("");
   });
 
-  it("탭 줄의 + 버튼에서 시작한 드래그는 스택을 끌지 않는다 (ADR-0392)", () => {
+  it("탭 줄의 + 버튼에서 시작한 드래그는 스택을 끌지 않는다 (ADR-0393)", () => {
     render(
       <PaneGrid {...props} onMoveLayer={vi.fn()} onSwapPanes={vi.fn()} onStackPane={vi.fn()} />,
     );

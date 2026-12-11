@@ -176,7 +176,7 @@ function WorkspaceItem({
   dropIndicator: DropIndicator | null;
   // Pane 을 이 워크스페이스 위로 끌어왔는지(하이라이트용)와 그 drop 핸들러 (issue #380).
   paneDropPlacementHere?: WorkspaceDropPlacement;
-  /** What the pane drag in flight carries, shown beside the drop line (ADR-0392). */
+  /** What the pane drag in flight carries, shown beside the drop line (ADR-0393). */
   paneDropLabel?: PaneDragLabel | null;
   onPaneDragOver: (e: React.DragEvent, wsId: string) => void;
   onPaneDragLeave: (e: React.DragEvent) => void;
@@ -426,7 +426,7 @@ function WorkspaceItem({
                     const paneIndex = paneIndexById.get(pane.id) ?? -1;
                     const paneNumber = paneNumbers.get(pane.id) ?? paneIndex + 1;
                     const isFocusedPane = isActive && gridFocused === paneIndex && pane.activeLayer;
-                    // 스택의 행은 그 탭 한 장, 단일 pane 행은 슬롯을 운반한다(ADR-0392).
+                    // 스택의 행은 그 탭 한 장, 단일 pane 행은 슬롯을 운반한다(ADR-0393).
                     const rowDragProps = (title: string) => ({
                       draggable: true,
                       onDragStart: (event: React.DragEvent) => {
@@ -1256,6 +1256,11 @@ export function WorkspaceSelectorView() {
               }
               handleSelectWorkspace(item.workspace.id);
             }
+          }}
+          onCloseWorkspace={(item) => {
+            // Same host-owned grace as the row close (ADR-0354). The hidden flag
+            // is left untouched, so restoring the close puts it back in the shelf.
+            requestWorkspaceClose(item.workspace.id);
           }}
         />
       )}

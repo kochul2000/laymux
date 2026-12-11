@@ -1113,7 +1113,9 @@
       "hideAndMove": "Hide and move to the next workspace",
       "hideConfirm": "Click again to hide {{name}}",
       "showAndOpenLabel": "Show {{name}} again and open it",
-      "showOnlyWorkspaceLabel": "Show {{name}} again without opening it"
+      "showOnlyWorkspaceLabel": "Show {{name}} again without opening it",
+      "closeWorkspace": "Close without opening",
+      "closeWorkspaceLabel": "Close {{name}} without opening it"
     },
     "layout": {
       "options": "Layout options",

@@ -59,7 +59,7 @@ async function drag(handle, anchor, placement, unit) {
   await anchor
     .locator('[data-pane-drop="' + placement + '"]')
     .waitFor({ timeout: 5000 });
-  // 놓을 곳 문구가 드래그를 시작한 단위를 말한다(ADR-0392).
+  // 놓을 곳 문구가 드래그를 시작한 단위를 말한다(ADR-0393).
   await anchor
     .locator(
       '[data-pane-drop-hint="' + placement + '"][data-unit="' + unit + '"]',

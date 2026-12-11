@@ -50,7 +50,7 @@ function isLayerDrag(e: React.DragEvent, draggingLayerId?: string | null): boole
  * button. Click activates, middle-click or × closes, `+` stacks a new layer,
  * dragging a tab reorders it or moves it to another slot, and the tab context
  * menu splits a layer out into its own slot. The leading grip and the strip's
- * empty area drag the whole stack (ADR-0392). Only rendered for slots holding
+ * empty area drag the whole stack (ADR-0393). Only rendered for slots holding
  * two or more layers.
  */
 export function PaneStackStrip({

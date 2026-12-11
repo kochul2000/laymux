@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { DerivedHiddenItems, HiddenWorkspaceItem } from "@/lib/hidden-items";
-import { EyeIcon, XIcon } from "@/components/ui/icons";
+import { EyeIcon, TrashIcon, XIcon } from "@/components/ui/icons";
 
 interface HiddenItemsShelfProps {
   items: DerivedHiddenItems;
@@ -9,6 +9,8 @@ interface HiddenItemsShelfProps {
   onFocusAfterEmpty: () => void;
   onRestoreAll: () => void;
   onRestoreWorkspace: (item: HiddenWorkspaceItem, open: boolean) => void;
+  /** Starts the host-owned close grace without showing or opening the workspace (ADR-0392). */
+  onCloseWorkspace: (item: HiddenWorkspaceItem) => void;
 }
 
 /**
@@ -21,6 +23,7 @@ export function HiddenItemsShelf({
   onFocusAfterEmpty,
   onRestoreAll,
   onRestoreWorkspace,
+  onCloseWorkspace,
 }: HiddenItemsShelfProps) {
   const { t } = useTranslation("workspace");
   const headerRef = useRef<HTMLDivElement>(null);
@@ -119,6 +122,21 @@ export function HiddenItemsShelf({
                 }}
               >
                 <EyeIcon size={12} />
+              </button>
+              <button
+                type="button"
+                data-testid={`hidden-workspace-close-${item.workspace.id}`}
+                className="hidden-shelf-icon-button hidden-shelf-danger-button hover-bg"
+                aria-label={t("hiddenItems.closeWorkspaceLabel", {
+                  name: item.workspace.name,
+                })}
+                title={t("hiddenItems.closeWorkspace")}
+                onClick={() => {
+                  prepareFocusAfterRemoval(key);
+                  onCloseWorkspace(item);
+                }}
+              >
+                <TrashIcon size={12} />
               </button>
             </div>
           );

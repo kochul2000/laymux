@@ -1243,6 +1243,10 @@
     background: transparent;
     color: var(--text-secondary);
   }
+  .hidden-shelf-danger-button:hover,
+  .hidden-shelf-danger-button:focus-visible {
+    color: var(--red);
+  }
   .hidden-shelf-text-button {
     border: 0;
     border-radius: var(--radius-md);
@@ -1583,7 +1587,7 @@
     user-select: none;
     transition: background var(--transition-fast);
   }
-  /* The leading grip and the strip's empty area carry the whole stack (ADR-0392). */
+  /* The leading grip and the strip's empty area carry the whole stack (ADR-0393). */
   .pane-stack-strip[draggable="true"],
   .pane-stack-tab[draggable="true"] {
     cursor: grab;
@@ -2382,7 +2386,7 @@
   bottom: 4px;
   height: 2px;
 }
-/* Pane drag unit (ADR-0392): the drag image and the drop hint name what travels. */
+/* Pane drag unit (ADR-0393): the drag image and the drop hint name what travels. */
 .pane-drag-chip {
   position: fixed;
   top: -1000px;
