@@ -14,7 +14,11 @@ use crate::constants::EVENT_WORKSPACE_STATE_CHANGED;
 /// other listeners) treat `workspace://active` / `workspace://list` as dirty.
 /// Failures to emit are logged but never propagate back to the HTTP caller;
 /// an emit failure after a successful bridge action would be misleading.
-fn emit_workspace_state_changed(state: &ServerState, source: &str, detail: serde_json::Value) {
+pub(crate) fn emit_workspace_state_changed(
+    state: &ServerState,
+    source: &str,
+    detail: serde_json::Value,
+) {
     let payload = serde_json::json!({ "source": source, "detail": detail });
     if let Err(e) = state
         .app_handle

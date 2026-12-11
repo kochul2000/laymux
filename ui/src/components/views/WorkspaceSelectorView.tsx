@@ -1208,6 +1208,11 @@ export function WorkspaceSelectorView() {
               handleSelectWorkspace(item.workspace.id);
             }
           }}
+          onCloseWorkspace={(item) => {
+            // Same host-owned grace as the row close (ADR-0354). The hidden flag
+            // is left untouched, so restoring the close puts it back in the shelf.
+            requestWorkspaceClose(item.workspace.id);
+          }}
         />
       )}
 

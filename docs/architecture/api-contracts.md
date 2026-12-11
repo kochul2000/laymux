@@ -1122,7 +1122,7 @@ Bearer 토큰(`key`) 필드는 없다 — 인증은 IP allowlist 미들웨어가
 | GET | `/api/v1/update` | PC updater 공통 상태 snapshot 조회. 따라가는 채널(`channel`: `stable` 또는 `beta`)을 함께 실어 보낸다(ADR-0190) (`Cache-Control: no-store`) |
 | POST | `/api/v1/update/check` | 현재 채널 매니페스트 즉시 확인. 실행 중인 작업이 있으면 그 snapshot 반환 |
 | POST | `/api/v1/update/install` | 발견된 update 다운로드·서명 검증·설치·재시작 예약. 프로세스 종료 전에 수락 snapshot 반환 |
-| GET | `/api/v1/workspaces` | 워크스페이스 목록 |
+| GET | `/api/v1/workspaces` | 워크스페이스 목록. 각 workspace에 selector 숨김 여부 `hidden`을 싣는다 |
 | GET | `/api/v1/workspaces/active` | 활성 워크스페이스 |
 | POST | `/api/v1/workspaces/active` | 워크스페이스 전환 |
 | POST | `/api/v1/workspaces` | 워크스페이스 생성 (layoutId로 Layout 지정) |
@@ -1293,15 +1293,17 @@ lease 갱신에 성공한 heartbeat 응답은 항상 경로 없는 PC 뷰어 신
 
 `write_to_terminal`·`write_to_neighbor`·`broadcast_write`·`execute_command`는 exec lock을 선택할 때 terminal output generation을 함께 캡처한다. async lock 대기 뒤 실제 write admission은 `terminals → terminal-output session registry → pty_handles` 순서의 한 임계구역에서 generation 일치와 handle 존재를 재검증하고 그 `PtyHandle`을 clone한다. operation의 body·제출 CR은 이 clone만 사용하며 terminal id로 handle table을 다시 조회하지 않는다. admission 뒤 close가 이기면 old handle 종료로 남은 write가 실패하고, 같은 id로 생성된 새 terminal에는 입력하지 않는다([ADR-0088](../adr/0088-pty-output-fatal-generation-teardown.md)).
 
-**워크스페이스 (6)**:
+**워크스페이스 (8)**:
 
 | Tool | 구현 방식 | 설명 |
 |------|-----------|------|
-| `list_workspaces` | bridge_request | 워크스페이스 목록 (summary 옵션). summary 의 `paneCount` 는 **레이어 수**다(스택 레이어마다 1, [ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) — `create_workspace`·`identify_caller`·`move_pane_to_workspace` 등의 `paneCount`/`totalPanes` 는 슬롯 수라 스택이 있으면 값이 다르다 |
+| `list_workspaces` | bridge_request | 워크스페이스 목록 (summary 옵션). 각 항목의 `hidden`은 selector 숨김 여부, 최상위 `pendingWorkspaceCloses`는 복원 가능한 닫기 대기 목록이며 남은 유예는 `expiresAt - workspaceCloseServerTime`이다. summary 의 `paneCount` 는 **레이어 수**다(스택 레이어마다 1, [ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) — `create_workspace`·`identify_caller`·`move_pane_to_workspace` 등의 `paneCount`/`totalPanes` 는 슬롯 수라 스택이 있으면 값이 다르다 |
 | `get_active_workspace` | bridge_request | 활성 워크스페이스 상세. `panes` 는 레이어마다 한 항목(`id`·`view`·`terminalId`·`paneNumber` 는 레이어, `paneIndex`·rect 는 슬롯)이고 `slotId`·`layerIndex`·`layerCount`·`activeLayer` 를 함께 싣는다. 스택이 없으면 항목은 이전과 같다 ([ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) |
 | `switch_workspace` | bridge_request | 워크스페이스 전환 |
 | `create_workspace` | bridge_request | 워크스페이스 생성 (레이아웃/프로필 지정). 새 워크스페이스로 전환하지 않는다 — 이동은 `switch_workspace` ([ADR-0324](../adr/0324-automation-never-navigates-user.md)) |
-| `delete_workspace` | bridge_request | 워크스페이스 삭제 |
+| `delete_workspace` | bridge_request | 워크스페이스 즉시 삭제(복원 불가). Automation `workspaces.remove`/DELETE와 같다 |
+| `close_workspace` | bridge_request | 사용자 닫기와 같은 5초 복원 유예 시작(`workspaces.requestClose`, [ADR-0354](../adr/0354-workspace-close-undo-grace-period.md)). 숨긴 workspace도 표시·전환 없이 닫으며 복원하면 숨김 상태로 돌아온다([ADR-0392](../adr/0392-hidden-workspace-shelf-close-without-opening.md)). 마지막 표시 workspace는 거부 |
+| `restore_workspace_close` | bridge_request | 유예 중인 닫기 취소(`workspaces.restoreClose`). 만료·없는 요청은 오류 |
 | `rename_workspace` | bridge_request | 워크스페이스 이름 변경 |
 
 **그리드/팬 (13)**:
@@ -1445,7 +1447,7 @@ tool 폴링 대신 구독 가능한 read-only 상태를 MCP Resources 로 노출
 | URI | 내용 |
 |---|---|
 | `workspace://active` | 활성 워크스페이스 (panes + activity) |
-| `workspace://list` | 워크스페이스 요약 목록. `paneCount` 는 `list_workspaces(summary)` 와 같이 레이어 수 |
+| `workspace://list` | 워크스페이스 요약 목록. `paneCount` 는 `list_workspaces(summary)` 와 같이 레이어 수. 각 항목의 `hidden`, 최상위 `pendingWorkspaceCloses`·`workspaceCloseServerTime`을 함께 싣는다. 갱신 알림은 Automation·MCP 경로의 변경만 보내므로 데스크톱 조작과 닫기 유예 만료 뒤에는 다시 읽는다 |
 | `profile://list` | 터미널 프로파일 목록 |
 | `terminal://{id}` | 단일 터미널 상태 |
 | `terminal://{id}/output` | 최근 터미널 출력 (ANSI 제거 텍스트) |

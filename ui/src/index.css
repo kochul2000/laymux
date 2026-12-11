@@ -1243,6 +1243,10 @@
     background: transparent;
     color: var(--text-secondary);
   }
+  .hidden-shelf-danger-button:hover,
+  .hidden-shelf-danger-button:focus-visible {
+    color: var(--red);
+  }
   .hidden-shelf-text-button {
     border: 0;
     border-radius: var(--radius-md);

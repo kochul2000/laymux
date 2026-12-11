@@ -528,10 +528,12 @@ const handlers: HandlerMap = {
   workspaces: {
     list: () => {
       const { workspaces, activeWorkspaceId, workspaceDisplayOrder } = useWorkspaceStore.getState();
+      const { hiddenWorkspaceIds } = useUiStore.getState();
       const enrichedWorkspaces = workspaces.map((workspace) => {
         const paneNumbers = computePaneNumbers(workspace.panes);
         return {
           ...workspace,
+          hidden: hiddenWorkspaceIds.has(workspace.id),
           panes: enrichPanes(workspace.panes, paneNumbers),
           selectorSummary: selectorSummaryForWorkspace(workspace),
         };
