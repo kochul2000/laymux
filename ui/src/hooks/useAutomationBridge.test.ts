@@ -1121,6 +1121,26 @@ describe("handleAutomationRequest", () => {
     expect(useUiStore.getState().notificationPanelOpen).toBe(false);
   });
 
+  it("퀵 터미널은 표시 요청을 반복해도 PTY를 교체하지 않는다", () => {
+    const show = (open: unknown) =>
+      handleAutomationRequest({
+        requestId: "quick",
+        category: "action",
+        target: "ui",
+        method: "setQuickTerminalOpen",
+        params: { open },
+      });
+    expect(show("true").success).toBe(false);
+    const first = show(true);
+    expect(first).toEqual({
+      success: true,
+      data: { open: true, terminalId: expect.stringMatching(/^quick-/) },
+    });
+    expect(show(true)).toEqual(first);
+    show(false);
+    expect(show(true)).toEqual(first);
+  });
+
   it("sets the hidden-items shelf open state idempotently", () => {
     for (const open of [true, true, false]) {
       const result = handleAutomationRequest({

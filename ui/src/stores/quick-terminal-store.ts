@@ -1,0 +1,104 @@
+import { create } from "zustand";
+import { activeLayer } from "@/lib/pane-layers";
+import { toTerminalId } from "@/lib/pane-ids";
+import { useGridStore } from "./grid-store";
+import { useDockStore } from "./dock-store";
+import { useSettingsStore } from "./settings-store";
+import { useTerminalStore } from "./terminal-store";
+import { useWorkspaceStore } from "./workspace-store";
+
+type Launch = { profile: string; cwd?: string };
+type Session = Launch & { id: string };
+
+function currentTerminal(): Launch | undefined {
+  const { focusedDock, focusedDockPaneId, getDock } = useDockStore.getState();
+  const { focusedPaneIndex } = useGridStore.getState();
+  const slot =
+    focusedPaneIndex === null
+      ? undefined
+      : useWorkspaceStore.getState().getActiveWorkspace()?.panes[focusedPaneIndex];
+  const pane = focusedDock
+    ? getDock(focusedDock)?.panes.find((p) => p.id === focusedDockPaneId)
+    : slot && activeLayer(slot);
+  if (pane?.view.type !== "TerminalView") return;
+  const live = useTerminalStore.getState().instances.find((i) => i.id === toTerminalId(pane.id));
+  return {
+    profile:
+      live?.profile ||
+      (typeof pane.view.profile === "string" && pane.view.profile) ||
+      useSettingsStore.getState().defaultProfile,
+    cwd: live?.cwd,
+  };
+}
+
+export function resolveQuickLaunch(
+  settings: ReturnType<typeof useSettingsStore.getState>,
+  source?: Launch,
+  requested?: string,
+): Launch {
+  const { profiles, terminal, defaultProfile } = settings;
+  const name = requested || terminal.quickTerminalProfile || source?.profile;
+  const target =
+    profiles.find((p) => p.name === name) ??
+    profiles.find((p) => p.name === defaultProfile) ??
+    profiles[0];
+  const profile = target?.name ?? defaultProfile;
+  const origin = profiles.find((p) => p.name === source?.profile);
+  // 다른 배포판이나 원격 호스트의 경로를 로컬 셸에 넘기지 않는다.
+  const compatible =
+    origin &&
+    target &&
+    (origin.name === profile || (origin.commandLine && origin.commandLine === target.commandLine));
+  return compatible && terminal.quickTerminalInheritCwd && source?.cwd
+    ? { profile, cwd: source.cwd }
+    : { profile };
+}
+
+interface QuickState {
+  session: Session | null;
+  visible: boolean;
+  focused: boolean;
+  show: () => void;
+  hide: () => void;
+  toggle: () => void;
+  select: (profile: string) => void;
+  pending: string | null;
+  cancel: () => void;
+  replace: () => void;
+  close: (id: string) => void;
+}
+
+function start(requested?: string) {
+  const launch = resolveQuickLaunch(useSettingsStore.getState(), currentTerminal(), requested);
+  return {
+    session: { ...launch, id: "quick-" + crypto.randomUUID() },
+    visible: true,
+    focused: true,
+    pending: null,
+  };
+}
+
+export const useQuickTerminalStore = create<QuickState>((set, get) => ({
+  session: null,
+  visible: false,
+  focused: false,
+  pending: null,
+  show: () => set(get().session ? { visible: true, focused: true } : start()),
+  hide: () => set({ visible: false, focused: false, pending: null }),
+  toggle: () => (get().visible ? get().hide() : get().show()),
+  select: (profile) => {
+    const { session } = get();
+    if (!session) set(start(profile));
+    else if (session.profile === profile) set({ visible: true, focused: true, pending: null });
+    else set({ visible: true, focused: true, pending: profile });
+  },
+  cancel: () => set({ pending: null, focused: true }),
+  replace: () => {
+    const { pending } = get();
+    if (pending) set(start(pending));
+  },
+  close: (id) => {
+    if (get().session?.id === id)
+      set({ session: null, visible: false, focused: false, pending: null });
+  },
+}));

@@ -1,0 +1,161 @@
+.quick-panel {
+  position: fixed;
+  z-index: 9998;
+  flex-direction: column;
+  border: var(--pane-focus-border-w) solid var(--border);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  overflow: hidden;
+  box-shadow: 0 4px 12px var(--backdrop-light);
+}
+.quick-panel:focus-within {
+  border-color: var(--accent);
+}
+.quick-header,
+.quick-confirm {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-surface);
+  flex: 0 0 var(--bar-h);
+  padding: 0 4px 0 8px;
+  font-size: var(--fs-sm);
+  user-select: none;
+  border-bottom: 1px solid var(--border);
+}
+.quick-header > svg,
+.quick-action[aria-pressed="true"] {
+  color: var(--accent);
+}
+.quick-profile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 45%;
+  height: var(--btn-h);
+  padding: 0 5px;
+}
+.quick-profile span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.quick-profile select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.quick-grip {
+  touch-action: none;
+  cursor: move;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.quick-grip::before {
+  content: "";
+  height: 13px;
+  width: 1px;
+  margin: 0 9px 0 3px;
+  background: var(--separator-bg);
+}
+.quick-action {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 0;
+}
+.quick-header .quick-action {
+  width: var(--btn-min-w);
+  height: var(--btn-h);
+}
+.quick-action:hover,
+.quick-profile:hover,
+.quick-profile:focus-within,
+.quick-confirm button:hover,
+.quick-menu-item:hover {
+  background: var(--hover-bg-strong);
+  color: var(--text-primary);
+}
+.ui-action-menu:has(.quick-menu-item) {
+  z-index: 9999;
+  border-radius: 0;
+}
+.quick-dot {
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  width: 5px;
+  height: 5px;
+  background: var(--accent);
+}
+.quick-confirm {
+  background: var(--bg-overlay);
+  justify-content: flex-end;
+}
+.quick-confirm span {
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick-confirm button {
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 3px 7px;
+  border-radius: 0;
+}
+.quick-confirm button:first-of-type {
+  color: var(--accent);
+}
+.quick-edge {
+  position: absolute;
+  touch-action: none;
+  z-index: 2;
+}
+.quick-edge[data-edge^="n"] {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+}
+.quick-edge[data-edge^="s"] {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+}
+.quick-edge[data-edge="w"] {
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 5px;
+}
+.quick-edge[data-edge="e"] {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 5px;
+}
+.quick-edge[data-edge$="e"]:not([data-edge="e"]) {
+  left: auto;
+  width: 10px;
+  height: 10px;
+}
+.quick-edge[data-edge$="w"]:not([data-edge="w"]) {
+  right: auto;
+  width: 10px;
+  height: 10px;
+}

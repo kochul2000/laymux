@@ -1,3 +1,4 @@
+import { QuickButton } from "./QuickTerminal";
 import { useCallback, useEffect, useState } from "react";
 import { useDockStore } from "@/stores/dock-store";
 import { useUiStore } from "@/stores/ui-store";
@@ -198,6 +199,7 @@ export function GridEditToolbar() {
           <FileSearchIcon />
         </button>
 
+        <QuickButton />
         <SleepPreventionToggle />
 
         <UpdateButton />

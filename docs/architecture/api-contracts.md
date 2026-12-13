@@ -1174,6 +1174,7 @@ Bearer 토큰(`key`) 필드는 없다 — 인증은 IP allowlist 미들웨어가
 | POST | `/api/v1/ui/remote-access` | Remote Access 모달 토글. `{ "open": true/false }` 로 상태를 강제할 수 있음 |
 | POST | `/api/v1/ui/settings/navigate` | 설정 화면 내비게이션 |
 | PUT | `/api/v1/settings/app-theme` | 앱 테마 설정 |
+| POST | `/api/v1/ui/quick-terminal` | 퀵 터미널 표시·숨김. 필수 불리언 `open`을 받고 `open`, `terminalId`(없으면 null)를 반환한다. 숨겨도 셸은 유지한다. |
 | POST | `/api/v1/ui/hidden-items` | 숨긴 항목 보관함 open 상태 설정. body는 `{ "open": true/false }`의 strict boolean 필수 |
 
 > 위 표 외에도 `docks/{position}/active-view·toggle·panes/{paneId}`, `settings/profile-defaults·profiles/{i}`, `workspaces/{id}/summary`, `ui/notifications`, `ui/hidden/{workspace,pane}/{id}/toggle` 등이 등록돼 있다. 전수는 위 각주의 정본을 본다.
@@ -2427,6 +2428,8 @@ pub fn get_terminal_summaries_inner(
 ---
 
 ## 15. UI 코드 설계 원칙
+
+퀵 터미널은 다음 생성부터 terminal.quickTerminalProfile(빈 문자열이면 현재 프로필, 없으면 기본 프로필)과 terminal.quickTerminalInheritCwd(기본 true)를 적용한다. 직접 고른 프로필이 우선한다.
 
 ### 분할·stack 프로필 설정 (ADR-0361)
 

@@ -1,3 +1,4 @@
+import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
@@ -2230,6 +2231,18 @@ describe("useKeyboardShortcuts", () => {
 
       fireKey(",", { ctrlKey: true, shiftKey: true });
       expect(useUiStore.getState().settingsModalOpen).toBe(true);
+    });
+
+    it("퀵 터미널 단축키는 같은 세션을 다시 표시한다", () => {
+      renderHook(() => useKeyboardShortcuts());
+      fireKey("`", { ctrlKey: true });
+      const session = useQuickTerminalStore.getState().session!;
+      expect(session.id).toMatch(/^quick-/);
+      fireKey("`", { ctrlKey: true });
+      expect(useQuickTerminalStore.getState().visible).toBe(false);
+      fireKey("`", { ctrlKey: true });
+      expect(useQuickTerminalStore.getState().session).toBe(session);
+      useQuickTerminalStore.getState().close(session.id);
     });
 
     it("fileViewer.open rebound outside the Ctrl+Shift block still works", () => {

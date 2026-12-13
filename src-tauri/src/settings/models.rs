@@ -999,6 +999,10 @@ pub struct TerminalSettings {
     /// Select the source terminal profile for splits and new stack layers.
     #[serde(default = "default_true")]
     pub inherit_profile_on_split: bool,
+    #[serde(default)]
+    pub quick_terminal_profile: String,
+    #[serde(default = "default_true")]
+    pub quick_terminal_inherit_cwd: bool,
     /// Run checkpoint parsing in a Worker. Applies to newly created surfaces.
     #[serde(default = "default_true")]
     pub checkpoint_worker: bool,
@@ -1085,6 +1089,8 @@ impl Default for TerminalSettings {
         Self {
             use_main_worktree_cwd_on_split: true,
             inherit_profile_on_split: true,
+            quick_terminal_profile: String::new(),
+            quick_terminal_inherit_cwd: true,
             checkpoint_worker: true,
             output_activity_burst: OutputActivityBurstSettings::default(),
             parser_admission: ParserAdmissionSettings::default(),

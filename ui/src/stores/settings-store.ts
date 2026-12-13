@@ -146,6 +146,8 @@ export interface TerminalSettings {
   useMainWorktreeCwdOnSplit: boolean;
   /** 가로·세로 분할과 stack에서 원본 터미널 프로필을 선택한다. */
   inheritProfileOnSplit: boolean;
+  quickTerminalProfile: string;
+  quickTerminalInheritCwd: boolean;
   /** Checkpoint Worker mode is fixed for each TerminalView lifetime. */
   checkpointWorker: boolean;
   /** Rust-side DEC 2026 burst detection tuning. Omitted by older frontend snapshots. */
@@ -834,6 +836,8 @@ export const DEFAULT_PASTE: PasteSettings = {
 export const DEFAULT_TERMINAL: TerminalSettings = {
   useMainWorktreeCwdOnSplit: true,
   inheritProfileOnSplit: true,
+  quickTerminalProfile: "",
+  quickTerminalInheritCwd: true,
   checkpointWorker: true,
   outputActivityBurst: {
     windowMs: 2000,

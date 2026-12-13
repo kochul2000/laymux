@@ -738,6 +738,7 @@ function getOverlayCaretMetrics(
 }
 
 interface TerminalViewProps {
+  onQuickExit?: () => void;
   instanceId: string;
   paneId?: string;
   profile: string;
@@ -780,6 +781,7 @@ interface TerminalFitRequest {
 }
 
 export function TerminalView({
+  onQuickExit,
   instanceId,
   paneId,
   profile,
@@ -6342,12 +6344,17 @@ export function TerminalView({
     // Start PTY session immediately (don't wait for cache restore or a visual
     // surface). Cache restore runs in parallel so the shell starts booting ASAP.
     if (!cancelled) {
-      const startupArgs: [string?, ReturnType<typeof terminalStartupColors>?] =
+      const startupArgs: [string?, ReturnType<typeof terminalStartupColors>?, (() => void)?] =
         startupOverride && !viewerStartup && (lastAgentFresh === "codex" || safeCodexSessionId)
           ? [isRestartStart ? restartCwdSourceProfile : undefined, terminalStartupColors(theme)]
           : isRestartStart && restartCwdSourceProfile
             ? [restartCwdSourceProfile]
             : [];
+      if (onQuickExit) {
+        startupArgs[2] = () => {
+          if (!cancelled) onQuickExit();
+        };
+      }
       createTerminalSession(
         instanceId,
         profile,

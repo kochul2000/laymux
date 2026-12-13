@@ -1,3 +1,4 @@
+import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { useEffect } from "react";
 import { requestWorkspaceClose } from "@/lib/workspace-close";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -419,6 +420,10 @@ const SHORTCUT_HANDLERS: Record<string, (e: KeyboardEvent) => void> = {
     useUiStore.getState().toggleNotificationPanel();
   },
 
+  "quickTerminal.toggle": (e) => {
+    e.preventDefault();
+    if (!e.repeat) useQuickTerminalStore.getState().toggle();
+  },
   // fileViewer.open: open a file anywhere in the unified viewer (#279).
   // Opens the floating viewer in empty (inline path input) mode (#283) — the
   // overlay shows a path field instead of a native window.prompt, so it works

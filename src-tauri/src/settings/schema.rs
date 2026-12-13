@@ -41,6 +41,18 @@ const ENTRIES: &[MetadataEntry] = &[
         apply_mode: ApplyMode::NextUse,
     },
     MetadataEntry {
+        path: "/terminal/quickTerminalProfile",
+        description: "퀵 터미널 고정 프로필. 비우면 현재 터미널 또는 기본 프로필을 사용합니다.",
+        sensitive: false,
+        apply_mode: ApplyMode::NextUse,
+    },
+    MetadataEntry {
+        path: "/terminal/quickTerminalInheritCwd",
+        description: "퀵 터미널에서 호환되는 현재 작업 폴더를 사용합니다.",
+        sensitive: false,
+        apply_mode: ApplyMode::NextUse,
+    },
+    MetadataEntry {
         path: "/terminal/inheritProfileOnSplit",
         description: "가로·세로 분할과 stack에서 원본 터미널의 프로필로 진입합니다(기본 true). 다음 생성부터 적용하며 CWD 상속과 독립입니다. Remote는 끄더라도 선택 가능한 터미널을 생성합니다.",
         sensitive: false,

@@ -1897,6 +1897,8 @@ Pane control bar의 **Restart View**는 이 앱 시작 복원 흐름의 명시�
 
 출력 캐시는 과거 로그와 scrollback을 복원하기 위한 데이터이므로 normal buffer만 저장한다. 종료 시점에 Claude Code·vim 같은 TUI가 alternate buffer를 사용 중이어도 그 일시적인 전체 화면과 mouse/bracketed-paste 같은 live terminal mode는 새 PTY 세션으로 넘기지 않는다. 이전 버전이 alternate buffer 활성 상태에서 저장한 캐시는 normal buffer 직렬화 뒤에 `DECSET 1049` suffix가 붙어 있으므로, 복원 시 `normalBufferOnly`가 해당 suffix를 제거한다. 이를 제거하지 않으면 새 xterm이 alternate buffer에 고정되어 `baseY=0`으로 남고 scrollback과 scrollbar가 사라진다.
 
+퀵 터미널은 quick-terminal-store가 일회성 ID와 표시 상태를 소유한다. 숨길 때 TerminalView를 마운트한 채 유지한다. pane과 SyncGroup을 공유하지 않고 출력과 세션을 복원하지 않는다. create_terminal_session의 선택 채널 quickExit(u32)가 있으면 시작 명령을 생략하고 로컬 PTY의 자식 종료를 해당 생성자에 전달한다. 종료·프로필 교체 시 기존 뷰를 제거하고 앱 종료 시 데몬에 남기지 않는다.
+
 시작 조정 상태의 SoT는 frontend `terminal-startup-store`다. 후보 수집과 슬롯 전이는 `lib/terminal-startup-coordinator.ts`의 순수 함수가 담당하고, `PaneGrid`·single-pane `Dock`·terminal-backed `FileViewer`는 같은 reveal 집합을 소비하며, `TerminalView`는 PTY 준비와 첫 render 신호를 결합해 완료를 보고한다. 이미 reveal된 terminal은 `known`인 동안 다시 숨기지 않는다. 아직 준비되지 않은 현재 slot owner가 workspace 전환 등으로 `eligible`에서 빠지면 즉시 slot을 반납하고 다음 eligible terminal을 reveal한다. 이전 owner의 늦은 settle은 현재 slot을 바꾸지 않는다([ADR-0127](../adr/0127-terminal-startup-slot-follows-eligibility.md)).
 
 #### 설정 snapshot 단일 경로

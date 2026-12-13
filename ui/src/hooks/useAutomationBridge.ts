@@ -1,3 +1,4 @@
+import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { keepGridFocusOnSlot } from "@/lib/keep-grid-focus-on-slot";
 import { dropPaneOnWorkspace } from "@/lib/workspace-pane-drop";
 import {
@@ -1659,6 +1660,14 @@ const handlers: HandlerMap = {
       select.value = p.environment;
       select.dispatchEvent(new Event("change", { bubbles: true }));
       return ok({ environment: select.value });
+    },
+    setQuickTerminalOpen: (p) => {
+      if (typeof p.open !== "boolean") return err("'open' must be a boolean");
+      const quick = useQuickTerminalStore.getState();
+      if (p.open) quick.show();
+      else quick.hide();
+      const { visible, session } = useQuickTerminalStore.getState();
+      return ok({ open: visible, terminalId: session?.id ?? null });
     },
     setHiddenItemsOpen: (p) => {
       if (typeof p.open !== "boolean") return err("'open' must be a boolean");

@@ -48,6 +48,25 @@ fn main_worktree_cwd_defaults_on_and_false_survives_persistence_and_schema_patch
 }
 
 #[test]
+fn quick_terminal_defaults_and_profile_override() {
+    let current = Settings::default();
+    assert!(current.terminal.quick_terminal_inherit_cwd);
+    assert!(current.terminal.quick_terminal_profile.is_empty());
+    let prepared = prepare_settings_update(
+        &current,
+        &json!({"terminal":{"quickTerminalProfile":"WSL","quickTerminalInheritCwd":false}}),
+    );
+    assert!(
+        prepared.valid && prepared.next_use_required,
+        "{:?}",
+        prepared.errors
+    );
+    let terminal = prepared.candidate.unwrap().terminal;
+    assert_eq!(terminal.quick_terminal_profile, "WSL");
+    assert!(!terminal.quick_terminal_inherit_cwd);
+}
+
+#[test]
 fn inherit_profile_defaults_on_roundtrips_false_and_validates_type() {
     let current = Settings::default();
     assert!(current.terminal.inherit_profile_on_split);
