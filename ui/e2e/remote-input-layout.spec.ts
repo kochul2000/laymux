@@ -128,6 +128,7 @@ test.describe("Remote input action layout", () => {
       ["viewer", "Viewer"],
       ["skip", "Skip pane"],
       ["soft:stackPane", "Stack"],
+      ["soft:quickTerminal", "Quick terminal"],
       ["soft:closePane", "Close pane"],
     ]) {
       const target = page.locator(`#inputAvailableKeys [data-layout-action="${actionId}"]`);
@@ -761,20 +762,26 @@ test.describe("Remote input action layout", () => {
     expect(Math.abs(scrolled.tabsTop - scrolled.viewTop)).toBeLessThanOrEqual(1);
   });
 
-  test("keeps the Settings tab strip readable and scrollable at 240px", async ({ page }) => {
+  test("240px에서도 설정 탭이 여러 줄로 배치되고 입력·플로팅 설정이 잘리지 않는다", async ({
+    page,
+  }) => {
     await openMarkup(page);
     await page.setViewportSize({ width: 240, height: 844 });
     await page.locator("#drawerSettingsButton").click();
 
-    // Tabs may only grow, never shrink: a squeezed tab pushes its label past
-    // its own box (nowrap, no ellipsis) instead of scrolling the strip.
     const strip = await page.locator("#settingsTabs").evaluate((element) => ({
       clientWidth: element.clientWidth,
       scrollWidth: element.scrollWidth,
-      overflowX: getComputedStyle(element).overflowX,
+      rows: new Set([...element.children].map((tab) => tab.getBoundingClientRect().top)).size,
+      minHeight: Math.min(
+        ...[...element.querySelectorAll("[data-settings-panel]")].map(
+          (tab) => tab.getBoundingClientRect().height,
+        ),
+      ),
     }));
-    expect(strip.overflowX).toBe("auto");
-    expect(strip.scrollWidth).toBeGreaterThan(strip.clientWidth);
+    expect(strip.rows).toBeGreaterThan(1);
+    expect(strip.minHeight).toBeGreaterThanOrEqual(44);
+    expect(strip.scrollWidth).toBeLessThanOrEqual(strip.clientWidth);
 
     const overflowingLabels = await page
       .locator("#settingsTabs [data-settings-panel]")
@@ -782,7 +789,6 @@ test.describe("Remote input action layout", () => {
         tabs.filter((tab) => tab.scrollWidth > tab.clientWidth).map((tab) => tab.textContent),
       );
     expect(overflowingLabels).toEqual([]);
-    // The strip scrolls inside itself; the document never does.
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(240);
   });
 

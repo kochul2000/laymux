@@ -30,14 +30,16 @@ describe("Remote navigation과 Worktrees 연결", () => {
     const runtime = new Function(
       "worktreeView",
       `
-      let navigationState = null, terminalInfoById = new Map();
+      let navigationState = null, terminalInfoById = new Map(), quickSelection = null;
       const activeTerminalId = "source", paneLinkUnderlines = null;
       const workspaceCloseToasts = { sync() {} }, ensureRemoteFont = () => {};
       const renderKeyboardShortcutList = () => {}, renderNavigation = () => {};
       const terminalMetaEl = {}, terminalMetaLabel = () => "", syncNavigationViewPolling = () => {};
       ${functionSource("installNavigationSnapshot", "navigationViewPollingNeeded")}
       ${functionSource("navigationViewPollingNeeded", "syncNavigationViewPolling")}
-      return { installNavigationSnapshot, navigationViewPollingNeeded, cwd: () => terminalInfoById.get(activeTerminalId)?.cwd };
+      return { installNavigationSnapshot, navigationViewPollingNeeded,
+        setQuickSelection: (value) => { quickSelection = value; },
+        cwd: () => terminalInfoById.get(activeTerminalId)?.cwd };
     `,
     )({
       syncContext: () => controller?.syncContext(),
@@ -46,6 +48,7 @@ describe("Remote navigation과 Worktrees 연결", () => {
     }) as {
       installNavigationSnapshot: (data: unknown, options: { render: boolean }) => void;
       navigationViewPollingNeeded: () => boolean;
+      setQuickSelection: (value: { id: string } | null) => void;
       cwd: () => string;
     };
     const install = (cwd: string) =>
@@ -103,12 +106,15 @@ describe("Remote navigation과 Worktrees 연결", () => {
     expect(api.mock.calls.length).toBeGreaterThan(before);
   });
 
-  it("pane 링크와 drawer가 꺼져 있어도 열린 Worktrees는 기존 metadata 폴링을 사용한다", () => {
+  it("pane 링크와 drawer가 꺼져 있어도 Worktrees와 퀵 터미널은 각각 metadata 폴링을 유지한다", () => {
     const { runtime } = setup();
     expect(runtime.navigationViewPollingNeeded()).toBe(false);
     controller!.open();
     expect(runtime.navigationViewPollingNeeded()).toBe(true);
+    runtime.setQuickSelection({ id: "quick-test" });
     controller!.close();
+    expect(runtime.navigationViewPollingNeeded()).toBe(true);
+    runtime.setQuickSelection(null);
     expect(runtime.navigationViewPollingNeeded()).toBe(false);
   });
 

@@ -126,6 +126,40 @@ pub(super) async fn remote_pane_stack(
     run_item_action(&server, id, headers, body, ItemAction::StackPane).await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct QuickTerminalRequest {
+    lease_id: Option<String>,
+    source_terminal_id: Option<String>,
+}
+
+/// ADR-0394: 생성만 요청한다. PC 창의 포커스와 표시 상태는 제어하지 않는다.
+pub(super) async fn remote_quick_terminal(
+    State(server): State<ServerState>,
+    headers: HeaderMap,
+    Json(request): Json<QuickTerminalRequest>,
+) -> Response {
+    let lease_id = request
+        .lease_id
+        .as_deref()
+        .or_else(|| lease_id_from_headers(&headers));
+    if let Err(response) = require_active_lease(&server.app_state, lease_id) {
+        return response;
+    }
+    match frontend_bridge_json(
+        &server,
+        "action",
+        "ui",
+        "ensureQuickTerminal",
+        serde_json::json!({ "sourceTerminalId": request.source_terminal_id }),
+    )
+    .await
+    {
+        Ok(data) => Json(data).into_response(),
+        Err(response) => response,
+    }
+}
+
 async fn run_item_action(
     server: &ServerState,
     id: String,
@@ -171,6 +205,15 @@ async fn run_item_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_terminal_accepts_a_source_but_no_launch_parameters() {
+        let request: QuickTerminalRequest =
+            serde_json::from_str(r#"{"sourceTerminalId":"terminal-a"}"#).unwrap();
+        assert_eq!(request.source_terminal_id.as_deref(), Some("terminal-a"));
+        assert!(serde_json::from_str::<QuickTerminalRequest>(r#"{"cwd":"/"}"#).is_err());
+        assert!(serde_json::from_str::<QuickTerminalRequest>(r#"{"command":"ls"}"#).is_err());
+    }
 
     #[test]
     fn action_body_supports_header_lease_and_rejects_invalid_json() {

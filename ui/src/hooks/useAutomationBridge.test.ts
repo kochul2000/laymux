@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { renderHook } from "@testing-library/react";
 
 it("훅 환경 검증 API는 표시된 선택지만 선택하고 change 이벤트를 보낸다", () => {
@@ -1119,6 +1120,39 @@ describe("handleAutomationRequest", () => {
       params: {},
     });
     expect(useUiStore.getState().notificationPanelOpen).toBe(false);
+  });
+
+  it("Remote는 선택한 셸과 CWD로 퀵 터미널을 준비하고 PC 표시 상태를 보존한다", async () => {
+    const store = useQuickTerminalStore;
+    store.setState(store.getInitialState());
+    const terminals = useTerminalStore.getState();
+    terminals.registerInstance({
+      id: "terminal-src",
+      profile: "WSL",
+      syncGroup: "",
+      workspaceId: "ws",
+    });
+    terminals.updateInstanceInfo("terminal-src", { cwd: "/tmp/quick", sessionReady: true });
+    const open = () =>
+      handleAsyncAutomationRequest({
+        requestId: "quick-remote",
+        category: "action",
+        target: "ui",
+        method: "ensureQuickTerminal",
+        params: { sourceTerminalId: "terminal-src" },
+      });
+    const pending = open();
+    const session = store.getState().session!;
+    expect(session).toMatchObject({ profile: "WSL", cwd: "/tmp/quick" });
+    expect(store.getState().visible).toBe(false);
+    terminals.registerInstance({ id: session.id, profile: "WSL", syncGroup: "", workspaceId: "" });
+    terminals.updateInstanceInfo(session.id, { sessionReady: true });
+    const expected = { success: true, data: { terminalId: session.id } };
+    expect(await pending).toEqual(expected);
+    store.getState().show();
+    expect(await open()).toEqual(expected);
+    expect(store.getState().visible).toBe(true);
+    store.getState().close(session.id);
   });
 
   it("퀵 터미널은 표시 요청을 반복해도 PTY를 교체하지 않는다", () => {

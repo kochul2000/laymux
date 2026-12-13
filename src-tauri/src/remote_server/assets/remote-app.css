@@ -627,6 +627,31 @@
         padding: 6px;
         background: var(--terminal-bg);
       }
+      .terminal-shell:has(#quickTerminalBar:not([hidden])) {
+        grid-template-rows: var(--toolbar-height) minmax(0, 1fr);
+      }
+      #quickTerminalBar {
+        touch-action: pan-y;
+        background: var(--panel);
+        white-space: nowrap;
+      }
+      #quickTerminalProfile {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: var(--muted);
+      }
+      .tool-controls-bottom .terminal-shell:has(#quickTerminalBar:not([hidden])) {
+        grid-template-rows: minmax(0, 1fr) var(--toolbar-height);
+      }
+      .tool-controls-bottom #quickTerminalBar {
+        grid-row: 2;
+        border-top: 1px solid var(--border);
+        border-bottom: 0;
+      }
+      .tool-controls-bottom #quickTerminalBar:not([hidden]) ~ .terminal-composer {
+        bottom: calc(6px + var(--toolbar-height));
+      }
       .terminal-composer {
         position: absolute;
         z-index: 7;

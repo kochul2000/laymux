@@ -1842,6 +1842,22 @@ export function handleAutomationRequest(request: AutomationRequest): HandlerResu
 export async function handleAsyncAutomationRequest(
   request: AutomationRequest,
 ): Promise<HandlerResult> {
+  if (
+    request.category === "action" &&
+    request.target === "ui" &&
+    request.method === "ensureQuickTerminal"
+  ) {
+    const sourceId = request.params.sourceTerminalId;
+    const source = typeof sourceId === "string" ? findTerminalInstance(sourceId) : undefined;
+    const terminalId = useQuickTerminalStore.getState().ensureRemote(source ?? undefined);
+    if (
+      !(await waitForTerminalSessionReady(terminalId, BRIDGE_REQUEST_BUDGET_MS - 1000)) ||
+      useQuickTerminalStore.getState().session?.id !== terminalId
+    ) {
+      return err("Quick terminal is not ready");
+    }
+    return ok({ terminalId });
+  }
   if (request.target === "ui" && request.method === "lifecycle") {
     if (!import.meta.env.DEV) return err("Lifecycle preview is dev-only");
     try {

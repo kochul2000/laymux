@@ -400,6 +400,7 @@
                   <option value="github" data-remote-i18n="GitHub">GitHub</option>
                   <option value="worktrees" data-remote-i18n="Worktrees">Worktrees</option>
                   <option value="memo" data-remote-i18n="Memo">Memo</option>
+                  <option value="quickTerminal" data-remote-i18n="Quick terminal">Quick terminal</option>
                 </select>
               </label>
               <label class="nav-toggle-row" for="swipeCloseDrawersToggle">
@@ -463,6 +464,12 @@
             </div><!-- /drawerSettingsView -->
           </aside>
           <div class="terminal-shell">
+            <header id="quickTerminalBar" data-remote-tool-swipe="quickTerminal" hidden>
+              <span data-remote-icon="PictureInPicture2"></span>
+              <span data-remote-i18n="Quick terminal">Quick terminal</span>
+              <span id="quickTerminalProfile"></span>
+              <button id="quickTerminalMinimize" type="button" class="drawer-header-button" aria-label="Minimize quick terminal" data-remote-i18n-aria-label="Minimize quick terminal" title="Minimize quick terminal" data-remote-i18n-title="Minimize quick terminal"><span data-remote-icon="Minus"></span></button>
+            </header>
             <div id="terminal" aria-label="Terminal output" data-remote-i18n-aria-label="Terminal output">
               <div id="terminalViewport"><div id="terminalSizer"></div></div>
               <button id="scrollToBottom" class="terminal-scroll-to-bottom" type="button" hidden aria-label="Scroll to bottom" title="Scroll to bottom" data-remote-i18n-title="Scroll to bottom" data-remote-i18n-aria-label="Scroll to bottom">

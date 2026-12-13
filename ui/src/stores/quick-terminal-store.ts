@@ -59,6 +59,7 @@ interface QuickState {
   togglePin: () => void;
   leave: () => void;
   session: Session | null;
+  ensureRemote: (source?: Launch) => string;
   visible: boolean;
   focused: boolean;
   show: () => void;
@@ -71,10 +72,14 @@ interface QuickState {
   close: (id: string) => void;
 }
 
+function newSession(source?: Launch, requested?: string) {
+  const launch = resolveQuickLaunch(useSettingsStore.getState(), source, requested);
+  return { ...launch, id: "quick-" + crypto.randomUUID() };
+}
+
 function start(requested?: string) {
-  const launch = resolveQuickLaunch(useSettingsStore.getState(), currentTerminal(), requested);
   return {
-    session: { ...launch, id: "quick-" + crypto.randomUUID() },
+    session: newSession(currentTerminal(), requested),
     visible: true,
     focused: true,
     pending: null,
@@ -105,6 +110,13 @@ export const useQuickTerminalStore = create<QuickState>((set, get) => ({
     if (get().visible && !get().pinned) get().hide();
   },
   session: null,
+  ensureRemote: (source) => {
+    const current = get().session;
+    if (current) return current.id;
+    const session = newSession(source);
+    set({ session });
+    return session.id;
+  },
   visible: false,
   focused: false,
   pending: null,

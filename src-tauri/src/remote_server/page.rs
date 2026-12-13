@@ -2133,7 +2133,9 @@ mod tests {
         assert!(html.contains("if (coarsePointer && physicalKeyboardConnected !== true) return;"));
         assert!(output_stream.contains("let outputTerminalMissing = false;"));
         assert!(output_stream.contains("payload === \"terminal session not found\""));
-        assert!(output_stream.contains("loadNavigation(null, { focusInput: false }).catch"));
+        assert!(output_stream.contains(
+            "loadNavigation(quickSelection?.previous ?? null, { focusInput: false }).catch"
+        ));
         assert!(
             !output_stream.contains("loseRemoteControl("),
             "output WebSocket close is recoverable while heartbeat keeps the lease alive"
@@ -2321,7 +2323,7 @@ mod tests {
         let html = remote_client_source();
 
         assert!(html.contains("let lastSelectedTerminalId = null;"));
-        assert!(html.contains("if (nextId) {\n            lastSelectedTerminalId = nextId;"));
+        assert!(html.contains("if (!quickSelection) lastSelectedTerminalId = nextId;"));
         assert!(html.contains("preferredTerminalId = activeTerminalId || lastSelectedTerminalId"));
         assert!(!html.contains("laymux.remote.lastSelectedTerminalId"));
 

@@ -33,7 +33,10 @@ const snapshot = {
   fetchedAtMs: 1,
 };
 
-async function installMocks(context: BrowserContext) {
+async function installMocks(context: BrowserContext, quickTerminalAvailable = false) {
+  const quickRequests: unknown[] = [];
+  let quickLive = false;
+  const outputs: string[] = [];
   const snapshotRequests: string[] = [];
   const actionRequests: Array<Record<string, unknown>> = [];
   const memoRequests: Array<Record<string, unknown>> = [];
@@ -42,6 +45,9 @@ async function installMocks(context: BrowserContext) {
     const request = route.request();
     const url = new URL(request.url());
     if (await fulfillRemoteClientAsset(route, url.pathname)) return;
+    if (quickTerminalAvailable && url.pathname.endsWith("/resize")) {
+      return route.fulfill({ json: { success: true } });
+    }
     if (url.pathname.endsWith("/worktrees")) {
       return route.fulfill({
         json: {
@@ -113,6 +119,11 @@ async function installMocks(context: BrowserContext) {
     if (url.pathname === "/remote/v1/session/release") {
       return route.fulfill({ json: { ok: true } });
     }
+    if (quickTerminalAvailable && url.pathname === "/remote/v1/quick-terminal") {
+      quickRequests.push(request.postDataJSON());
+      quickLive = true;
+      return route.fulfill({ json: { terminalId: "quick-test" } });
+    }
     if (url.pathname === "/remote/v1/navigation") {
       const pane = {
         id: "pane-1",
@@ -137,10 +148,14 @@ async function installMocks(context: BrowserContext) {
       };
       return route.fulfill({
         json: {
+          quickTerminalAvailable,
           activeWorkspace: { id: "ws-1", name: "Main", panes: [pane] },
           workspaces: [{ id: "ws-1", name: "Main", isActive: true, hidden: false, panes: [pane] }],
           docks: [],
           terminals: [
+            ...(quickLive
+              ? [{ id: "quick-test", profile: "PowerShell", title: "Shell", appearance: {} }]
+              : []),
             {
               id: "terminal-1",
               title: "Shell",
@@ -175,8 +190,18 @@ async function installMocks(context: BrowserContext) {
     }
     return route.fulfill({ status: 404, json: { error: "not mocked" } });
   });
-  await context.routeWebSocket(/\/remote\/v1\/terminals\/terminal-1\/output/, () => {});
+  await context.routeWebSocket(
+    /\/remote\/v1\/terminals\/(terminal-1|quick-test)\/output/,
+    (socket) => {
+      outputs.push(socket.url().split("/terminals/")[1].split("/")[0]);
+    },
+  );
   return {
+    quickRequests,
+    outputs,
+    exitQuickTerminal: () => {
+      quickLive = false;
+    },
     snapshotRequests,
     actionRequests,
     memoRequests,
@@ -296,6 +321,109 @@ async function expectToolControls(page: Page, toolbar: string, body: string, bot
   if (bottom) expect(content.y + content.height).toBeLessThanOrEqual(controls.y + 1);
   else expect(controls.y + controls.height).toBeLessThanOrEqual(content.y + 1);
 }
+
+test.describe("Remote 퀵 터미널", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 720 } });
+  test("기본 버튼을 추가하지 않고 도구 순환과 하단 최소화로 이동한다", async ({
+    context,
+    page,
+  }, testInfo) => {
+    const host = await installMocks(context, true);
+    await connect(page);
+    await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+    await expect(
+      page.locator(
+        '#mainActionRow [data-key="quickTerminal"], #keyRow [data-key="quickTerminal"], #floatingControls [data-key="quickTerminal"]',
+      ),
+    ).toHaveCount(0);
+    await expect(page.locator("#rightSwipeView")).toHaveValue("files");
+    await page.locator("#memoHeader").tap();
+    await flickTool(page, "#memoToolbar", -1);
+    await expect.poll(() => host.outputs.at(-1)).toBe("quick-test");
+    expect(host.quickRequests).toEqual([{ leaseId: "lease-257", sourceTerminalId: "terminal-1" }]);
+    await expect(page.locator("#memoOverlay")).toBeHidden();
+    const minus = page.locator("#quickTerminalMinimize");
+    await expect(minus).toBeVisible();
+    await expectToolControls(page, "#quickTerminalBar", "#terminal", true);
+    expect((await minus.boundingBox())!.y).toBeGreaterThan(480);
+    await page.screenshot({ path: testInfo.outputPath("quick-terminal.png") });
+    await minus.tap();
+    await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+    await expect(minus).toBeHidden();
+    await page.locator("#memoHeader").tap();
+    await flickTool(page, "#memoToolbar", -1);
+    await expect(minus).toBeVisible();
+    await flickTool(page, "#quickTerminalBar", -1);
+    await expect(page.locator("#githubIssuesTab")).toBeVisible();
+    await expect(minus).toBeHidden();
+    await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+  });
+  test("직접 스와이프, 키, 플로팅 버튼으로 같은 셸을 열고 원래 터미널로 복귀한다", async ({
+    context,
+    page,
+  }) => {
+    const host = await installMocks(context, true);
+    await context.addInitScript(() => {
+      localStorage.setItem("laymux.remote.rightSwipeView", "quickTerminal");
+      localStorage.setItem(
+        "laymux.remote.keybar",
+        JSON.stringify({
+          zones: {
+            main: { left: ["soft:quickTerminal"], center: [], right: [] },
+            expanded: { left: [], center: [], right: [] },
+          },
+          floating: {
+            buttons: [
+              {
+                id: "f-quick",
+                actionId: "soft:quickTerminal",
+                enabled: true,
+                size: 44,
+                x: 0.5,
+                y: 0.3,
+              },
+            ],
+          },
+        }),
+      );
+    });
+    await connect(page);
+    await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+    await flickRightEdge(page);
+    await expect.poll(() => host.outputs.at(-1)).toBe("quick-test");
+    await flickTool(page, "#quickTerminalBar", 1);
+    await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+    for (const row of ["#mainActionRow", "#floatingControls"]) {
+      await page.locator(row + ' [data-key="quickTerminal"]').tap();
+      await expect.poll(() => host.outputs.at(-1)).toBe("quick-test");
+      await page.locator("#quickTerminalMinimize").tap();
+      await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+    }
+    expect(host.quickRequests).toHaveLength(3);
+  });
+  test("셸이 종료되면 원래 터미널로 돌아가고 진입 실패 시 기존 연결을 유지한다", async ({
+    context,
+    page,
+  }) => {
+    const host = await installMocks(context, true);
+    await context.addInitScript(() =>
+      localStorage.setItem("laymux.remote.rightSwipeView", "quickTerminal"),
+    );
+    await connect(page);
+    await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+    await flickRightEdge(page);
+    await expect.poll(() => host.outputs.at(-1)).toBe("quick-test");
+    host.exitQuickTerminal();
+    await expect.poll(() => host.outputs.at(-1), { timeout: 8000 }).toBe("terminal-1");
+    await expect(page.locator("#quickTerminalBar")).toBeHidden();
+    await page.route("**/remote/v1/quick-terminal", (route) =>
+      route.fulfill({ status: 409, json: { error: "Quick denied" } }),
+    );
+    await flickRightEdge(page);
+    await expect(page.getByText(/Quick denied/).first()).toBeVisible();
+    expect(host.outputs).toEqual(["terminal-1", "quick-test", "terminal-1"]);
+  });
+});
 
 test.describe("Remote GitHub view", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 720 } });

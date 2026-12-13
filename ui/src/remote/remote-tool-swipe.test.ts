@@ -8,6 +8,13 @@ import {
 
 describe("Remote 도구 순환", () => {
   const all = { github: true, files: true, worktrees: true, memo: true };
+  it("지원 호스트에서는 메모와 Issues 사이에 퀵 터미널이 들어간다", () => {
+    const tools = { ...all, quickTerminal: true };
+    expect(nextRemoteTool("memo", 1, tools)).toBe("quickTerminal");
+    expect(nextRemoteTool("issues", -1, tools)).toBe("quickTerminal");
+    expect(nextRemoteTool("quickTerminal", 1, tools)).toBe("issues");
+    expect(resolveToolSwipe("quickTerminal", -1, tools, "close", true)).toBe("close");
+  });
   it("Issues → PRs → Files → Worktrees → Memo와 역순을 순환한다", () => {
     const order = ["issues", "pulls", "files", "worktrees", "memo"];
     order.forEach((tool, index) => {
