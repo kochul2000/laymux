@@ -1,3 +1,10 @@
+.quick-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: var(--backdrop-heavy);
+  pointer-events: none;
+}
 .quick-panel {
   position: fixed;
   z-index: 9998;
@@ -80,6 +87,13 @@
 .quick-header .quick-action {
   width: var(--btn-min-w);
   height: var(--btn-h);
+}
+.quick-action.quick-dock {
+  width: 20px;
+  height: 20px;
+}
+.quick-dock[aria-pressed="false"]:not(:hover, :has(.quick-dot)) {
+  color: var(--text-muted);
 }
 .quick-action:hover,
 .quick-profile:hover,

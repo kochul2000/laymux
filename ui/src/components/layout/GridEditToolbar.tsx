@@ -163,6 +163,7 @@ export function GridEditToolbar() {
               </button>
             );
           })}
+          <QuickButton />
         </div>
 
         <button
@@ -199,7 +200,6 @@ export function GridEditToolbar() {
           <FileSearchIcon />
         </button>
 
-        <QuickButton />
         <SleepPreventionToggle />
 
         <UpdateButton />

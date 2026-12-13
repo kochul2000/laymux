@@ -55,6 +55,9 @@ export function resolveQuickLaunch(
 }
 
 interface QuickState {
+  backdrop: boolean;
+  toggleBackdrop: () => void;
+  leave: () => void;
   session: Session | null;
   visible: boolean;
   focused: boolean;
@@ -78,7 +81,29 @@ function start(requested?: string) {
   };
 }
 
+const backdropKey = "laymux.quickTerminal.backdrop";
+function readBackdrop() {
+  try {
+    return localStorage.getItem(backdropKey) === "true";
+  } catch {
+    return false;
+  }
+}
+
 export const useQuickTerminalStore = create<QuickState>((set, get) => ({
+  backdrop: readBackdrop(),
+  toggleBackdrop: () => {
+    const backdrop = !get().backdrop;
+    set({ backdrop });
+    try {
+      localStorage.setItem(backdropKey, String(backdrop));
+    } catch {
+      // 저장소 사용이 제한되면 현재 창에서만 유지한다.
+    }
+  },
+  leave: () => {
+    if (get().visible && get().backdrop) get().hide();
+  },
   session: null,
   visible: false,
   focused: false,

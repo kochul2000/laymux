@@ -1,6 +1,15 @@
 import { useEffect, useState, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Terminal, Minus, Square, Copy, X, ChevronDown } from "lucide-react";
+import {
+  Terminal,
+  Minus,
+  Square,
+  Copy,
+  Power,
+  ChevronDown,
+  PictureInPicture2,
+  Contrast,
+} from "lucide-react";
 import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useResolvedKeybinding } from "@/lib/keybinding-registry";
@@ -18,7 +27,7 @@ export function QuickButton() {
   return (
     <>
       <button
-        className="quick-action relative shrink-0"
+        className="quick-action quick-dock relative shrink-0"
         aria-label={title}
         aria-pressed={visible}
         title={binding ? title + " (" + binding + ")" : title}
@@ -32,7 +41,7 @@ export function QuickButton() {
           setAnchor(e.currentTarget);
         }}
       >
-        <Terminal size={16} />
+        <PictureInPicture2 size={15} />
         {session && !visible && <span className="quick-dot" />}
       </button>
       {anchor && (
@@ -138,27 +147,53 @@ function useBounds() {
 }
 
 export function QuickTerminal() {
-  const { session } = useQuickTerminalStore();
-  return session ? <FloatingShell key={session.id} session={session} /> : null;
+  const { session, visible, backdrop } = useQuickTerminalStore();
+  return session ? (
+    <>
+      {visible && backdrop && <div key="backdrop" className="quick-backdrop" aria-hidden="true" />}
+      <FloatingShell key={session.id} session={session} />
+    </>
+  ) : null;
 }
 
 function FloatingShell({ session }: { session: { id: string; profile: string; cwd?: string } }) {
-  const { visible, hide, close, select, pending, cancel, replace } = useQuickTerminalStore();
+  const {
+    visible,
+    hide,
+    close,
+    select,
+    pending,
+    cancel,
+    replace,
+    backdrop,
+    toggleBackdrop,
+    leave,
+    focused,
+  } = useQuickTerminalStore();
   const { t } = useTranslation("settings");
   const profiles = useSettingsStore((s) => s.profiles);
   const { drag, max, toggleMax, style } = useBounds();
-  const focused = useQuickTerminalStore((s) => s.focused);
   useEffect(() => {
     if (!visible) return;
-    const onFocus = (e: FocusEvent) =>
-      useQuickTerminalStore.setState({
-        focused: !!(
-          e.target instanceof Element && e.target.closest(".quick-panel .terminal-surface")
-        ),
-      });
-    document.addEventListener("focusin", onFocus);
-    return () => document.removeEventListener("focusin", onFocus);
-  }, [visible]);
+    const onInteraction = (e: Event) => {
+      if (!(e.target instanceof Element)) return;
+      if (!e.target.closest(".quick-panel, .quick-dock, .ui-action-menu:has(.quick-menu-item)"))
+        leave();
+      if (e.type === "focusin") {
+        useQuickTerminalStore.setState({
+          focused: Boolean(e.target.closest(".quick-panel .terminal-surface")),
+        });
+      }
+    };
+    document.addEventListener("pointerdown", onInteraction, true);
+    document.addEventListener("focusin", onInteraction, true);
+    window.addEventListener("blur", leave);
+    return () => {
+      document.removeEventListener("pointerdown", onInteraction, true);
+      document.removeEventListener("focusin", onInteraction, true);
+      window.removeEventListener("blur", leave);
+    };
+  }, [visible, leave]);
   const maxLabel = t(max ? "terminal.quickRestore" : "terminal.quickMax");
   return (
     <section
@@ -192,6 +227,15 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
         <div className="quick-grip" onPointerDown={(e) => drag(e)} onDoubleClick={toggleMax}>
           {t("terminal.quickTitle")}
         </div>
+        <button
+          className="quick-action"
+          title={t("terminal.quickBackdrop")}
+          aria-pressed={backdrop}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={toggleBackdrop}
+        >
+          <Contrast size={14} />
+        </button>
         <button className="quick-action" title={t("terminal.quickHide")} onClick={hide}>
           <Minus size={14} />
         </button>
@@ -203,7 +247,7 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
           title={t("terminal.quickClose")}
           onClick={() => close(session.id)}
         >
-          <X size={15} />
+          <Power size={14} />
         </button>
       </header>
       {pending && (

@@ -154,6 +154,7 @@ function navigatePaneFocus(e: KeyboardEvent) {
   // via a hand-edited non-wildcard override) is a no-op.
   const direction = ARROW_TO_DIRECTION[e.key];
   if (!direction) return;
+  useQuickTerminalStore.getState().leave();
   e.preventDefault();
 
   const dockStore = useDockStore.getState();
@@ -228,6 +229,7 @@ function navigatePaneFocus(e: KeyboardEvent) {
 function cyclePaneLayer(e: KeyboardEvent) {
   const direction = ARROW_TO_DIRECTION[e.key];
   if (!direction) return;
+  if (focusedSlotIsStacked()) useQuickTerminalStore.getState().leave();
   // Only a real stack consumes the combo; elsewhere it stays with the app.
   if (cycleFocusedLayer(layerStepForDirection(direction))) e.preventDefault();
 }
@@ -320,10 +322,12 @@ const SHORTCUT_HANDLERS: Record<string, (e: KeyboardEvent) => void> = {
   // workspace.next / workspace.prev: cycle visible workspaces
   "workspace.next": (e) => {
     e.preventDefault();
+    useQuickTerminalStore.getState().leave();
     cycleVisibleWorkspace(1);
   },
   "workspace.prev": (e) => {
     e.preventDefault();
+    useQuickTerminalStore.getState().leave();
     cycleVisibleWorkspace(-1);
   },
 
