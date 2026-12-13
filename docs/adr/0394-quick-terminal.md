@@ -1,6 +1,6 @@
 # 0394. 퀵 터미널은 앱 전역에서 하나의 플로팅 Dock으로 연다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-13
 - Source: 사용자 요청(어디서든 여는 일회성 터미널), [ADR-0361](0361-split-stack-inherit-terminal-profile.md)의 프로필 상속 원칙
 
