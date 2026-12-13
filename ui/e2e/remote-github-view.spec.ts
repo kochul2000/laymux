@@ -356,7 +356,104 @@ test.describe("Remote 퀵 터미널", () => {
     await flickRightEdge(page, true);
     await expect(page.locator("#quickTerminalBar")).toBeVisible();
     await expect(page.locator("#terminal .xterm")).toBeVisible();
+    await flickTool(page, "#quickTerminalBar", -1);
+    await expect(page.locator("#fileViewerDirectory")).toBeVisible();
   });
+  for (const failure of [false, true]) {
+    test(`Direct 모드에서 퀵 진입 대기 중 키와 붙여넣기를 보내지 않는다 (실패 ${failure})`, async ({
+      context,
+      page,
+    }) => {
+      await installMocks(context, true);
+      await context.addInitScript(() => {
+        localStorage.setItem("laymux.remote.inputMode", "direct");
+        localStorage.setItem("laymux.remote.rightSwipeView", "quickTerminal");
+      });
+      const sent: string[] = [];
+      await page.route(/\/terminals\/[^/]+\/(input|write)$/, (route) => {
+        sent.push(route.request().postData() ?? "");
+        return route.fulfill({ json: { success: true } });
+      });
+      await page.routeWebSocket(/\/terminals\/[^/]+\/output/, (socket) => {
+        const payload = Buffer.from("ready");
+        socket.send(
+          JSON.stringify({
+            type: "terminal.output",
+            version: 1,
+            phase: "snapshot",
+            seqStart: 0,
+            seqEnd: payload.length,
+            byteLength: payload.length,
+            state: {
+              version: 1,
+              generation: 1,
+              snapshotStartSeq: 0,
+              snapshotSeq: payload.length,
+              sourceStartSeq: 0,
+              sourceSeq: payload.length,
+              snapshotKind: "raw",
+              protocolRevision: 0,
+              modes: { bracketedPaste: false },
+              geometry: { revision: 0, cols: 80, rows: 24 },
+            },
+          }),
+        );
+        socket.send(payload);
+      });
+      let resume!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      await page.route("**/remote/v1/quick-terminal", async (route) => {
+        await gate;
+        if (failure) return route.fulfill({ status: 409, json: { error: "Quick denied" } });
+        return route.fallback();
+      });
+      await connect(page);
+      const helper = page.locator("#terminal .xterm-helper-textarea");
+      const paste = (text: string) =>
+        helper.evaluate((target, value) => {
+          const clipboardData = new DataTransfer();
+          clipboardData.setData("text/plain", value);
+          target.dispatchEvent(
+            new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+          );
+        }, text);
+      await expect(page.locator("#status")).toContainText("Pane 1");
+      await paste("before");
+      await expect.poll(() => sent.length).toBe(1);
+      const opening = page.waitForRequest("**/remote/v1/quick-terminal");
+      await flickRightEdge(page);
+      await opening;
+      await paste("during");
+      await helper.press("x");
+      resume();
+      if (failure) await expect(page.getByText(/Quick denied/).first()).toBeVisible();
+      else await expect(page.locator("#quickTerminalBar")).toBeVisible();
+      await expect(page.locator("#terminal")).toHaveAttribute("aria-busy", "false");
+      await paste("after");
+      await expect.poll(() => sent.some((body) => body.includes("after"))).toBe(true);
+      expect(sent).toHaveLength(2);
+      if (failure) return;
+      const closing = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      await page.route("**/remote/v1/navigation", async (route) => {
+        await closing;
+        await route.fallback();
+      });
+      await page.locator("#quickTerminalMinimize").tap();
+      await expect(page.locator("#terminal")).toHaveAttribute("aria-busy", "true");
+      await paste("closing");
+      await helper.press("y");
+      resume();
+      await expect(page.locator("#quickTerminalBar")).toBeHidden();
+      await expect(page.locator("#terminal")).toHaveAttribute("aria-busy", "false");
+      await paste("returned");
+      await expect.poll(() => sent.some((body) => body.includes("returned"))).toBe(true);
+      expect(sent).toHaveLength(3);
+    });
+  }
   test("기본 버튼을 추가하지 않고 도구 순환과 하단 최소화로 이동한다", async ({
     context,
     page,

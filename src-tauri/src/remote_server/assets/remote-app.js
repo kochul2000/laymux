@@ -1830,10 +1830,14 @@ import {
         }
 
         function resolveRemoteToolSwipe(direction) {
-          return resolveToolSwipe(currentRemoteTool(), direction, {
-            github: Boolean(leaseId && activeTerminalId && headerIcons.headerGithub),
+          const tool = currentRemoteTool();
+          const target = tool === "quickTerminal"
+            ? preferredTerminal(navigationState, quickSelection.previous)
+            : activeTerminalId;
+          return resolveToolSwipe(tool, direction, {
+            github: Boolean(leaseId && target && headerIcons.headerGithub),
             files: Boolean(leaseId && fileViewerToken && headerIcons.headerFiles),
-            worktrees: Boolean(leaseId && activeTerminalId && headerIcons.headerWorktrees),
+            worktrees: Boolean(leaseId && target && headerIcons.headerWorktrees),
             memo: Boolean(leaseId && headerIcons.headerMemo),
             quickTerminal: quickTerminalAvailable(),
           }, toolSwipeRightAction, swipeCloseDrawersEnabled);
@@ -9340,6 +9344,14 @@ import {
         // Pane/workspace moves still landing (clears on the chain don't count).
         // While one is landing the attached terminal is the one being left.
         let navMovePending = 0;
+        let quickMovePending = false;
+
+        // 인증용 셸을 오가는 동안에는 원래 셸과 새 셸 어느 쪽에도 입력을 예약하지 않는다.
+        function rejectQuickMoveInput() {
+          if (!quickMovePending) return false;
+          setStatus(t("Moving to another pane — send again once it opens."));
+          return true;
+        }
         // Direct input typed while a move lands; it follows the move (ADR-0269).
         let landingInput = "";
         const LANDING_INPUT_MAX = 4096;
@@ -9383,8 +9395,9 @@ import {
         // Keyboard workspace moves share the chain (ADR-0269): a key pressed
         // while an earlier move is still landing must not pick its target from
         // the stale snapshot.
-        function enqueueRemoteNavigation(task, button = null, { move = true } = {}) {
+        function enqueueRemoteNavigation(task, button = null, { move = true, quick = false } = {}) {
           if (!leaseId || navStepPending >= 2) return;
+          if (quick) quickMovePending = true;
           navStepPending += 1;
           updateKeyBarControls();
           if (move) {
@@ -9402,6 +9415,7 @@ import {
             .catch((err) => setStatus(tr`Navigation failed: ${err.message || err}`, true))
             .finally(() => {
               navStepPending -= 1;
+              if (quick) quickMovePending = false;
               updateKeyBarControls();
               if (move) {
                 navMovePending -= 1;
@@ -9747,7 +9761,7 @@ import {
             quickSelection = { id, previous };
             ensureTerminal(terminalInfoById.get(id)?.appearance);
             await selectTerminal(id, { focusHost: false });
-          }, button);
+          }, button, { quick: true });
         }
 
         function minimizeQuickTerminal(nextTool = null) {
@@ -9761,7 +9775,7 @@ import {
             if (nextTool && selectedLease === leaseId && revision === terminalSelectionRevision && !quickSelection) {
               performRemoteToolSwipe(nextTool);
             }
-          }, quickTerminalMinimize);
+          }, quickTerminalMinimize, { quick: true });
         }
 
         quickTerminalMinimize.addEventListener("click", () => minimizeQuickTerminal());
@@ -11126,6 +11140,7 @@ import {
         }, { capture: true });
 
         function attachmentSelectionSnapshot() {
+          if (rejectQuickMoveInput()) return null;
           const terminalId = activeTerminalId;
           if (!terminalId || !leaseId) return null;
           const draft = composerDraft(terminalId);
@@ -11466,6 +11481,7 @@ import {
           if (currentInputMode() !== "direct") return;
           event.preventDefault();
           event.stopImmediatePropagation();
+          if (rejectQuickMoveInput()) return;
           if (!leaseId || !activeTerminalId || !composerReady) {
             setStatus(t("Terminal input is not ready."), false, true);
             return;
@@ -11536,6 +11552,7 @@ import {
         // Keys typed while a pane/workspace move lands belong to the pane the
         // user is moving to, as on the desktop; hold them until it opens.
         function holdLandingInput(data) {
+          if (rejectQuickMoveInput()) return true;
           if (navMovePending === 0) return false;
           if (landingInput.length + data.length <= LANDING_INPUT_MAX) landingInput += data;
           return true;

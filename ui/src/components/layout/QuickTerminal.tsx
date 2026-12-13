@@ -1,4 +1,4 @@
-import { useEffect, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useState, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Terminal, Minus, Square, Copy, ChevronDown, PictureInPicture2 } from "lucide-react";
 import { PinIcon, XIcon } from "@/components/ui/icons";
@@ -160,13 +160,26 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
   const { t } = useTranslation("settings");
   const profiles = useSettingsStore((s) => s.profiles);
   const { drag, max, toggleMax, style } = useBounds();
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible) return;
+    let previous = document.activeElement;
+    const leavePanel = () => {
+      previous = null;
+      leave();
+    };
     const onInteraction = (e: Event) => {
       if (!(e.target instanceof Element)) return;
       if (!e.target.closest(".quick-panel, .quick-dock, .ui-action-menu:has(.quick-menu-item)"))
-        leave();
+        leavePanel();
       if (e.type === "focusin") {
+        if (
+          e instanceof FocusEvent &&
+          e.target.closest(".quick-panel") &&
+          e.relatedTarget instanceof HTMLElement &&
+          !e.relatedTarget.closest(".quick-panel")
+        ) {
+          previous = e.relatedTarget;
+        }
         useQuickTerminalStore.setState({
           focused: Boolean(e.target.closest(".quick-panel .terminal-surface")),
         });
@@ -174,11 +187,24 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
     };
     document.addEventListener("pointerdown", onInteraction, true);
     document.addEventListener("focusin", onInteraction, true);
-    window.addEventListener("blur", leave);
+    window.addEventListener("blur", leavePanel);
     return () => {
       document.removeEventListener("pointerdown", onInteraction, true);
       document.removeEventListener("focusin", onInteraction, true);
-      window.removeEventListener("blur", leave);
+      window.removeEventListener("blur", leavePanel);
+      const target = previous;
+      if (!(target instanceof HTMLElement) || useQuickTerminalStore.getState().visible) return;
+      // React가 커밋 전 포커스를 복구한 뒤, 새로 선택한 입력란이 없을 때만 돌아간다.
+      queueMicrotask(() => {
+        const current = document.activeElement;
+        if (
+          target.isConnected &&
+          !useQuickTerminalStore.getState().visible &&
+          (current === document.body || current?.closest(".quick-panel"))
+        ) {
+          target.focus({ preventScroll: true });
+        }
+      });
     };
   }, [visible, leave]);
   const maxLabel = t(max ? "terminal.quickRestore" : "terminal.quickMax");

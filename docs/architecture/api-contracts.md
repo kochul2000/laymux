@@ -2130,6 +2130,8 @@ navigation의 `quickTerminalAvailable`이 true인 호스트에서 활성 lease�
 
 기본 진입은 오른쪽 도구 순환(Memo 다음)이다. 첫 도구 기본값은 Files다. Panels의 오른쪽 도구 선택과 Input bar → Pane actions 및 Floating의 `soft:quickTerminal`은 선택 사항이며 새 버튼을 자동 배치하지 않는다. 하단의 최소화, 같은 버튼 재선택 또는 도구 닫기로 이전 터미널에 복귀한다. 기존 대상이 없으면 일반 탐색의 기본 착지 규칙을 적용한다.
 
+퀵 터미널에서 다음 도구를 선택할 때는 복귀할 화면에서 열 수 있는 도구만 순환한다. 퀵 터미널 진입·복귀 중에는 다른 셸에 인증 정보가 전달되지 않도록 일반 pane 이동의 입력 대기열을 사용하지 않는다. Direct 키 입력과 붙여넣기, 새 첨부 요청은 전환 후 다시 시도하도록 안내한다.
+
 ### Remote 도구 순환 (ADR-0261)
 
 `toolSwipeRightAction`은 `close | previous`(기본 close, live)이며 `laymux.remote.toolSwipeRightAction`에 저장한다. Panels와 Remote settings MCP가 함께 편집하며 host settings/API에는 보내지 않는다. close 모드에서 PRs의 오른쪽 플링은 먼저 Issues로 돌아가며, Issues와 다른 도구에서만 `swipeCloseDrawers`가 켜져 있을 때 닫는다. PRs → Issues는 같은 패널 내부 탭 이동이므로 GitHub 아이콘 숨김과 닫기 토글에 관계없이 동작한다([ADR-0332](../adr/0332-remote-tool-bottom-controls-and-github-back.md)). previous와 왼쪽 다음 도구 순환도 그 토글과 독립이다. 미지 저장값은 close로 복구한다.
