@@ -9704,6 +9704,7 @@ import {
         // It runs on the navigation chain, so a clear pressed while a move is
         // landing targets where the move lands, as on the desktop.
         async function runRemoteClear(scope) {
+          if (scope === "pane" && !canRunRemotePaneAction("clear")) return;
           const workspaceId = activeRemoteWorkspaceId();
           const path =
             scope === "workspace"
@@ -9781,6 +9782,8 @@ import {
         quickTerminalMinimize.addEventListener("click", () => minimizeQuickTerminal());
 
         function canRunRemotePaneAction(action) {
+          // 퀵 셸에는 지우기·닫기·스택 작업의 대상이 되는 pane이 없다.
+          if (quickSelection) return false;
           if (action === "close") return Boolean(activePaneTarget()?.canClose);
           // The PC stacks grid slots of the active workspace only.
           if (action === "stack") return Boolean(activeWorkspacePane());

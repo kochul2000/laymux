@@ -459,6 +459,11 @@ test.describe("Remote 퀵 터미널", () => {
     page,
   }, testInfo) => {
     const host = await installMocks(context, true);
+    const clears: string[] = [];
+    await page.route("**/terminals/*/clear", (route) => {
+      clears.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ json: { cleared: true } });
+    });
     await connect(page);
     await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
     await expect(
@@ -474,11 +479,17 @@ test.describe("Remote 퀵 터미널", () => {
     await expect(page.locator("#memoOverlay")).toBeHidden();
     const minus = page.locator("#quickTerminalMinimize");
     await expect(minus).toBeVisible();
+    const clear = page.locator('#mainActionRow [data-key="clearPane"]');
+    await page.keyboard.press("Alt+l");
+    await expect(clear).toBeDisabled();
     await expectToolControls(page, "#quickTerminalBar", "#terminal", true);
     expect((await minus.boundingBox())!.y).toBeGreaterThan(480);
     await page.screenshot({ path: testInfo.outputPath("quick-terminal.png") });
     await minus.tap();
     await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+    await expect(clear).toBeEnabled();
+    await page.keyboard.press("Alt+l");
+    await expect.poll(() => clears).toEqual(["/remote/v1/terminals/terminal-1/clear"]);
     await expect(minus).toBeHidden();
     await page.locator("#memoHeader").tap();
     await flickTool(page, "#memoToolbar", -1);
