@@ -879,6 +879,14 @@
     "ko": "Ctrl+L (화면 지우기)",
     "en": "Ctrl+L (clear screen)"
   },
+  "Quick terminal": {
+    "ko": "퀵 터미널",
+    "en": "Quick terminal"
+  },
+  "Minimize quick terminal": {
+    "ko": "퀵 터미널 최소화",
+    "en": "Minimize quick terminal"
+  },
   "Clear pane": {
     "ko": "Pane 지우기",
     "en": "Clear pane"

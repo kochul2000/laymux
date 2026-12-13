@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type { TerminalStartupColors } from "./terminal-startup-colors";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openInDefaultApp } from "@tauri-apps/plugin-shell";
@@ -77,7 +77,9 @@ export async function createTerminalSession(
   startup?: TerminalStartupRequest,
   inheritCwdFromProfile?: string,
   startupColors?: TerminalStartupColors,
+  onQuickExit?: () => void,
 ): Promise<TerminalSessionResult> {
+  const quickExit = onQuickExit ? new Channel<number>(onQuickExit) : undefined;
   const startupCommandOverride = typeof startup === "string" ? startup : null;
   const viewer = startup && typeof startup === "object" ? startup : null;
   return enqueueTerminalLifecycle(id, () =>
@@ -93,6 +95,7 @@ export async function createTerminalSession(
       startupCommandOverride,
       viewer,
       ...(inheritCwdFromProfile ? { inheritCwdFromProfile } : {}),
+      ...(quickExit ? { quickExit } : {}),
       ...(startupColors ? { startupColors } : {}),
     }),
   );

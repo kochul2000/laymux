@@ -413,6 +413,12 @@ pub async fn api_docs() -> impl IntoResponse {
                 "description": "Toggle the notification panel overlay open/closed."
             },
             {
+                "method": "POST", "path": "/api/v1/ui/quick-terminal",
+                "description": "Show or hide the quick terminal.",
+                "body": { "open": "boolean (required)" }
+            },
+
+            {
                 "method": "POST", "path": "/api/v1/ui/hidden-items",
                 "description": "Deterministically open or close the WorkspaceSelectorView hidden-items shelf.",
                 "body": { "open": "boolean (required)" }

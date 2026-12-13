@@ -316,6 +316,10 @@ pub fn build_router(
             "/api/v1/ui/notifications",
             post(ui_toggle_notification_panel),
         )
+        .route(
+            "/api/v1/ui/quick-terminal",
+            post(ui_set_quick_terminal_open),
+        )
         .route("/api/v1/ui/hidden-items", post(ui_set_hidden_items_open))
         .route(
             "/api/v1/ui/hidden/workspace/{id}/toggle",

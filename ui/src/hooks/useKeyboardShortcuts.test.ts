@@ -1,3 +1,4 @@
+import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { useKeyboardShortcuts } from "./useKeyboardShortcuts";
@@ -2232,6 +2233,38 @@ describe("useKeyboardShortcuts", () => {
       expect(useUiStore.getState().settingsModalOpen).toBe(true);
     });
 
+    it("퀵 터미널은 이동 대상이 없어도 포커스 이동을 시도하면 최소화하고 핀 고정 시 유지한다", () => {
+      renderHook(() => useKeyboardShortcuts());
+      const quick = useQuickTerminalStore;
+      quick.getState().show();
+      const session = quick.getState().session!;
+      useGridStore.setState({ focusedPaneIndex: null });
+      useDockStore.setState({ focusedDock: null });
+      fireKey("ArrowUp", {});
+      expect(quick.getState().visible).toBe(true);
+      fireKey("ArrowLeft", { altKey: true });
+      expect(quick.getState().visible).toBe(false);
+      expect(quick.getState().session).toBe(session);
+      quick.getState().show();
+      quick.getState().togglePin();
+      fireKey("ArrowLeft", { altKey: true });
+      expect(quick.getState().visible).toBe(true);
+      quick.getState().togglePin();
+      quick.getState().close(session.id);
+    });
+
+    it("퀵 터미널 단축키는 같은 세션을 다시 표시한다", () => {
+      renderHook(() => useKeyboardShortcuts());
+      fireKey("`", { ctrlKey: true });
+      const session = useQuickTerminalStore.getState().session!;
+      expect(session.id).toMatch(/^quick-/);
+      fireKey("`", { ctrlKey: true });
+      expect(useQuickTerminalStore.getState().visible).toBe(false);
+      fireKey("`", { ctrlKey: true });
+      expect(useQuickTerminalStore.getState().session).toBe(session);
+      useQuickTerminalStore.getState().close(session.id);
+    });
+
     it("fileViewer.open rebound outside the Ctrl+Shift block still works", () => {
       // #337: the old handler only consulted matchesKeybinding() inside the
       // Ctrl+Shift branch — a Ctrl+Alt rebinding never reached it.
@@ -2543,6 +2576,46 @@ describe("useKeyboardShortcuts", () => {
       vi.mocked(writeTerminalInput).mockClear();
       vi.mocked(writeToTerminal).mockClear();
     });
+
+    it.each([
+      ["textarea", "Delete", { ctrlKey: true, shiftKey: true }],
+      ["button", "Delete", {}],
+      ["textarea", "l", { altKey: true }],
+      ["textarea", "s", { ctrlKey: true, altKey: true }],
+    ] as const)(
+      "퀵 터미널의 %s에서 %s로 뒤쪽 pane을 변경하지 않는다 (%#)",
+      async (tag, key, mods) => {
+        seedTwoTerminals();
+        useGridStore.setState({ focusedPaneIndex: 0 });
+        if ("shiftKey" in mods) {
+          useSettingsStore.setState({
+            keybindings: [{ command: "pane.delete", keys: "Ctrl+Shift+Delete" }],
+          });
+        }
+        const panes = useWorkspaceStore.getState().getActiveWorkspace()!.panes;
+        renderHook(() => useKeyboardShortcuts());
+        const panel = document.createElement("section");
+        panel.className = "quick-panel";
+        const target = document.createElement(tag);
+        if (tag === "textarea") target.className = "xterm-helper-textarea";
+        panel.append(target);
+        document.body.append(panel);
+        target.focus();
+        const event = new KeyboardEvent("keydown", {
+          key,
+          ...mods,
+          bubbles: true,
+          cancelable: true,
+        });
+        target.dispatchEvent(event);
+        panel.remove();
+        await Promise.resolve();
+        expect(useWorkspaceStore.getState().getActiveWorkspace()!.panes).toBe(panes);
+        expect(event.defaultPrevented).toBe(false);
+        expect(writeTerminalInput).not.toHaveBeenCalled();
+        expect(writeToTerminal).not.toHaveBeenCalled();
+      },
+    );
 
     it("leaves plain Ctrl+L entirely with the terminal", async () => {
       seedTwoTerminals();

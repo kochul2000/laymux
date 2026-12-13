@@ -161,6 +161,9 @@ test("floating pads and repeated tap buttons persist with independent size and p
 }, testInfo) => {
   await open(page);
   await expect(page.locator("#floatingControls > *")).toHaveCount(2);
+  await expect(
+    page.getByLabel("Floating button action").locator('option[value="soft:quickTerminal"]'),
+  ).toHaveText("Quick terminal");
   await expect(page.getByLabel("Arrow pad enabled")).toBeChecked();
   await expect(page.getByLabel("Pane / alert pad enabled")).toBeChecked();
   await expect(page.getByLabel("Pane / alert pad Y", { exact: true })).toHaveCount(0);

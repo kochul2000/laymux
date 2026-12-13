@@ -259,6 +259,13 @@ export const DEFAULT_KEYBINDINGS: KeybindingDef[] = [
     passThroughTerminal: true,
   },
   {
+    id: "quickTerminal.toggle",
+    label: "퀵 터미널 표시/숨김",
+    defaultKeys: "Ctrl+`",
+    group: "UI",
+    passThroughTerminal: true,
+  },
+  {
     id: "fileViewer.open",
     label: "파일 뷰어 열기",
     defaultKeys: "Ctrl+Shift+O",

@@ -1346,6 +1346,7 @@ function PasteSection() {
 // -- Section: Terminal --
 
 function TerminalSection() {
+  const quickProfiles = useSettingsStore((s) => s.profiles);
   const { t } = useTranslation("settings");
   const storeTerminal = useSettingsStore((s) => s.terminal);
   const setTerminal = useSettingsStore((s) => s.setTerminal);
@@ -1431,6 +1432,27 @@ function TerminalSection() {
         />
       </SettingsGroup>
       <SettingsGroup title={t("terminal.groupGeneral")}>
+        <SettingsToggleField
+          label={t("terminal.quickInherit")}
+          desc={t("terminal.quickInheritDesc")}
+          checked={terminal.quickTerminalInheritCwd}
+          onChange={(quickTerminalInheritCwd) => update({ quickTerminalInheritCwd })}
+        />
+        <SettingsField label={t("terminal.quickProfile")} desc={t("terminal.quickProfileDesc")}>
+          <FocusSelect
+            className={inputCls}
+            aria-label={t("terminal.quickProfile")}
+            value={terminal.quickTerminalProfile}
+            onChange={(e) => update({ quickTerminalProfile: e.target.value })}
+          >
+            <option value="">{t("terminal.quickFollow")}</option>
+            {quickProfiles.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+              </option>
+            ))}
+          </FocusSelect>
+        </SettingsField>
         <SettingsToggleField
           label={t("terminal.inheritProfileOnSplit")}
           desc={t("terminal.inheritProfileOnSplitDesc")}

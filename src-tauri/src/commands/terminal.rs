@@ -222,6 +222,8 @@ pub async fn create_terminal_session(
     startup_command_override: Option<String>,
     viewer: Option<super::ViewerStartupRequest>,
     startup_colors: Option<crate::terminal::StartupColorReplies>,
+    quick_exit: Option<tauri::ipc::JavaScriptChannelId>,
+    webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
 ) -> Result<TerminalSession, String> {
@@ -242,6 +244,7 @@ pub async fn create_terminal_session(
         app,
         None,
         startup_colors,
+        quick_exit.map(|id| id.channel_on(webview)),
     )
     .await
 }
@@ -264,6 +267,7 @@ pub(crate) async fn create_terminal_session_inner(
     app: AppHandle,
     reconnect_generation: Option<u64>,
     startup_colors: Option<crate::terminal::StartupColorReplies>,
+    quick_exit: Option<tauri::ipc::Channel<u32>>,
 ) -> Result<TerminalSession, String> {
     let _checkpoint_permit = state.session_checkpoint.begin_terminal_creation(&id).await;
     // Do not claim while queued behind a finalized close checkpoint: that
@@ -359,6 +363,7 @@ pub(crate) async fn create_terminal_session_inner(
         None
     };
     let profile_startup = matched_profile
+        .filter(|_| quick_exit.is_none())
         .map(|p| p.startup_command.clone())
         .unwrap_or_default();
     // Match the same effective executable that the PTY spawn path classifies.
@@ -403,7 +408,10 @@ pub(crate) async fn create_terminal_session_inner(
     // A daemon keeps sessions this long with no GUI (ADR-0312); its
     // presence connection reports a changed value.
     crate::pty_daemon::set_grace_minutes(settings.terminal.pty_daemon_grace_minutes);
-    let backend = if let Some(generation) = reconnect_generation {
+    let backend = if quick_exit.is_some() {
+        // ADR-0394: 일회성 셸은 GUI와 함께 종료하며 재결합하지 않는다.
+        pty::PtyBackend::Local
+    } else if let Some(generation) = reconnect_generation {
         let handle = state
             .pty_handles
             .lock_or_err()?
@@ -736,6 +744,14 @@ pub(crate) async fn create_terminal_session_inner(
         &session,
         terminal_generation,
         startup_colors,
+        pty::PtyLifecycleHooks {
+            on_child_exit: quick_exit.map(|channel| {
+                Box::new(move |code| {
+                    let _ = channel.send(code);
+                }) as Box<dyn FnOnce(u32) + Send>
+            }),
+            ..Default::default()
+        },
         on_output,
     )?;
     session.initial_execution_host = spawned_pty.initial_execution_host;

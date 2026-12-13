@@ -95,7 +95,14 @@ pub fn spawn_pty_on<F>(
 where
     F: Fn(Vec<u8>) -> PtyOutputControl + Send + 'static,
 {
-    spawn_pty_on_with_startup_colors(backend, session, terminal_generation, None, on_output)
+    spawn_pty_on_with_startup_colors(
+        backend,
+        session,
+        terminal_generation,
+        None,
+        PtyLifecycleHooks::default(),
+        on_output,
+    )
 }
 
 pub(crate) fn spawn_pty_on_with_startup_colors<F>(
@@ -103,6 +110,7 @@ pub(crate) fn spawn_pty_on_with_startup_colors<F>(
     session: &TerminalSession,
     terminal_generation: u64,
     startup_colors: Option<StartupColorReplies>,
+    hooks: PtyLifecycleHooks,
     on_output: F,
 ) -> Result<SpawnedPty, String>
 where
@@ -218,7 +226,7 @@ where
                 terminal_generation,
                 options(ChildKillOwner::Local),
                 on_output,
-                PtyLifecycleHooks::default(),
+                hooks,
             )?,
             None,
         ),

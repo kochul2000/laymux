@@ -180,6 +180,7 @@ pub(super) fn build_remote_navigation_payload(
         "activeWorkspace": active_workspace,
         "docks": docks,
         "terminals": terminals,
+        "quickTerminalAvailable": true,
         "notifications": notification_summaries,
         "workspaceSelector": workspace_selector,
         "codexTranscriptScrollEnabled": host_state.codex_transcript_scroll_enabled,

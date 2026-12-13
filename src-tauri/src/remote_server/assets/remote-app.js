@@ -500,6 +500,10 @@ import {
         let heartbeatInterrupted = false;
         let outputInterrupted = false;
         let activeTerminalId = null;
+        // ADR-0394: the PTY belongs to the host, the return target to this device.
+        let quickSelection = null;
+        const quickTerminalBar = $("quickTerminalBar");
+        const quickTerminalMinimize = $("quickTerminalMinimize");
         let activeGithubRepoBase = null;
         let githubRepoRequestRevision = 0;
         let githubRepoAbortController = null;
@@ -1821,19 +1825,33 @@ import {
           if (!fileViewerOverlayElement.hidden) return "files";
           if (worktreeView.isOpen()) return "worktrees";
           if (memoView.isOpen()) return "memo";
+          if (quickSelection) return "quickTerminal";
           return null;
         }
 
         function resolveRemoteToolSwipe(direction) {
-          return resolveToolSwipe(currentRemoteTool(), direction, {
-            github: Boolean(leaseId && activeTerminalId && headerIcons.headerGithub),
+          const tool = currentRemoteTool();
+          const target = tool === "quickTerminal"
+            ? preferredTerminal(navigationState, quickSelection.previous)
+            : activeTerminalId;
+          return resolveToolSwipe(tool, direction, {
+            github: Boolean(leaseId && target && headerIcons.headerGithub),
             files: Boolean(leaseId && fileViewerToken && headerIcons.headerFiles),
-            worktrees: Boolean(leaseId && activeTerminalId && headerIcons.headerWorktrees),
+            worktrees: Boolean(leaseId && target && headerIcons.headerWorktrees),
             memo: Boolean(leaseId && headerIcons.headerMemo),
+            quickTerminal: quickTerminalAvailable(),
           }, toolSwipeRightAction, swipeCloseDrawersEnabled);
         }
 
         function performRemoteToolSwipe(tool) {
+          if (tool === "quickTerminal") {
+            requestQuickTerminal();
+            return;
+          }
+          if (currentRemoteTool() === "quickTerminal") {
+            minimizeQuickTerminal(tool === "close" ? null : tool);
+            return;
+          }
           if (tool === "close") {
             if (!githubOverlayElement.hidden) closeRemoteGithubView();
             else if (!fileViewerOverlayElement.hidden) closeFileViewer();
@@ -3857,7 +3875,7 @@ import {
         function loadRightSwipeView() {
           try {
             const value = localStorage.getItem(rightSwipeViewKey);
-            return ["github", "worktrees", "memo"].includes(value) ? value : "files";
+            return ["github", "worktrees", "memo", "quickTerminal"].includes(value) ? value : "files";
           } catch (_) {
             return "files";
           }
@@ -3869,7 +3887,7 @@ import {
         }
 
         function saveRightSwipeView(value) {
-          rightSwipeView = ["github", "worktrees", "memo"].includes(value) ? value : "files";
+          rightSwipeView = ["github", "worktrees", "memo", "quickTerminal"].includes(value) ? value : "files";
           try {
             localStorage.setItem(rightSwipeViewKey, rightSwipeView);
           } catch (_) {}
@@ -4673,9 +4691,13 @@ import {
             terminalOpenFailedId = null;
           }
           activeTerminalId = nextId;
+          if (nextId) terminalSizer.style.visibility = "";
+          if (quickSelection && nextId !== quickSelection.id) quickSelection = null;
+          quickTerminalBar.hidden = !quickSelection;
+          $("quickTerminalProfile").textContent = quickSelection ? terminalInfoById.get(nextId)?.profile || "" : "";
           loadActiveGithubRepo(nextId, nextId ? terminalInfoById.get(nextId)?.cwd : null);
           if (nextId) {
-            lastSelectedTerminalId = nextId;
+            if (!quickSelection) lastSelectedTerminalId = nextId;
             // Record this attach against its workspace so a later re-entry can
             // resume it (issue #508). Only workspace terminals carry a
             // workspaceId; dock terminals are app-global and skipped.
@@ -6386,6 +6408,7 @@ import {
                   ? "left"
                   : leaseId &&
                       ((["github", "worktrees"].includes(rightSwipeView) && activeTerminalId) || rightSwipeView === "memo" ||
+                        (rightSwipeView === "quickTerminal" && quickTerminalAvailable() && !quickSelection) ||
                         (rightSwipeView === "files" && fileViewerToken)) &&
                       point.clientX >= rect.right - EDGE_SWIPE_HIT_PX
                     ? "right"
@@ -6402,6 +6425,7 @@ import {
               longPressTimer: null,
               scrollRemainderPx: 0,
             };
+            if (!activeTerminalId) return;
             touchGesture.longPressTimer = window.setTimeout(
               () => startTouchSelection(term, event.pointerId),
               INTERNAL_TOUCH_LONG_PRESS_DELAY_MS
@@ -6444,6 +6468,7 @@ import {
                 else if (rightSwipeView === "github") openRemoteGithubView();
                 else if (rightSwipeView === "worktrees") worktreeView.open();
                 else if (rightSwipeView === "memo") memoView.open();
+                else if (rightSwipeView === "quickTerminal") requestQuickTerminal();
                 else openCurrentFileExplorer();
               } else if (
                 openingDistance < -INTERNAL_TOUCH_SCROLL_SLOP_PX ||
@@ -6457,6 +6482,7 @@ import {
             }
 
             if (touchGesture.mode === "edgeOpened") return;
+            if (!activeTerminalId) return;
 
             if (touchGesture.mode === "pending") {
               const movedX = point.clientX - touchGesture.startPoint.clientX;
@@ -6495,6 +6521,10 @@ import {
             }
             if (!touchGesture || event.pointerId !== touchGesture.pointerId) return;
             clearTouchLongPressTimer();
+            if (!activeTerminalId) {
+              resetTouchGesture(element);
+              return;
+            }
             if (
               event.type === "pointerup" &&
               touchGesture.mode === "pending" &&
@@ -8889,6 +8919,10 @@ import {
         // Liveness stays a tie-breaker at every step — attaching to a running
         // session is instant, while a queued pane has to be opened first.
         function preferredTerminal(data, preferredTerminalId, options = {}) {
+          if (quickSelection && preferredTerminalId === quickSelection.id) {
+            if (terminalSessionLive(quickSelection.id)) return quickSelection.id;
+            preferredTerminalId = quickSelection.previous;
+          }
           if (preferredTerminalId && isMainOutputTerminal(data, preferredTerminalId)) {
             // A *remembered* selection resumes only onto a live session: after a
             // reconnect, a terminal that ended must fall back to a running pane
@@ -9081,7 +9115,7 @@ import {
         }
 
         function navigationViewPollingNeeded() {
-          return document.querySelector(".app").classList.contains("nav-open") ||
+          return Boolean(quickSelection) || document.querySelector(".app").classList.contains("nav-open") ||
             worktreeView.isOpen() || worktreeView.isSuspended() ||
             Boolean(activeTerminalId && navigationState?.paneLinkEnabled !== false);
         }
@@ -9116,6 +9150,7 @@ import {
             installNavigationSnapshot(data, {
               render: document.querySelector(".app").classList.contains("nav-open"),
             });
+            if (quickSelection && !terminalSessionLive(quickSelection.id)) minimizeQuickTerminal();
           } finally {
             navigationViewRefreshInFlight = false;
           }
@@ -9170,6 +9205,10 @@ import {
             // Only reachable when the active workspace and every visible dock
             // own no terminal pane at all — a queued pane is opened on entry
             // instead of being reported as missing (issue #779).
+            // 빈 워크스페이스에서도 가장자리 제스처는 유지하고 이전 셸의 출력은 숨긴다.
+            terminalSizer.style.visibility = "hidden";
+            terminal?.clearSelection();
+            if (quickTerminalAvailable()) ensureTerminal();
             setRemoteText(terminalMetaEl, t("No terminal panes to open."));
             setStatus(t("No terminal panes to open."), true);
             stopSocket();
@@ -9305,6 +9344,14 @@ import {
         // Pane/workspace moves still landing (clears on the chain don't count).
         // While one is landing the attached terminal is the one being left.
         let navMovePending = 0;
+        let quickMovePending = false;
+
+        // 인증용 셸을 오가는 동안에는 원래 셸과 새 셸 어느 쪽에도 입력을 예약하지 않는다.
+        function rejectQuickMoveInput() {
+          if (!quickMovePending) return false;
+          setStatus(t("Moving to another pane — send again once it opens."));
+          return true;
+        }
         // Direct input typed while a move lands; it follows the move (ADR-0269).
         let landingInput = "";
         const LANDING_INPUT_MAX = 4096;
@@ -9348,8 +9395,9 @@ import {
         // Keyboard workspace moves share the chain (ADR-0269): a key pressed
         // while an earlier move is still landing must not pick its target from
         // the stale snapshot.
-        function enqueueRemoteNavigation(task, button = null, { move = true } = {}) {
+        function enqueueRemoteNavigation(task, button = null, { move = true, quick = false } = {}) {
           if (!leaseId || navStepPending >= 2) return;
+          if (quick) quickMovePending = true;
           navStepPending += 1;
           updateKeyBarControls();
           if (move) {
@@ -9367,6 +9415,7 @@ import {
             .catch((err) => setStatus(tr`Navigation failed: ${err.message || err}`, true))
             .finally(() => {
               navStepPending -= 1;
+              if (quick) quickMovePending = false;
               updateKeyBarControls();
               if (move) {
                 navMovePending -= 1;
@@ -9655,6 +9704,7 @@ import {
         // It runs on the navigation chain, so a clear pressed while a move is
         // landing targets where the move lands, as on the desktop.
         async function runRemoteClear(scope) {
+          if (scope === "pane" && !canRunRemotePaneAction("clear")) return;
           const workspaceId = activeRemoteWorkspaceId();
           const path =
             scope === "workspace"
@@ -9677,7 +9727,63 @@ import {
           return remotePaneTargets().find((pane) => pane.terminalId === activeTerminalId) || null;
         }
 
+        function quickTerminalAvailable() {
+          return Boolean(leaseId && navigationState?.quickTerminalAvailable);
+        }
+
+        function requestQuickTerminal(button = null) {
+          if (!quickTerminalAvailable() || navStepPending) return;
+          const selectedLease = leaseId;
+          const revision = terminalSelectionRevision;
+          const previous = activeTerminalId;
+          const tool = currentRemoteTool();
+          const current = () => selectedLease === leaseId && revision === terminalSelectionRevision &&
+            previous === activeTerminalId && tool === currentRemoteTool();
+          enqueueRemoteNavigation(async () => {
+            if (!current()) return;
+            if (quickSelection) {
+              if (tool !== "quickTerminal") performRemoteToolSwipe("close");
+              return;
+            }
+            const result = await remoteFetch("/remote/v1/quick-terminal", {
+              method: "POST",
+              body: JSON.stringify({ leaseId: selectedLease, sourceTerminalId: previous }),
+            });
+            if (!current()) return;
+            const data = await remoteFetch("/remote/v1/navigation");
+            if (!current()) return;
+            const id = result.terminalId;
+            if (!id || !data.terminals?.some((terminal) => terminal.id === id)) {
+              throw new Error(t("Terminal session ended. Refreshing navigation…"));
+            }
+            // Leave the previous tool and output intact until the new PTY is live.
+            if (tool) performRemoteToolSwipe("close");
+            installNavigationSnapshot(data, { render: false });
+            quickSelection = { id, previous };
+            ensureTerminal(terminalInfoById.get(id)?.appearance);
+            await selectTerminal(id, { focusHost: false });
+          }, button, { quick: true });
+        }
+
+        function minimizeQuickTerminal(nextTool = null) {
+          if (!quickSelection || navStepPending) return;
+          const selection = quickSelection;
+          const selectedLease = leaseId;
+          enqueueRemoteNavigation(async () => {
+            if (quickSelection !== selection || selectedLease !== leaseId) return;
+            const revision = ++terminalSelectionRevision;
+            await loadNavigation(selection.previous, { selectionRevision: revision, focusInput: !nextTool });
+            if (nextTool && selectedLease === leaseId && revision === terminalSelectionRevision && !quickSelection) {
+              performRemoteToolSwipe(nextTool);
+            }
+          }, quickTerminalMinimize, { quick: true });
+        }
+
+        quickTerminalMinimize.addEventListener("click", () => minimizeQuickTerminal());
+
         function canRunRemotePaneAction(action) {
+          // 퀵 셸에는 지우기·닫기·스택 작업의 대상이 되는 pane이 없다.
+          if (quickSelection) return false;
           if (action === "close") return Boolean(activePaneTarget()?.canClose);
           // The PC stacks grid slots of the active workspace only.
           if (action === "stack") return Boolean(activeWorkspacePane());
@@ -10250,7 +10356,7 @@ import {
               outputAttachGeometryGeneration = null;
               if (err.status === 404) {
                 setBusyStatus(t("Terminal session ended. Refreshing navigation…"), true);
-                loadNavigation(null, { focusInput: false }).catch((loadError) =>
+                loadNavigation(quickSelection?.previous ?? null, { focusInput: false }).catch((loadError) =>
                   setStatus(tr`Refresh failed: ${loadError.message}`, true)
                 );
               } else {
@@ -10676,7 +10782,7 @@ import {
               composerReady = false;
               updateComposerControls();
               if (outputTerminalMissing) {
-                loadNavigation(null, { focusInput: false }).catch((err) =>
+                loadNavigation(quickSelection?.previous ?? null, { focusInput: false }).catch((err) =>
                   setStatus(tr`Refresh failed: ${err.message}`, true)
                 );
                 return;
@@ -11037,6 +11143,7 @@ import {
         }, { capture: true });
 
         function attachmentSelectionSnapshot() {
+          if (rejectQuickMoveInput()) return null;
           const terminalId = activeTerminalId;
           if (!terminalId || !leaseId) return null;
           const draft = composerDraft(terminalId);
@@ -11377,6 +11484,7 @@ import {
           if (currentInputMode() !== "direct") return;
           event.preventDefault();
           event.stopImmediatePropagation();
+          if (rejectQuickMoveInput()) return;
           if (!leaseId || !activeTerminalId || !composerReady) {
             setStatus(t("Terminal input is not ready."), false, true);
             return;
@@ -11447,6 +11555,7 @@ import {
         // Keys typed while a pane/workspace move lands belong to the pane the
         // user is moving to, as on the desktop; hold them until it opens.
         function holdLandingInput(data) {
+          if (rejectQuickMoveInput()) return true;
           if (navMovePending === 0) return false;
           if (landingInput.length + data.length <= LANDING_INPUT_MAX) landingInput += data;
           return true;
@@ -11538,6 +11647,7 @@ import {
           clearPane: { label: t("Clear pane"), icon: "BrushCleaning", paneAction: "clear" },
           closePane: { label: t("Close pane"), icon: "X", paneAction: "close" },
           stackPane: { label: t("Stack"), icon: "Layers", paneAction: "stack" },
+          quickTerminal: { label: t("Quick terminal"), icon: "PictureInPicture2", quickTerminal: true },
           f1: { label: "F1", seq: "\x1bOP" },
           f2: { label: "F2", seq: "\x1bOQ" },
           f3: { label: "F3", seq: "\x1bOR" },
@@ -11556,7 +11666,7 @@ import {
           "navPad", "navPrev", "navNext", "notifRecent", "notifOldest", "q",
           "esc", "tab", "stab", "dpad", "up", "down", "left", "right", "home", "end",
           "enter", "bksp", "ins", "del", "pgup", "pgdn",
-          "c-c", "c-j", "c-u", "c-t", "c-l", "clearPane", "closePane", "stackPane",
+          "c-c", "c-j", "c-u", "c-t", "c-l", "clearPane", "closePane", "stackPane", "quickTerminal",
           "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
         ];
         const KEY_ID_SET = new Set(KEY_ORDER);
@@ -11568,7 +11678,7 @@ import {
           { id: "nav", name: t("Navigation"), keys: ["esc", "tab", "stab", "dpad", "up", "down", "left", "right", "home", "end"] },
           { id: "edit", name: t("Editing"), keys: ["q", "enter", "bksp", "ins", "del", "pgup", "pgdn"] },
           { id: "ctrl", name: t("Ctrl keys"), keys: ["c-c", "c-j", "c-u", "c-t", "c-l"] },
-          { id: "pane", name: t("Pane actions"), keys: ["clearPane", "closePane", "stackPane"] },
+          { id: "pane", name: t("Pane actions"), keys: ["clearPane", "closePane", "stackPane", "quickTerminal"] },
           { id: "fn", name: t("Function"), keys: ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"] },
         ];
         // Every input action lives in one of the two visible rows, inside one of
@@ -12028,6 +12138,11 @@ import {
         function sendKey(id, button = null) {
           const def = keyDef(id);
           if (!def) return;
+          if (def.quickTerminal) {
+            if (quickSelection) minimizeQuickTerminal();
+            else requestQuickTerminal(button);
+            return;
+          }
           if (def.paneAction) {
             if (def.paneAction === "close") {
               if (navStepPending > 0) return;
@@ -12331,6 +12446,7 @@ import {
 
         function updateKeyBarControls() {
           const canControl = Boolean(leaseId && activeTerminalId);
+          quickTerminalMinimize.disabled = !leaseId || navStepPending > 0;
           const connected = Boolean(leaseId);
           const unread = unreadNotificationCount();
           if (!keyRowEl) return;
@@ -12343,6 +12459,9 @@ import {
               // terminal-less workspace); alert keys idle at zero unread.
               const isAlertKey = def.nav && def.nav[0] === "notification";
               btn.disabled = !connected || (isAlertKey && unread <= 0);
+            } else if (def.quickTerminal) {
+              btn.disabled = !quickTerminalAvailable() || navStepPending > 0;
+              btn.setAttribute("aria-pressed", String(Boolean(quickSelection)));
             } else if (def.paneAction) {
               // The PC hides Delete pane / Stack where they cannot apply.
               btn.disabled = !canControl || !canRunRemotePaneAction(def.paneAction) ||
@@ -14662,7 +14781,7 @@ import {
         $("memoHeader").addEventListener("click", () => { void memoView.open(); });
         installRemoteToolSwipes({
           getCurrent: currentRemoteTool,
-          enabled: () => mobileLayout && Boolean(leaseId) && remoteOverlayOpen(),
+          enabled: () => mobileLayout && Boolean(leaseId) && (remoteOverlayOpen() || Boolean(quickSelection)),
           resolveAction: resolveRemoteToolSwipe,
           perform: performRemoteToolSwipe,
         });

@@ -1,3 +1,4 @@
+import { QuickTerminal } from "./QuickTerminal";
 import { Activity, useCallback, useMemo, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useDockStore } from "@/stores/dock-store";
@@ -435,6 +436,7 @@ export function AppLayout() {
 
       {/* Unified global file viewer (#277/#279) */}
       <FileViewerOverlay />
+      <QuickTerminal />
 
       {/* Inline workspace rename overlay (#339) — replaces native window.prompt */}
       <RenameWorkspaceOverlay />

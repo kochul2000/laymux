@@ -586,6 +586,7 @@ fn http_path_allowed(method: &Method, path: &str) -> bool {
         | (&Method::POST, "/remote/v1/oauth-relay/forward")
         | (&Method::POST, "/remote/v1/notifications/mark-all-read")
         | (&Method::POST, "/remote/v1/update/check")
+        | (&Method::POST, "/remote/v1/quick-terminal")
         | (&Method::POST, "/remote/v1/update/install")
         | (&Method::DELETE, "/remote/v1/notifications") => true,
         (&Method::GET, _) => terminal_read_path(path),
@@ -890,6 +891,14 @@ mod tests {
         assert!(!http_path_allowed(&Method::PUT, "/remote/v1/layouts"));
         assert!(http_path_allowed(&Method::GET, "/remote/v1/update"));
         assert!(http_path_allowed(&Method::POST, "/remote/v1/update/check"));
+        assert!(http_path_allowed(
+            &Method::POST,
+            "/remote/v1/quick-terminal"
+        ));
+        assert!(!http_path_allowed(
+            &Method::GET,
+            "/remote/v1/quick-terminal"
+        ));
         assert!(http_path_allowed(
             &Method::POST,
             "/remote/v1/update/install"

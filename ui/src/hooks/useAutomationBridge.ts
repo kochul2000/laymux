@@ -1,3 +1,4 @@
+import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { keepGridFocusOnSlot } from "@/lib/keep-grid-focus-on-slot";
 import { dropPaneOnWorkspace } from "@/lib/workspace-pane-drop";
 import {
@@ -1660,6 +1661,14 @@ const handlers: HandlerMap = {
       select.dispatchEvent(new Event("change", { bubbles: true }));
       return ok({ environment: select.value });
     },
+    setQuickTerminalOpen: (p) => {
+      if (typeof p.open !== "boolean") return err("'open' must be a boolean");
+      const quick = useQuickTerminalStore.getState();
+      if (p.open) quick.show();
+      else quick.hide();
+      const { visible, session } = useQuickTerminalStore.getState();
+      return ok({ open: visible, terminalId: session?.id ?? null });
+    },
     setHiddenItemsOpen: (p) => {
       if (typeof p.open !== "boolean") return err("'open' must be a boolean");
       useUiStore.getState().setHiddenShelfOpen(p.open);
@@ -1833,6 +1842,22 @@ export function handleAutomationRequest(request: AutomationRequest): HandlerResu
 export async function handleAsyncAutomationRequest(
   request: AutomationRequest,
 ): Promise<HandlerResult> {
+  if (
+    request.category === "action" &&
+    request.target === "ui" &&
+    request.method === "ensureQuickTerminal"
+  ) {
+    const sourceId = request.params.sourceTerminalId;
+    const source = typeof sourceId === "string" ? findTerminalInstance(sourceId) : undefined;
+    const terminalId = useQuickTerminalStore.getState().ensureRemote(source ?? undefined);
+    if (
+      !(await waitForTerminalSessionReady(terminalId, BRIDGE_REQUEST_BUDGET_MS - 1000)) ||
+      useQuickTerminalStore.getState().session?.id !== terminalId
+    ) {
+      return err("Quick terminal is not ready");
+    }
+    return ok({ terminalId });
+  }
   if (request.target === "ui" && request.method === "lifecycle") {
     if (!import.meta.env.DEV) return err("Lifecycle preview is dev-only");
     try {

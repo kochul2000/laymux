@@ -260,7 +260,7 @@
     },
     "rightSwipeView": {
       "type": "string",
-      "enum": ["files", "github", "worktrees", "memo"],
+      "enum": ["files", "github", "worktrees", "memo", "quickTerminal"],
       "description": "오른쪽 가장자리 스와이프로 열 Remote 패널입니다.",
       "default": "files",
       "applyMode": "live"
@@ -626,6 +626,7 @@
     "soft:clearPane",
     "soft:closePane",
     "soft:stackPane",
+    "soft:quickTerminal",
     "soft:f1",
     "soft:f2",
     "soft:f3",

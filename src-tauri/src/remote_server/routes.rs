@@ -260,6 +260,10 @@ pub fn build_router(state: ServerState) -> Router<ServerState> {
         .route("/remote/v1/panes/{id}/close", post(remote_pane_close))
         .route("/remote/v1/panes/{id}/stack", post(remote_pane_stack))
         .route(
+            "/remote/v1/quick-terminal",
+            post(super::pane_routes::remote_quick_terminal),
+        )
+        .route(
             "/remote/v1/workspaces/{id}/close",
             post(remote_workspace_close),
         )

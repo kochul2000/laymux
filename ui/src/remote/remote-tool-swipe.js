@@ -1,5 +1,5 @@
 /* global document, window */
-const TOOL_ORDER = ["issues", "pulls", "files", "worktrees", "memo"];
+const TOOL_ORDER = ["issues", "pulls", "files", "worktrees", "memo", "quickTerminal"];
 
 export function normalizeToolSwipeRightAction(value) {
   return value === "previous" ? "previous" : "close";

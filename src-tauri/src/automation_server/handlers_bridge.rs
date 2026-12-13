@@ -1164,6 +1164,24 @@ pub async fn ui_toggle_notification_panel(
     }
 }
 
+pub async fn ui_set_quick_terminal_open(
+    AxumState(state): AxumState<ServerState>,
+    Json(body): Json<HiddenItemsOpenBody>,
+) -> impl IntoResponse {
+    match bridge_request(
+        &state,
+        "action",
+        "ui",
+        "setQuickTerminalOpen",
+        serde_json::json!({ "open": body.open }),
+    )
+    .await
+    {
+        Ok(data) => (StatusCode::OK, Json(data)),
+        Err(e) => e,
+    }
+}
+
 pub async fn ui_set_hidden_items_open(
     AxumState(state): AxumState<ServerState>,
     Json(body): Json<HiddenItemsOpenBody>,

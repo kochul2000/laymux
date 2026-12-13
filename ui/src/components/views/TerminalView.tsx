@@ -738,6 +738,7 @@ function getOverlayCaretMetrics(
 }
 
 interface TerminalViewProps {
+  onQuickExit?: (reason: "exit" | "spawnFailed") => void;
   instanceId: string;
   paneId?: string;
   profile: string;
@@ -780,6 +781,7 @@ interface TerminalFitRequest {
 }
 
 export function TerminalView({
+  onQuickExit,
   instanceId,
   paneId,
   profile,
@@ -1470,12 +1472,17 @@ export function TerminalView({
     // these owners before PTY creation so a zero-sized desktop surface still
     // preserves output and can serve Remote/Automation while its DOM renderer
     // waits for usable dimensions (ADR-0161).
-    const serializeAddon = new SerializeAddon();
-    terminal.loadAddon(serializeAddon);
-    if (paneId) {
-      registerTerminalSerializer(paneId, () => serializeTerminalOutput(terminal, serializeAddon));
+    // ADR-0394: 퀵 셸은 Remote의 메모리 체크포인트만 제공한다.
+    if (!onQuickExit) {
+      const serializeAddon = new SerializeAddon();
+      terminal.loadAddon(serializeAddon);
+      if (paneId) {
+        registerTerminalSerializer(paneId, () => serializeTerminalOutput(terminal, serializeAddon));
+      }
+      registerTerminalSerializer(instanceId, () =>
+        serializeTerminalOutput(terminal, serializeAddon),
+      );
     }
-    registerTerminalSerializer(instanceId, () => serializeTerminalOutput(terminal, serializeAddon));
 
     const dumpBuffer = (limit: number) => {
       const buf = terminal.buffer.active;
@@ -6342,12 +6349,17 @@ export function TerminalView({
     // Start PTY session immediately (don't wait for cache restore or a visual
     // surface). Cache restore runs in parallel so the shell starts booting ASAP.
     if (!cancelled) {
-      const startupArgs: [string?, ReturnType<typeof terminalStartupColors>?] =
+      const startupArgs: [string?, ReturnType<typeof terminalStartupColors>?, (() => void)?] =
         startupOverride && !viewerStartup && (lastAgentFresh === "codex" || safeCodexSessionId)
           ? [isRestartStart ? restartCwdSourceProfile : undefined, terminalStartupColors(theme)]
           : isRestartStart && restartCwdSourceProfile
             ? [restartCwdSourceProfile]
             : [];
+      if (onQuickExit) {
+        startupArgs[2] = () => {
+          if (!cancelled) onQuickExit("exit");
+        };
+      }
       createTerminalSession(
         instanceId,
         profile,
@@ -6389,6 +6401,7 @@ export function TerminalView({
           console.error(`[TerminalView] Failed to create session ${instanceId}:`, err);
           trackedTerminalWrite(`\r\n\x1b[31mFailed to create terminal session: ${err}\x1b[0m\r\n`);
           settleFailedStartup();
+          if (!terminalSessionReady) onQuickExit?.("spawnFailed");
         })
         .finally(() => {
           if (isRestartStart && !cancelled) onUserRestartConsumed?.();

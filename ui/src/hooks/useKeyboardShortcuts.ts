@@ -1,3 +1,4 @@
+import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { useEffect } from "react";
 import { requestWorkspaceClose } from "@/lib/workspace-close";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -153,6 +154,7 @@ function navigatePaneFocus(e: KeyboardEvent) {
   // via a hand-edited non-wildcard override) is a no-op.
   const direction = ARROW_TO_DIRECTION[e.key];
   if (!direction) return;
+  useQuickTerminalStore.getState().leave();
   e.preventDefault();
 
   const dockStore = useDockStore.getState();
@@ -227,6 +229,7 @@ function navigatePaneFocus(e: KeyboardEvent) {
 function cyclePaneLayer(e: KeyboardEvent) {
   const direction = ARROW_TO_DIRECTION[e.key];
   if (!direction) return;
+  if (focusedSlotIsStacked()) useQuickTerminalStore.getState().leave();
   // Only a real stack consumes the combo; elsewhere it stays with the app.
   if (cycleFocusedLayer(layerStepForDirection(direction))) e.preventDefault();
 }
@@ -319,10 +322,12 @@ const SHORTCUT_HANDLERS: Record<string, (e: KeyboardEvent) => void> = {
   // workspace.next / workspace.prev: cycle visible workspaces
   "workspace.next": (e) => {
     e.preventDefault();
+    useQuickTerminalStore.getState().leave();
     cycleVisibleWorkspace(1);
   },
   "workspace.prev": (e) => {
     e.preventDefault();
+    useQuickTerminalStore.getState().leave();
     cycleVisibleWorkspace(-1);
   },
 
@@ -419,6 +424,10 @@ const SHORTCUT_HANDLERS: Record<string, (e: KeyboardEvent) => void> = {
     useUiStore.getState().toggleNotificationPanel();
   },
 
+  "quickTerminal.toggle": (e) => {
+    e.preventDefault();
+    if (!e.repeat) useQuickTerminalStore.getState().toggle();
+  },
   // fileViewer.open: open a file anywhere in the unified viewer (#279).
   // Opens the floating viewer in empty (inline path input) mode (#283) — the
   // overlay shows a path field instead of a native window.prompt, so it works
@@ -479,6 +488,16 @@ export function useKeyboardShortcuts() {
       // same combo never run.
       for (const actionId of SHORTCUT_ACTION_IDS) {
         if (matchesKeybinding(e, actionId)) {
+          // 퀵 터미널은 뒤쪽 격자·Dock의 선택을 보존한다. 방향 이동만
+          // 그 선택을 기준으로 처리하고, 고정 창 밖의 키는 평소대로 둔다.
+          if (
+            actionId.startsWith("pane.") &&
+            actionId !== "pane.focus" &&
+            actionId !== "pane.layer" &&
+            e.target instanceof Element &&
+            e.target.closest(".quick-panel")
+          )
+            return;
           SHORTCUT_HANDLERS[actionId](e);
           return;
         }
