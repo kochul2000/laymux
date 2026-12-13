@@ -55,8 +55,8 @@ export function resolveQuickLaunch(
 }
 
 interface QuickState {
-  backdrop: boolean;
-  toggleBackdrop: () => void;
+  pinned: boolean;
+  togglePin: () => void;
   leave: () => void;
   session: Session | null;
   visible: boolean;
@@ -81,28 +81,28 @@ function start(requested?: string) {
   };
 }
 
-const backdropKey = "laymux.quickTerminal.backdrop";
-function readBackdrop() {
+const pinnedKey = "laymux.quickTerminal.pinned";
+function readPinned() {
   try {
-    return localStorage.getItem(backdropKey) === "true";
+    return localStorage.getItem(pinnedKey) === "true";
   } catch {
     return false;
   }
 }
 
 export const useQuickTerminalStore = create<QuickState>((set, get) => ({
-  backdrop: readBackdrop(),
-  toggleBackdrop: () => {
-    const backdrop = !get().backdrop;
-    set({ backdrop });
+  pinned: readPinned(),
+  togglePin: () => {
+    const pinned = !get().pinned;
+    set({ pinned });
     try {
-      localStorage.setItem(backdropKey, String(backdrop));
+      localStorage.setItem(pinnedKey, String(pinned));
     } catch {
       // 저장소 사용이 제한되면 현재 창에서만 유지한다.
     }
   },
   leave: () => {
-    if (get().visible && get().backdrop) get().hide();
+    if (get().visible && !get().pinned) get().hide();
   },
   session: null,
   visible: false,

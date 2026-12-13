@@ -2233,22 +2233,23 @@ describe("useKeyboardShortcuts", () => {
       expect(useUiStore.getState().settingsModalOpen).toBe(true);
     });
 
-    it("백드롭은 이동 대상이 없어도 포커스 이동 시도에만 반응한다", () => {
+    it("퀵 터미널은 이동 대상이 없어도 포커스 이동을 시도하면 최소화하고 핀 고정 시 유지한다", () => {
       renderHook(() => useKeyboardShortcuts());
       const quick = useQuickTerminalStore;
       quick.getState().show();
       const session = quick.getState().session!;
       useGridStore.setState({ focusedPaneIndex: null });
       useDockStore.setState({ focusedDock: null });
-      fireKey("ArrowLeft", { altKey: true });
-      expect(quick.getState().visible).toBe(true);
-      quick.getState().toggleBackdrop();
       fireKey("ArrowUp", {});
       expect(quick.getState().visible).toBe(true);
       fireKey("ArrowLeft", { altKey: true });
       expect(quick.getState().visible).toBe(false);
       expect(quick.getState().session).toBe(session);
-      quick.getState().toggleBackdrop();
+      quick.getState().show();
+      quick.getState().togglePin();
+      fireKey("ArrowLeft", { altKey: true });
+      expect(quick.getState().visible).toBe(true);
+      quick.getState().togglePin();
       quick.getState().close(session.id);
     });
 

@@ -8,7 +8,7 @@ vi.mock("@/components/views/TerminalView", () => ({
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-it("백드롭은 창 안의 조작을 허용하고 바깥 클릭과 포커스 이탈 시 같은 셸을 최소화한다", () => {
+it("배경을 가리지 않고 기본으로 자동 최소화하며 핀을 고정하면 포커스가 나가도 유지한다", () => {
   const { container } = render(
     <>
       <QuickButton />
@@ -20,22 +20,34 @@ it("백드롭은 창 안의 조작을 허용하고 바깥 클릭과 포커스 �
   fireEvent.click(toggle);
   const shell = screen.getByTestId("shell");
   const outside = screen.getByTestId("outside");
-  fireEvent.pointerDown(outside);
-  expect(shell).toBeVisible();
-  const backdrop = screen.getByTitle("terminal.quickBackdrop");
-  fireEvent.click(backdrop);
-  expect(container.querySelector(".quick-backdrop")).toBeVisible();
+  const pin = screen.getByTitle("terminal.quickPin");
+  expect(pin).toHaveAttribute("aria-pressed", "false");
+  expect(container.querySelector(".quick-backdrop")).toBeNull();
   fireEvent.focusIn(screen.getByTitle("terminal.quickMax"));
   expect(shell).toBeVisible();
   fireEvent.pointerDown(outside);
   expect(shell).not.toBeVisible();
-  expect(container.querySelector(".quick-backdrop")).toBeNull();
   fireEvent.click(toggle);
   expect(screen.getByTestId("shell")).toBe(shell);
   fireEvent.focusIn(outside);
   expect(shell).not.toBeVisible();
   fireEvent.click(toggle);
-  fireEvent.click(backdrop);
+  fireEvent.click(pin);
+  expect(pin).toHaveAttribute("aria-pressed", "true");
+  expect(pin).toHaveAttribute("title", "terminal.quickUnpin");
+  expect(container.querySelector(".quick-backdrop")).toBeNull();
+  fireEvent.pointerDown(outside);
+  fireEvent.focusIn(outside);
+  fireEvent.blur(window);
+  expect(shell).toBeVisible();
+  fireEvent.click(screen.getByTitle("terminal.quickHide"));
+  expect(shell).not.toBeVisible();
+  fireEvent.click(toggle);
+  expect(screen.getByTestId("shell")).toBe(shell);
+  fireEvent.click(pin);
+  fireEvent.blur(window);
+  expect(shell).not.toBeVisible();
+  fireEvent.click(toggle);
   fireEvent.click(screen.getByTitle("terminal.quickClose"));
   expect(useQuickTerminalStore.getState().session).toBeNull();
   expect(screen.queryByTestId("shell")).toBeNull();
