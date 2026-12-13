@@ -488,6 +488,16 @@ export function useKeyboardShortcuts() {
       // same combo never run.
       for (const actionId of SHORTCUT_ACTION_IDS) {
         if (matchesKeybinding(e, actionId)) {
+          // 퀵 터미널은 뒤쪽 격자·Dock의 선택을 보존한다. 방향 이동만
+          // 그 선택을 기준으로 처리하고, 고정 창 밖의 키는 평소대로 둔다.
+          if (
+            actionId.startsWith("pane.") &&
+            actionId !== "pane.focus" &&
+            actionId !== "pane.layer" &&
+            e.target instanceof Element &&
+            e.target.closest(".quick-panel")
+          )
+            return;
           SHORTCUT_HANDLERS[actionId](e);
           return;
         }

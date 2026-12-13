@@ -211,20 +211,22 @@ async function installMocks(context: BrowserContext, quickTerminalAvailable = fa
   };
 }
 
-async function connect(page: Page) {
+async function connect(page: Page, empty = false) {
   await page.goto("http://remote.test/remote/");
   await page.locator("#token").fill("remote-secret");
   await page.locator("#connect").click();
-  await expect(page.locator("#githubHeader")).toBeVisible();
+  if (empty) await expect(page.locator("#terminalMeta")).toContainText("No terminal panes");
+  else await expect(page.locator("#githubHeader")).toBeVisible();
 }
 
-async function flickRightEdge(page: Page) {
-  await page.locator("#terminal .xterm").evaluate((element) => {
-    const target = element as HTMLElement;
+async function flickRightEdge(page: Page, empty = false) {
+  await page.locator("#terminalViewport").evaluate((surface, empty) => {
+    const element = surface.querySelector<HTMLElement>(".xterm") ?? surface;
+    const target = empty ? surface : element;
     const rect = target.getBoundingClientRect();
-    target.setPointerCapture = () => {};
-    target.releasePointerCapture = () => {};
-    target.hasPointerCapture = () => false;
+    element.setPointerCapture = () => {};
+    element.releasePointerCapture = () => {};
+    element.hasPointerCapture = () => false;
     const startX = rect.right - 1;
     const endX = startX - 80;
     const event = (type: string, clientX: number) =>
@@ -242,7 +244,7 @@ async function flickRightEdge(page: Page) {
     event("pointerdown", startX);
     event("pointermove", endX);
     event("pointerup", endX);
-  });
+  }, empty);
 }
 
 async function flickTool(page: Page, selector: string, direction: number, dy = 0) {
@@ -324,6 +326,37 @@ async function expectToolControls(page: Page, toolbar: string, body: string, bot
 
 test.describe("Remote 퀵 터미널", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 720 } });
+  test("빈 워크스페이스에서도 우측에서 열고 최소화하면 출력이 숨겨진다", async ({
+    context,
+    page,
+  }) => {
+    const host = await installMocks(context, true);
+    await context.addInitScript(() =>
+      localStorage.setItem("laymux.remote.rightSwipeView", "quickTerminal"),
+    );
+    await page.route("**/remote/v1/navigation", (route) =>
+      route.fulfill({
+        json: {
+          quickTerminalAvailable: true,
+          activeWorkspace: { id: "ws-1", name: "Empty", panes: [] },
+          workspaces: [{ id: "ws-1", name: "Empty", isActive: true, panes: [] }],
+          docks: [],
+          terminals: host.quickRequests.length ? [{ id: "quick-test", profile: "PowerShell" }] : [],
+          notifications: [],
+        },
+      }),
+    );
+    await connect(page, true);
+    await flickRightEdge(page, true);
+    await expect.poll(() => host.outputs.at(-1)).toBe("quick-test");
+    await expect(page.locator("#terminal .xterm")).toBeVisible();
+    await page.locator("#quickTerminalMinimize").tap();
+    await expect(page.locator("#quickTerminalBar")).toBeHidden();
+    await expect(page.locator("#terminal .xterm")).toBeHidden();
+    await flickRightEdge(page, true);
+    await expect(page.locator("#quickTerminalBar")).toBeVisible();
+    await expect(page.locator("#terminal .xterm")).toBeVisible();
+  });
   test("기본 버튼을 추가하지 않고 도구 순환과 하단 최소화로 이동한다", async ({
     context,
     page,

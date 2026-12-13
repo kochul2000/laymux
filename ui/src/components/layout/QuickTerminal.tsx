@@ -255,7 +255,7 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
           isFocused={visible && focused && !pending}
           isUserRestart
           restartCwd={session.cwd}
-          onQuickExit={() => close(session.id)}
+          onQuickExit={(reason) => close(session.id, reason)}
         />
       </div>
       {!max &&

@@ -8,7 +8,7 @@ import { useTerminalStore } from "./terminal-store";
 import { useWorkspaceStore } from "./workspace-store";
 
 type Launch = { profile: string; cwd?: string };
-type Session = Launch & { id: string };
+type Session = Launch & { id: string; failed?: boolean };
 
 function currentTerminal(): Launch | undefined {
   const { focusedDock, focusedDockPaneId, getDock } = useDockStore.getState();
@@ -69,7 +69,7 @@ interface QuickState {
   pending: string | null;
   cancel: () => void;
   replace: () => void;
-  close: (id: string) => void;
+  close: (id: string, reason?: "exit" | "spawnFailed") => void;
 }
 
 function newSession(source?: Launch, requested?: string) {
@@ -112,7 +112,7 @@ export const useQuickTerminalStore = create<QuickState>((set, get) => ({
   session: null,
   ensureRemote: (source) => {
     const current = get().session;
-    if (current) return current.id;
+    if (current && !current.failed) return current.id;
     const session = newSession(source);
     set({ session });
     return session.id;
@@ -121,11 +121,17 @@ export const useQuickTerminalStore = create<QuickState>((set, get) => ({
   focused: false,
   pending: null,
   show: () => set(get().session ? { visible: true, focused: true } : start()),
-  hide: () => set({ visible: false, focused: false, pending: null }),
+  hide: () =>
+    set(({ session }) => ({
+      session: session?.failed ? null : session,
+      visible: false,
+      focused: false,
+      pending: null,
+    })),
   toggle: () => (get().visible ? get().hide() : get().show()),
   select: (profile) => {
     const { session } = get();
-    if (!session) set(start(profile));
+    if (!session || session.failed) set(start(profile));
     else if (session.profile === profile) set({ visible: true, focused: true, pending: null });
     else set({ visible: true, focused: true, pending: profile });
   },
@@ -134,8 +140,11 @@ export const useQuickTerminalStore = create<QuickState>((set, get) => ({
     const { pending } = get();
     if (pending) set(start(pending));
   },
-  close: (id) => {
-    if (get().session?.id === id)
-      set({ session: null, visible: false, focused: false, pending: null });
+  close: (id, reason) => {
+    const { session, visible } = get();
+    if (session?.id !== id) return;
+    // PC에서 보던 오류 메시지는 최소화할 때까지 유지한다.
+    if (reason === "spawnFailed" && visible) set({ session: { ...session, failed: true } });
+    else set({ session: null, visible: false, focused: false, pending: null });
   },
 }));

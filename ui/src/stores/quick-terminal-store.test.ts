@@ -16,6 +16,20 @@ describe("퀵 터미널", () => {
       ),
     ).toEqual({ profile: "WSL" });
   });
+  it("시작 중에는 같은 셸을 기다리며 생성이 거부된 경우에만 새로 시도한다", () => {
+    const quick = useQuickTerminalStore.getState();
+    const id = quick.ensureRemote(source);
+    expect(quick.ensureRemote(source)).toBe(id);
+    quick.close(id, "spawnFailed");
+    expect(useQuickTerminalStore.getState().session).toBeNull();
+    const retry = quick.ensureRemote(source);
+    expect(retry).not.toBe(id);
+    quick.show();
+    quick.close(retry, "spawnFailed");
+    expect(useQuickTerminalStore.getState().session?.id).toBe(retry);
+    quick.hide();
+    expect(useQuickTerminalStore.getState().session).toBeNull();
+  });
   it("숨기면 재사용하고 닫은 세션의 종료 통지는 무시한다", () => {
     const store = useQuickTerminalStore;
     store.getState().show();

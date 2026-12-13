@@ -4687,6 +4687,7 @@ import {
             terminalOpenFailedId = null;
           }
           activeTerminalId = nextId;
+          if (nextId) terminalSizer.style.visibility = "";
           if (quickSelection && nextId !== quickSelection.id) quickSelection = null;
           quickTerminalBar.hidden = !quickSelection;
           $("quickTerminalProfile").textContent = quickSelection ? terminalInfoById.get(nextId)?.profile || "" : "";
@@ -6420,6 +6421,7 @@ import {
               longPressTimer: null,
               scrollRemainderPx: 0,
             };
+            if (!activeTerminalId) return;
             touchGesture.longPressTimer = window.setTimeout(
               () => startTouchSelection(term, event.pointerId),
               INTERNAL_TOUCH_LONG_PRESS_DELAY_MS
@@ -6476,6 +6478,7 @@ import {
             }
 
             if (touchGesture.mode === "edgeOpened") return;
+            if (!activeTerminalId) return;
 
             if (touchGesture.mode === "pending") {
               const movedX = point.clientX - touchGesture.startPoint.clientX;
@@ -6514,6 +6517,10 @@ import {
             }
             if (!touchGesture || event.pointerId !== touchGesture.pointerId) return;
             clearTouchLongPressTimer();
+            if (!activeTerminalId) {
+              resetTouchGesture(element);
+              return;
+            }
             if (
               event.type === "pointerup" &&
               touchGesture.mode === "pending" &&
@@ -9194,6 +9201,10 @@ import {
             // Only reachable when the active workspace and every visible dock
             // own no terminal pane at all — a queued pane is opened on entry
             // instead of being reported as missing (issue #779).
+            // 빈 워크스페이스에서도 가장자리 제스처는 유지하고 이전 셸의 출력은 숨긴다.
+            terminalSizer.style.visibility = "hidden";
+            terminal?.clearSelection();
+            if (quickTerminalAvailable()) ensureTerminal();
             setRemoteText(terminalMetaEl, t("No terminal panes to open."));
             setStatus(t("No terminal panes to open."), true);
             stopSocket();

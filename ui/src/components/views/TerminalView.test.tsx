@@ -3658,6 +3658,44 @@ describe("TerminalView", () => {
     },
   );
 
+  it("퀵 터미널은 Remote 체크포인트만 제공하고 종료 시 출력 캐시에는 등록하지 않는다", async () => {
+    render(
+      <TerminalView
+        instanceId="quick-live"
+        profile="PowerShell"
+        syncGroup=""
+        onQuickExit={vi.fn()}
+      />,
+    );
+    await vi.waitFor(() => {
+      expect(mockRegisterTerminalRenderCheckpointProvider).toHaveBeenCalledWith(
+        "quick-live",
+        expect.any(Function),
+      );
+    });
+    expect(mockRegisterTerminalSerializer).not.toHaveBeenCalled();
+    expect(mockLoadTerminalOutputCache).not.toHaveBeenCalled();
+  });
+
+  it("퀵 터미널 셸 생성 거부를 소유자에게 알려 다음 요청이 재시도할 수 있다", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onQuickExit = vi.fn();
+    try {
+      mockCreateTerminalSession.mockRejectedValueOnce(new Error("spawn failed"));
+      render(
+        <TerminalView
+          instanceId="quick-failed"
+          profile="PowerShell"
+          syncGroup=""
+          onQuickExit={onQuickExit}
+        />,
+      );
+      await vi.waitFor(() => expect(onQuickExit).toHaveBeenCalledWith("spawnFailed"));
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it("releases the global startup slot when PTY creation fails", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     mockCreateTerminalSession.mockRejectedValueOnce(new Error("spawn failed"));

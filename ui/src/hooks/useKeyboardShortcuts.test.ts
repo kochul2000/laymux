@@ -2577,6 +2577,46 @@ describe("useKeyboardShortcuts", () => {
       vi.mocked(writeToTerminal).mockClear();
     });
 
+    it.each([
+      ["textarea", "Delete", { ctrlKey: true, shiftKey: true }],
+      ["button", "Delete", {}],
+      ["textarea", "l", { altKey: true }],
+      ["textarea", "s", { ctrlKey: true, altKey: true }],
+    ] as const)(
+      "퀵 터미널의 %s에서 %s로 뒤쪽 pane을 변경하지 않는다 (%#)",
+      async (tag, key, mods) => {
+        seedTwoTerminals();
+        useGridStore.setState({ focusedPaneIndex: 0 });
+        if ("shiftKey" in mods) {
+          useSettingsStore.setState({
+            keybindings: [{ command: "pane.delete", keys: "Ctrl+Shift+Delete" }],
+          });
+        }
+        const panes = useWorkspaceStore.getState().getActiveWorkspace()!.panes;
+        renderHook(() => useKeyboardShortcuts());
+        const panel = document.createElement("section");
+        panel.className = "quick-panel";
+        const target = document.createElement(tag);
+        if (tag === "textarea") target.className = "xterm-helper-textarea";
+        panel.append(target);
+        document.body.append(panel);
+        target.focus();
+        const event = new KeyboardEvent("keydown", {
+          key,
+          ...mods,
+          bubbles: true,
+          cancelable: true,
+        });
+        target.dispatchEvent(event);
+        panel.remove();
+        await Promise.resolve();
+        expect(useWorkspaceStore.getState().getActiveWorkspace()!.panes).toBe(panes);
+        expect(event.defaultPrevented).toBe(false);
+        expect(writeTerminalInput).not.toHaveBeenCalled();
+        expect(writeToTerminal).not.toHaveBeenCalled();
+      },
+    );
+
     it("leaves plain Ctrl+L entirely with the terminal", async () => {
       seedTwoTerminals();
       useDockStore.getState().setFocusedDock(null);
