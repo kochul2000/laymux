@@ -23,11 +23,34 @@
   user-select: none;
   border-bottom: 1px solid var(--border);
 }
-.quick-header > svg,
+.quick-id {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 0 5px;
+  height: var(--btn-h);
+  font-family: monospace;
+  font-size: var(--fs-xs);
+  background: var(--accent-12);
+  color: var(--accent);
+  border-radius: 0;
+  cursor: pointer;
+}
+.quick-id:hover {
+  background: var(--accent-20);
+}
+.quick-id[data-copy-state="copied"] {
+  color: var(--green);
+}
+.quick-id[data-copy-state="failed"] {
+  color: var(--red);
+}
 .quick-action[aria-pressed="true"] {
   color: var(--accent);
 }
 .quick-profile {
+  min-width: 0;
   position: relative;
   display: flex;
   align-items: center;
@@ -51,6 +74,7 @@
   color: var(--text-primary);
 }
 .quick-grip {
+  min-width: 26px;
   touch-action: none;
   cursor: move;
   flex: 1;

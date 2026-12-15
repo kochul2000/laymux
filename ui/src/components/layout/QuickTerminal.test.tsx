@@ -1,15 +1,50 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
+import { useSettingsStore } from "@/stores/settings-store";
+import { clipboardWriteText } from "@/lib/tauri-api";
 import { QuickButton, QuickTerminal } from "./QuickTerminal";
 
 vi.mock("@/components/views/TerminalView", () => ({
   TerminalView: () => <input className="terminal-surface" data-testid="shell" />,
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("@/lib/tauri-api", () => ({ clipboardWriteText: vi.fn().mockResolvedValue(undefined) }));
 
 beforeEach(() => {
   useQuickTerminalStore.setState(useQuickTerminalStore.getInitialState());
+});
+
+it("배지와 재지정한 복사 키는 축약하지 않은 현재 셸 ID를 복사한다", async () => {
+  const original = useSettingsStore.getState().keybindings;
+  useSettingsStore.setState({
+    keybindings: [{ command: "pane.copyIdentifier", keys: "Ctrl+Shift+I" }],
+  });
+  try {
+    render(
+      <>
+        <QuickButton />
+        <QuickTerminal />
+      </>,
+    );
+    fireEvent.click(screen.getByLabelText("terminal.quickTitle"));
+    const id = useQuickTerminalStore.getState().session!.id;
+    const badge = screen.getByRole("button", { name: "terminal.quickCopyId" });
+    expect(badge.title).toContain(id);
+    expect(badge.title).toContain("Ctrl+Shift+I");
+    expect(badge.textContent).toContain(id.slice(6, 14));
+    await act(async () => fireEvent.click(badge));
+    expect(clipboardWriteText).toHaveBeenCalledExactlyOnceWith(id);
+    expect(badge).toHaveAttribute("aria-label", "terminal.quickCopiedId");
+    const shell = screen.getByTestId("shell");
+    fireEvent.keyDown(shell, { key: "c", ctrlKey: true, altKey: true });
+    expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+    await act(async () => fireEvent.keyDown(shell, { key: "I", ctrlKey: true, shiftKey: true }));
+    expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+    expect(clipboardWriteText).toHaveBeenLastCalledWith(id);
+  } finally {
+    useSettingsStore.setState({ keybindings: original });
+  }
 });
 
 it("최소화와 종료 시 직전 입력란에 포커스를 돌리고 바깥 클릭은 가로채지 않는다", async () => {

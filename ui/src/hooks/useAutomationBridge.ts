@@ -334,6 +334,16 @@ function isTerminalSessionReady(terminalId: string): boolean {
   return terminal !== null && terminal.sessionReady !== false;
 }
 
+function quickTerminalCanFocus(id: string, requireVisible: boolean): boolean {
+  const quick = useQuickTerminalStore.getState();
+  return (
+    quick.session?.id === id &&
+    !quick.session.failed &&
+    !quick.pending &&
+    (!requireVisible || quick.visible)
+  );
+}
+
 function waitForTerminalSessionReady(
   terminalId: string,
   timeoutMs = TERMINAL_SESSION_READY_TIMEOUT_MS,
@@ -1192,6 +1202,7 @@ const handlers: HandlerMap = {
     list: () => {
       const { instances } = useTerminalStore.getState();
       const { workspaces } = useWorkspaceStore.getState();
+      const quickId = useQuickTerminalStore.getState().session?.id;
       const projectedById = new Map(instances.map((instance) => [instance.id, instance]));
       for (const workspace of workspaces) {
         for (const terminal of projectWorkspaceTerminals(
@@ -1222,6 +1233,7 @@ const handlers: HandlerMap = {
         }
         return {
           ...inst,
+          ...(inst.id === quickId ? { quickTerminal: true } : {}),
           paneIndex: paneIndex >= 0 ? paneIndex : null,
           paneNumber,
           panePosition: pane ? { x: pane.x, y: pane.y, w: pane.w, h: pane.h } : null,
@@ -1303,6 +1315,13 @@ const handlers: HandlerMap = {
     },
     setFocus: (p) => {
       const terminalId = p.id as string;
+      if (typeof terminalId === "string" && terminalId.startsWith("quick-")) {
+        const quick = useQuickTerminalStore.getState();
+        if (!quickTerminalCanFocus(terminalId, false))
+          return err(`Terminal '${terminalId}' is unavailable`);
+        quick.show();
+        return ok({ focused: terminalId });
+      }
       const terminal = findTerminalInstance(terminalId);
       const dockCtx = findDockPaneContext(terminalId);
       const workspaceCtx = dockCtx ? null : findWorkspacePaneContext(terminalId);
@@ -1845,6 +1864,26 @@ export async function handleAsyncAutomationRequest(
   if (
     request.category === "action" &&
     request.target === "ui" &&
+    request.method === "openQuickTerminal"
+  ) {
+    const quick = useQuickTerminalStore.getState();
+    if (quick.pending) return err("Quick terminal profile change is awaiting confirmation");
+    const reused = Boolean(quick.session && !quick.session.failed);
+    if (quick.session?.failed) quick.close(quick.session.id);
+    quick.show();
+    const session = useQuickTerminalStore.getState().session;
+    if (
+      !session ||
+      !(await waitForTerminalSessionReady(session.id, BRIDGE_REQUEST_BUDGET_MS - 1000))
+    )
+      return err("Quick terminal is not ready");
+    if (!quickTerminalCanFocus(session.id, true))
+      return err("Quick terminal is no longer available");
+    return ok({ terminalId: session.id, profile: session.profile, reused });
+  }
+  if (
+    request.category === "action" &&
+    request.target === "ui" &&
     request.method === "ensureQuickTerminal"
   ) {
     const sourceId = request.params.sourceTerminalId;
@@ -2002,6 +2041,8 @@ export async function handleAsyncAutomationRequest(
     if (!(await waitForTerminalSessionReady(terminalId))) {
       return err(`Terminal '${terminalId}' did not become ready before timeout`);
     }
+    if (terminalId.startsWith("quick-") && !quickTerminalCanFocus(terminalId, true))
+      return err(`Terminal '${terminalId}' is unavailable`);
     useTerminalStore.getState().setTerminalFocus(terminalId);
     return result;
   }

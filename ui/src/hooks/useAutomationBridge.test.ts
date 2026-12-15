@@ -1155,6 +1155,114 @@ describe("handleAutomationRequest", () => {
     store.getState().close(session.id);
   });
 
+  it("MCP는 셸이 준비된 뒤 ID를 반환하며 해당 ID만 복원한다", async () => {
+    const store = useQuickTerminalStore;
+    store.setState(store.getInitialState());
+    const open = () =>
+      handleAsyncAutomationRequest({
+        requestId: "quick-mcp",
+        category: "action",
+        target: "ui",
+        method: "openQuickTerminal",
+        params: {},
+      });
+    const focus = (id: string) =>
+      handleAsyncAutomationRequest({
+        requestId: "quick-focus",
+        category: "action",
+        target: "terminals",
+        method: "setFocus",
+        params: { id },
+      });
+    const pending = open();
+    const session = store.getState().session!;
+    expect(store.getState().visible).toBe(true);
+    const terminals = useTerminalStore.getState();
+    terminals.registerInstance({
+      id: session.id,
+      profile: session.profile,
+      syncGroup: "",
+      workspaceId: "",
+    });
+    terminals.updateInstanceInfo(session.id, { sessionReady: true });
+    const data = { terminalId: session.id, profile: session.profile, reused: false };
+    expect(await pending).toEqual({ success: true, data });
+    store.getState().hide();
+    expect(await open()).toEqual({ success: true, data: { ...data, reused: true } });
+    const list = handleAutomationRequest({
+      requestId: "quick-list",
+      category: "query",
+      target: "terminals",
+      method: "list",
+      params: {},
+    });
+    expect(list.data).toMatchObject({
+      instances: expect.arrayContaining([
+        expect.objectContaining({ id: session.id, quickTerminal: true, paneNumber: null }),
+      ]),
+    });
+    store.getState().hide();
+    expect(await focus(session.id)).toMatchObject({ success: true, data: { focused: session.id } });
+    expect(store.getState().visible).toBe(true);
+    store.getState().close(session.id);
+    const next = store.getState().ensureRemote();
+    expect((await focus(session.id)).success).toBe(false);
+    expect(store.getState().visible).toBe(false);
+    store.getState().close(next);
+  });
+
+  it.each([true, false])(
+    "퀵 셸 교체 확인 중에는 포커스와 열기를 거부한다 (이미 대기 중 %s)",
+    async (pendingBefore) => {
+      const store = useQuickTerminalStore;
+      store.setState(store.getInitialState());
+      store.getState().show();
+      const { id, profile } = store.getState().session!;
+      const terminals = useTerminalStore.getState();
+      terminals.registerInstance({ id, profile, syncGroup: "", workspaceId: "" });
+      const request = (target: string, method: string) =>
+        handleAsyncAutomationRequest({
+          category: "action",
+          requestId: method,
+          target,
+          method,
+          params: { id },
+        });
+      if (pendingBefore) store.getState().select("other-profile");
+      const focus = request("terminals", "setFocus");
+      const open = request("ui", "openQuickTerminal");
+      if (!pendingBefore) store.getState().select("other-profile");
+      terminals.updateInstanceInfo(id, { sessionReady: true });
+      expect((await focus).success).toBe(false);
+      expect((await open).success).toBe(false);
+      expect(store.getState().pending).toBe("other-profile");
+      expect(store.getState().session?.id).toBe(id);
+      store.getState().cancel();
+      expect((await request("terminals", "setFocus")).success).toBe(true);
+      store.getState().close(id);
+    },
+  );
+
+  it("MCP는 시작 도중 교체된 셸의 ID를 반환하지 않는다", async () => {
+    const store = useQuickTerminalStore;
+    store.setState(store.getInitialState());
+    const pending = handleAsyncAutomationRequest({
+      requestId: "quick-replace",
+      category: "action",
+      target: "ui",
+      method: "openQuickTerminal",
+      params: {},
+    });
+    const { id, profile } = store.getState().session!;
+    store.getState().close(id);
+    store.getState().show();
+    const terminals = useTerminalStore.getState();
+    terminals.registerInstance({ id, profile, syncGroup: "", workspaceId: "" });
+    terminals.updateInstanceInfo(id, { sessionReady: true });
+    expect((await pending).success).toBe(false);
+    store.setState(store.getInitialState());
+  });
+
   it("퀵 터미널은 표시 요청을 반복해도 PTY를 교체하지 않는다", () => {
     const show = (open: unknown) =>
       handleAutomationRequest({

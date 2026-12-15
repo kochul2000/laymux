@@ -1279,11 +1279,12 @@ lease 갱신에 성공한 heartbeat 응답은 항상 경로 없는 PC 뷰어 신
 
 일반 설정 patch에서 `workspaces`·`layouts`·`docks`·`workspaceDisplayOrder`와 cloud pairing 소유 필드는 읽기 전용이다. revision도 이 필드를 제외한 쓰기 가능한 구성만 해시한다. 이 경로 집합은 Rust metadata의 단일 상수에서 읽기 전용 판정·revision 계산·frontend `revisionIgnoredPaths`를 모두 파생한다. 알 수 없는 키, 타입/범위/enum 오류, profile 등 교차 참조 오류는 자동 보정하지 않고 거부한다. 단, 현재 설정부터 존재하고 후보에서도 값·오류가 변하지 않은 의미 위반은 무관한 patch를 막지 않고 `existingIssues`로 보고하며, 새 위반 또는 기존 값을 다른 잘못된 값으로 바꾼 경우만 `errors`로 거부한다. 민감값 전체 응답·diff·마스킹 sentinel 보존은 metadata의 `sensitive` 경로 목록을 공통 사용한다. `remote.authToken`의 `***REDACTED***` 값은 기존 secret 유지 표식이며 새 문자열 또는 빈 문자열만 실제 값을 변경한다. 쓰기 요청은 `AppState` 공용 설정 락으로 snapshot 조회부터 적용까지 직렬화하고, frontend가 저장 전후 기대 snapshot을 재검사해 Settings UI와의 경쟁도 충돌로 반환한다. 비교용 frontend snapshot은 CWD·Claude session IPC를 생략한다. 이 충돌 정책은 기존 app-theme/profile-defaults/profile REST·MCP setter에도 의도적으로 적용되며, 경쟁 시 REST는 `409 Conflict`, MCP는 tool error를 반환하므로 호출자는 최신 설정을 다시 읽고 재시도해야 한다.
 
-**터미널 (8)**:
+**터미널**
 
 | Tool | 구현 방식 | 설명 |
 |------|-----------|------|
-| `list_terminals` | bridge_request | 터미널 목록 조회 (워크스페이스 필터) |
+| `list_terminals` | bridge_request | 터미널 목록 조회 (워크스페이스 필터). 전역 퀵 셸은 필터 없는 목록에 `quickTerminal: true`로 표시한다. |
+| `open_quick_terminal` | bridge_request | 인자 없이 PC 퀵 터미널을 표시한다. 셸 준비 후 `terminalId`·`profile`·`reused`를 반환한다. 시작 실패·교체·대기 시간 초과는 오류이며 명령을 전송하지 않는다. 프로필 교체 확인 중에는 열기와 `focus_terminal`을 거부한다. [ADR-0395](../adr/0395-quick-terminal-mcp-id.md) |
 | `identify_caller` | bridge_request | 터미널 위치·이웃 정보 조회 (단일 터미널 상세는 `list_terminals`/`terminal://{id}` 리소스로 대체). `pane.stack = {position,count,active,layerIds}` 를 싣고, 이웃은 슬롯 기준으로 그 슬롯의 활성 레이어를 보고한다 ([ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) |
 | `write_to_terminal` | AppState 직접 | PTY 입력 전송 (기본 `enter: true`로 제출, 타이핑만 하려면 `enter: false`). 에이전트 간 메시징은 `reply_to`에 발신자 terminal ID를 주면 표준 회신 푸터를 본문 뒤에 부착 |
 | `write_to_neighbor` | bridge + AppState | 방향 기반 이웃 팬에 입력 전송 (identify + write 단축). `reply_to` 동일 지원 |
