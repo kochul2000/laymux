@@ -1989,7 +1989,7 @@ impl McpHandler {
         }
     }
 
-    // ── Terminal (7) ──
+    // ── Terminal ──
 
     /// 사용자가 요청한 짧은 작업(예: aws sso login)을 위해 PC에 플로팅 퀵 터미널을 연다.
     /// 이미 열려 있거나 최소화한 셸을 재사용한다. 셸이 준비되면 terminalId, profile, reused를 반환한다.

@@ -1211,6 +1211,38 @@ describe("handleAutomationRequest", () => {
     store.getState().close(next);
   });
 
+  it.each([true, false])(
+    "퀵 셸 교체 확인 중에는 포커스와 열기를 거부한다 (이미 대기 중 %s)",
+    async (pendingBefore) => {
+      const store = useQuickTerminalStore;
+      store.setState(store.getInitialState());
+      store.getState().show();
+      const { id, profile } = store.getState().session!;
+      const terminals = useTerminalStore.getState();
+      terminals.registerInstance({ id, profile, syncGroup: "", workspaceId: "" });
+      const request = (target: string, method: string) =>
+        handleAsyncAutomationRequest({
+          category: "action",
+          requestId: method,
+          target,
+          method,
+          params: { id },
+        });
+      if (pendingBefore) store.getState().select("other-profile");
+      const focus = request("terminals", "setFocus");
+      const open = request("ui", "openQuickTerminal");
+      if (!pendingBefore) store.getState().select("other-profile");
+      terminals.updateInstanceInfo(id, { sessionReady: true });
+      expect((await focus).success).toBe(false);
+      expect((await open).success).toBe(false);
+      expect(store.getState().pending).toBe("other-profile");
+      expect(store.getState().session?.id).toBe(id);
+      store.getState().cancel();
+      expect((await request("terminals", "setFocus")).success).toBe(true);
+      store.getState().close(id);
+    },
+  );
+
   it("MCP는 시작 도중 교체된 셸의 ID를 반환하지 않는다", async () => {
     const store = useQuickTerminalStore;
     store.setState(store.getInitialState());

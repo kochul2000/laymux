@@ -334,6 +334,16 @@ function isTerminalSessionReady(terminalId: string): boolean {
   return terminal !== null && terminal.sessionReady !== false;
 }
 
+function quickTerminalCanFocus(id: string, requireVisible: boolean): boolean {
+  const quick = useQuickTerminalStore.getState();
+  return (
+    quick.session?.id === id &&
+    !quick.session.failed &&
+    !quick.pending &&
+    (!requireVisible || quick.visible)
+  );
+}
+
 function waitForTerminalSessionReady(
   terminalId: string,
   timeoutMs = TERMINAL_SESSION_READY_TIMEOUT_MS,
@@ -1307,7 +1317,7 @@ const handlers: HandlerMap = {
       const terminalId = p.id as string;
       if (typeof terminalId === "string" && terminalId.startsWith("quick-")) {
         const quick = useQuickTerminalStore.getState();
-        if (quick.session?.id !== terminalId || quick.session.failed)
+        if (!quickTerminalCanFocus(terminalId, false))
           return err(`Terminal '${terminalId}' is unavailable`);
         quick.show();
         return ok({ focused: terminalId });
@@ -1857,6 +1867,7 @@ export async function handleAsyncAutomationRequest(
     request.method === "openQuickTerminal"
   ) {
     const quick = useQuickTerminalStore.getState();
+    if (quick.pending) return err("Quick terminal profile change is awaiting confirmation");
     const reused = Boolean(quick.session && !quick.session.failed);
     if (quick.session?.failed) quick.close(quick.session.id);
     quick.show();
@@ -1866,8 +1877,7 @@ export async function handleAsyncAutomationRequest(
       !(await waitForTerminalSessionReady(session.id, BRIDGE_REQUEST_BUDGET_MS - 1000))
     )
       return err("Quick terminal is not ready");
-    const current = useQuickTerminalStore.getState();
-    if (current.session?.id !== session.id || !current.visible || current.session.failed)
+    if (!quickTerminalCanFocus(session.id, true))
       return err("Quick terminal is no longer available");
     return ok({ terminalId: session.id, profile: session.profile, reused });
   }
@@ -2031,11 +2041,8 @@ export async function handleAsyncAutomationRequest(
     if (!(await waitForTerminalSessionReady(terminalId))) {
       return err(`Terminal '${terminalId}' did not become ready before timeout`);
     }
-    if (terminalId.startsWith("quick-")) {
-      const quick = useQuickTerminalStore.getState();
-      if (quick.session?.id !== terminalId || !quick.visible || quick.session.failed)
-        return err(`Terminal '${terminalId}' is unavailable`);
-    }
+    if (terminalId.startsWith("quick-") && !quickTerminalCanFocus(terminalId, true))
+      return err(`Terminal '${terminalId}' is unavailable`);
     useTerminalStore.getState().setTerminalFocus(terminalId);
     return result;
   }
