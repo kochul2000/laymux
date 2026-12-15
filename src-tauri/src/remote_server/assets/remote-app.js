@@ -7517,6 +7517,7 @@ import {
         // desktop pane badge copies. Workspace names are stored whitespace-free;
         // guard anyway so a malformed name never produces a broken locator.
         function activePaneIdentifier() {
+          if (quickSelection && quickSelection.id === activeTerminalId) return quickSelection.id;
           const ctx = activeTerminalContext();
           if (!ctx || !ctx.workspace || !ctx.paneNumber) return null;
           const name = String(ctx.workspace.name || "");
@@ -7527,6 +7528,10 @@ import {
         function updateHeaderPaneIdentity() {
           const pane = activeWorkspacePane();
           copyPaneIdButton.hidden = !activePaneIdentifier();
+          setRemoteAttribute(copyPaneIdButton, "aria-label", quickSelection
+            ? t("Copy quick terminal ID") : t("Copy pane identifier"));
+          setRemoteAttribute(copyPaneIdButton, "title", quickSelection
+            ? t("Copy quick terminal ID") : t("Copy pane identifier (lx:pane:...)"));
           spatialExclusionButton.hidden = !pane || !headerIcons.headerSpatialExclusion;
           const excluded = Boolean(pane && spatialExcludedPaneIds.has(pane.id));
           spatialExclusionButton.setAttribute("aria-pressed", String(excluded));

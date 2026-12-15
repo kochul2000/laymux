@@ -1283,7 +1283,8 @@ lease 갱신에 성공한 heartbeat 응답은 항상 경로 없는 PC 뷰어 신
 
 | Tool | 구현 방식 | 설명 |
 |------|-----------|------|
-| `list_terminals` | bridge_request | 터미널 목록 조회 (워크스페이스 필터) |
+| `list_terminals` | bridge_request | 터미널 목록 조회 (워크스페이스 필터). 전역 퀵 셸은 필터 없는 목록에 `quickTerminal: true`로 표시한다. |
+| `open_quick_terminal` | bridge_request | 인자 없이 PC 퀵 터미널을 표시한다. 셸 준비 후 `terminalId`·`profile`·`reused`를 반환한다. 시작 실패·교체·대기 시간 초과는 오류이며 명령을 전송하지 않는다. [ADR-0395](../adr/0395-quick-terminal-mcp-id.md) |
 | `identify_caller` | bridge_request | 터미널 위치·이웃 정보 조회 (단일 터미널 상세는 `list_terminals`/`terminal://{id}` 리소스로 대체). `pane.stack = {position,count,active,layerIds}` 를 싣고, 이웃은 슬롯 기준으로 그 슬롯의 활성 레이어를 보고한다 ([ADR-0297](../adr/0297-pane-stack-slot-layer-model.md)) |
 | `write_to_terminal` | AppState 직접 | PTY 입력 전송 (기본 `enter: true`로 제출, 타이핑만 하려면 `enter: false`). 에이전트 간 메시징은 `reply_to`에 발신자 terminal ID를 주면 표준 회신 푸터를 본문 뒤에 부착 |
 | `write_to_neighbor` | bridge + AppState | 방향 기반 이웃 팬에 입력 전송 (identify + write 단축). `reply_to` 동일 지원 |

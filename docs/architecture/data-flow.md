@@ -1901,6 +1901,8 @@ Pane control bar의 **Restart View**는 이 앱 시작 복원 흐름의 명시�
 
 퀵 터미널에서 방향 탐색은 기존 선택을 기준으로 하되 삭제·클리어 등 배경 pane을 조작하는 단축키는 동작하지 않는다. Remote를 위한 메모리 체크포인트는 유지하고 종료 시 디스크 출력 캐시 등록은 생략한다.
 
+PC 제목 표시줄의 ID 배지는 UUID 앞 8자리를 표시한다. 배지 클릭, Remote의 기존 ID 복사 버튼, 두 화면의 `pane.copyIdentifier` 단축키는 전체 `quick-<UUID>`를 복사한다. MCP `open_quick_terminal`은 PC 표시와 PTY 준비를 요청한다. 반환 ID나 복사한 ID를 `focus_terminal`·`write_to_terminal`·`read_terminal_output`의 `terminal_id`에 사용한다. 최소화된 셸에 포커스를 요청하면 워크스페이스 이동 없이 표시한다. 종료된 ID는 다른 셸로 연결하지 않는다([ADR-0395](../adr/0395-quick-terminal-mcp-id.md)).
+
 Remote 퀵 터미널은 ensureQuickTerminal 브리지로 기존 PC 셸을 재사용한다. 새로 생성하면 PC에서는 숨긴 상태로 시작한다. 셸 생성이 실패하면 다음 요청에서 다시 생성한다. 대기 시간 초과만으로는 생성 중인 셸을 폐기하지 않는다. Remote는 현재 연결에서만 복귀할 ID를 기억하고, 준비된 퀵 터미널을 기존 출력 소켓과 입력 표면에 연결한다. 최소화는 PC 창과 무관하다. 빈 워크스페이스에서도 가장자리로 열 수 있고 복귀할 터미널이 없으면 출력을 숨긴다.
 
 시작 조정 상태의 SoT는 frontend `terminal-startup-store`다. 후보 수집과 슬롯 전이는 `lib/terminal-startup-coordinator.ts`의 순수 함수가 담당하고, `PaneGrid`·single-pane `Dock`·terminal-backed `FileViewer`는 같은 reveal 집합을 소비하며, `TerminalView`는 PTY 준비와 첫 render 신호를 결합해 완료를 보고한다. 이미 reveal된 terminal은 `known`인 동안 다시 숨기지 않는다. 아직 준비되지 않은 현재 slot owner가 workspace 전환 등으로 `eligible`에서 빠지면 즉시 slot을 반납하고 다음 eligible terminal을 reveal한다. 이전 owner의 늦은 settle은 현재 slot을 바꾸지 않는다([ADR-0127](../adr/0127-terminal-startup-slot-follows-eligibility.md)).

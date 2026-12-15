@@ -1903,6 +1903,10 @@
     "ko": "Pane 식별자 복사 (lx:pane:...)",
     "en": "Copy pane identifier (lx:pane:...)"
   },
+  "Copy quick terminal ID": {
+    "ko": "퀵 터미널 ID 복사",
+    "en": "Copy quick terminal ID"
+  },
   "Copy pane identifier": {
     "ko": "Pane 식별자 복사",
     "en": "Copy pane identifier"

@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useState, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Terminal, Minus, Square, Copy, ChevronDown, PictureInPicture2 } from "lucide-react";
-import { PinIcon, XIcon } from "@/components/ui/icons";
+import { CheckIcon, PinIcon, XIcon } from "@/components/ui/icons";
 import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { useSettingsStore } from "@/stores/settings-store";
-import { useResolvedKeybinding } from "@/lib/keybinding-registry";
+import { matchesKeybinding, useResolvedKeybinding } from "@/lib/keybinding-registry";
+import { clipboardWriteText } from "@/lib/tauri-api";
 import { ActionMenu } from "@/components/ui/ActionMenu";
 import { TerminalView } from "@/components/views/TerminalView";
 import "./quick-terminal.css";
@@ -160,6 +161,28 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
   const { t } = useTranslation("settings");
   const profiles = useSettingsStore((s) => s.profiles);
   const { drag, max, toggleMax, style } = useBounds();
+  const copyKeys = useResolvedKeybinding("pane.copyIdentifier");
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (copyState === "idle") return;
+    const reset = setTimeout(() => setCopyState("idle"), 1200);
+    return () => clearTimeout(reset);
+  }, [copyState]);
+  const copyId = async () => {
+    try {
+      await clipboardWriteText(session.id);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  };
+  const copyLabel = t(
+    copyState === "copied"
+      ? "terminal.quickCopiedId"
+      : copyState === "failed"
+        ? "terminal.quickCopyFailed"
+        : "terminal.quickCopyId",
+  );
   useLayoutEffect(() => {
     if (!visible) return;
     let previous = document.activeElement;
@@ -211,6 +234,16 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
   return (
     <section
       onKeyDown={(e) => {
+        if (
+          !e.defaultPrevented &&
+          !e.nativeEvent.isComposing &&
+          matchesKeybinding(e, "pane.copyIdentifier")
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) void copyId();
+          return;
+        }
         if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^[1-9]$/.test(e.key))
           e.stopPropagation();
       }}
@@ -220,7 +253,18 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
       style={{ ...style, display: visible ? "flex" : "none" }}
     >
       <header className="quick-header">
-        <Terminal size={15} />
+        <button
+          type="button"
+          className="quick-id"
+          data-copy-state={copyState}
+          aria-label={copyLabel}
+          title={`${copyLabel}${copyKeys ? " (" + copyKeys + ")" : ""}\n${session.id}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => void copyId()}
+        >
+          {copyState === "copied" ? <CheckIcon size={13} /> : <Terminal size={13} />}
+          {session.id.slice(6, 14)}
+        </button>
         <label className="quick-profile">
           <span>{session.profile}</span>
           <ChevronDown size={12} />

@@ -66,7 +66,7 @@ Shadow cursor 레이어가 xterm.js 실제 커서 위치를 미러링하여 OS I
 ### Automation API & MCP
 - 고정 포트의 로컬 HTTP REST API: **release `19280`, dev `19281`** (둘은 절대 충돌하지 않음).
 - IP allowlist(loopback + RFC 1918 + link-local) — WSL2 / Hyper-V 서브넷이 미리 허용됨. 인증 헤더 불필요.
-- rmcp 기반 Streamable-HTTP MCP 서버로 **33개 툴**(터미널, 워크스페이스, 그리드/페인, 스크린샷, 알림, 출력 검색, 파일/이미지 뷰어)을 노출.
+- 내장 MCP 서버로 퀵 터미널, 워크스페이스, 그리드, 파일 뷰어 등을 제어할 수 있습니다.
 
 ### `lx` CLI
 `lx` 바이너리는 셸의 `PATH`에서 찾을 수 있어야 하며(Laymux는 `PATH`를 바꾸지 않습니다), Laymux 터미널 안에서 `LX_ENDPOINT_FILE` / `LX_TERMINAL_ID` / `LX_GROUP_ID` 환경 변수로 연결됩니다. 10개 명령을 제공합니다:
@@ -166,7 +166,7 @@ curl http://localhost:19280/api/v1/docs
 
 ### MCP (Model Context Protocol)
 
-Streamable-HTTP MCP 엔드포인트(`/mcp`)가 33개 툴(터미널, 워크스페이스, 그리드/페인, 스크린샷, 알림, 출력 검색, 파일/이미지 뷰어)을 제공합니다.
+Streamable-HTTP MCP 엔드포인트는 `/mcp`입니다.
 
 ```jsonc
 // Claude Code ~/.claude.json
@@ -181,6 +181,14 @@ Streamable-HTTP MCP 엔드포인트(`/mcp`)가 33개 툴(터미널, 워크스페
 ```
 
 전체 툴 목록은 [`docs/architecture/api-contracts.md`](./docs/architecture/api-contracts.md) §12.7 참조.
+
+#### 퀵 터미널로 인증하기
+
+`aws sso login`처럼 잠깐 셸이 필요한 작업은 퀵 터미널에서 실행하면 기존 작업 창을 그대로 쓸 수 있습니다. PC에서는 Dock 옆 버튼으로 열고 제목 표시줄의 ID를 클릭하세요. Remote에서는 ID 복사 버튼을 누르세요. 기본 단축키는 `Ctrl+Alt+C`입니다.
+
+1. MCP에서 `open_quick_terminal`을 인자 없이 호출하면 준비된 셸의 `terminalId`, `profile`, `reused`를 받습니다. 이 단계에서는 명령을 실행하지 않습니다.
+2. 사용하려는 환경인지, 특히 `reused: true`이면 기존 작업이 끝났는지 확인합니다. 반환값이나 복사한 전체 ID를 `write_to_terminal`의 `terminal_id`에 넣고 `data`에 `aws sso login`을 지정합니다. 로그인은 사용자가 브라우저에서 완료합니다.
+3. 최소화한 셸은 같은 ID로 `focus_terminal`을 호출해 다시 엽니다. ×로 종료하거나 프로필을 바꾸면 이전 ID는 만료됩니다.
 
 ## 프로젝트 구조
 

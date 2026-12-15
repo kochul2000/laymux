@@ -459,6 +459,16 @@ test.describe("Remote 퀵 터미널", () => {
     page,
   }, testInfo) => {
     const host = await installMocks(context, true);
+    const copied: string[] = [];
+    await page.exposeFunction("recordCopy", (value: string) => copied.push(value));
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "isSecureContext", { value: true });
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: (window as Window & { recordCopy?: (s: string) => Promise<void> }).recordCopy,
+        },
+      });
+    });
     const clears: string[] = [];
     await page.route("**/terminals/*/clear", (route) => {
       clears.push(new URL(route.request().url()).pathname);
@@ -479,6 +489,12 @@ test.describe("Remote 퀵 터미널", () => {
     await expect(page.locator("#memoOverlay")).toBeHidden();
     const minus = page.locator("#quickTerminalMinimize");
     await expect(minus).toBeVisible();
+    const copyId = page.locator("#copyPaneId");
+    await expect(copyId).toHaveAccessibleName("Copy quick terminal ID");
+    await copyId.tap();
+    await expect.poll(() => copied).toEqual(["quick-test"]);
+    await page.keyboard.press("Control+Alt+c");
+    await expect.poll(() => copied).toEqual(["quick-test", "quick-test"]);
     const clear = page.locator('#mainActionRow [data-key="clearPane"]');
     await page.keyboard.press("Alt+l");
     await expect(clear).toBeDisabled();
@@ -487,6 +503,9 @@ test.describe("Remote 퀵 터미널", () => {
     await page.screenshot({ path: testInfo.outputPath("quick-terminal.png") });
     await minus.tap();
     await expect.poll(() => host.outputs.at(-1)).toBe("terminal-1");
+    await expect(copyId).toHaveAccessibleName("Copy pane identifier");
+    await copyId.tap();
+    await expect.poll(() => copied.at(-1)).toBe("lx:pane:Main:1");
     await expect(clear).toBeEnabled();
     await page.keyboard.press("Alt+l");
     await expect.poll(() => clears).toEqual(["/remote/v1/terminals/terminal-1/clear"]);

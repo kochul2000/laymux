@@ -1991,7 +1991,18 @@ impl McpHandler {
 
     // ── Terminal (7) ──
 
+    /// 사용자가 요청한 짧은 작업(예: aws sso login)을 위해 PC에 플로팅 퀵 터미널을 연다.
+    /// 이미 열려 있거나 최소화한 셸을 재사용한다. 셸이 준비되면 terminalId, profile, reused를 반환한다.
+    /// 명령은 실행하지 않는다. 프로필과 기존 작업을 확인한 뒤 write_to_terminal의 terminal_id에
+    /// 전체 terminalId를 사용한다. 최소화한 셸은 focus_terminal로 다시 열 수 있다.
+    #[tool]
+    async fn open_quick_terminal(&self) -> Result<CallToolResult, ErrorData> {
+        self.bridge("action", "ui", "openQuickTerminal", json!({}))
+            .await
+    }
+
     /// List terminal instances with id, profile, syncGroup, workspaceId, cwd, paneIndex, and panePosition.
+    /// 전역 퀵 터미널은 필터 없는 목록에서 quickTerminal=true로 표시한다.
     /// Pass workspace_id to filter terminals by workspace (omit for all terminals).
     /// The activity field reflects backend detection: unknown, shell, running, or interactiveApp (with name).
     #[tool]
@@ -2220,6 +2231,7 @@ impl McpHandler {
     }
 
     /// Focus a terminal by terminal_id, pane_ref, or 1-based spatial pane_number.
+    /// 퀵 터미널은 복사한 quick-<UUID> 전체를 terminal_id로 지정하면 다시 표시한다.
     /// Switches workspace and shows its stacked layer when needed; waits for PTY readiness.
     #[tool]
     async fn focus_terminal(
@@ -3741,7 +3753,9 @@ impl ServerHandler for McpHandler {
                  Background work must preserve the user's workspace and keyboard focus. \
                  Target panes with pane_id or workspace_id + pane_index; never switch_workspace \
                  to create, split, stack, inspect, write, rearrange or remove them. \
-                 Use switch_workspace, focus_pane and focus_terminal only for user-requested navigation.\n\n\
+                 Use switch_workspace, focus_pane and focus_terminal only for user-requested navigation.\n\
+                 요청받은 일회성 인증 작업(예: aws sso login)은 open_quick_terminal로 열 수 있다. \
+                 기존 셸과 프로필을 확인한 뒤 반환된 terminalId를 write_to_terminal의 terminal_id로 사용한다.\n\n\
                  ## Show images and files to the user\n\
                  이미지·차트·파일을 '화면에 보여줘', '띄워줘' 요청하면 아래 표시 도구를 실제로 호출한다.\n\
                  When the user asks to show, display, open or preview an image/chart/file on screen \
@@ -5487,6 +5501,22 @@ mod tests {
         assert!(
             serde_json::from_str::<SetHiddenItemsOpenParam>(r#"{"open":true,"extra":1}"#).is_err()
         );
+    }
+
+    #[test]
+    fn quick_terminal_tool_is_available_in_release_and_dev() {
+        let router = McpHandler::tool_router();
+        for dev in [false, true] {
+            let tools = McpHandler::visible_tools_from_router(&router, dev);
+            let open = tools
+                .iter()
+                .find(|tool| tool.name == "open_quick_terminal")
+                .expect("퀵 터미널 도구");
+            let description = open.description.as_deref().unwrap_or_default();
+            assert!(description.contains("terminalId"));
+            assert!(description.contains("aws sso login"));
+            assert!(description.contains("write_to_terminal"));
+        }
     }
 
     #[test]
