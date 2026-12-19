@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn delayed_repair_distinguishes_receipt_progress_from_stale_or_mismatched_output() {
+    use TerminalOutputEnvelopeRepairStatus::{AlreadyReceipted, Mismatch, ReceiptAdvanced, Stale};
+
+    let delivery = DesktopOutputDelivery::new("late-repair".into(), 1);
+    install(&delivery, 0);
+    let (tx, rx) = std_mpsc::channel();
+    delivery
+        .start(
+            Arc::new(move |_, envelope| {
+                tx.send(envelope.clone()).unwrap();
+                Ok(())
+            }),
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+    let emit = |start| {
+        delivery.enqueue(delta(start, 1)).unwrap();
+        rx.recv_timeout(Duration::from_secs(1)).unwrap()
+    };
+    let first = identity(&emit(0));
+    let repair = |id: &TerminalOutputEnvelopeIdentity, start| {
+        let response = delivery.repair_envelope(id, start).unwrap();
+        assert!(response.envelope.is_none());
+        response.status
+    };
+    delivery.acknowledge_receipt(&first, 1).unwrap();
+    assert_eq!(repair(&first, 0), AlreadyReceipted);
+    let second = identity(&emit(1));
+    delivery.acknowledge_receipt(&second, 2).unwrap();
+    assert_eq!(repair(&first, 0), ReceiptAdvanced);
+    assert_eq!(repair(&first, 2), Stale);
+    let third = identity(&emit(2));
+    assert_eq!(repair(&first, 0), ReceiptAdvanced);
+    assert_eq!(repair(&first, 2), Mismatch);
+    let mut wrong = first.clone();
+    wrong.generation += 1;
+    assert_eq!(repair(&wrong, 0), Stale);
+    let mut wrong = first.clone();
+    wrong.lease_token.push('x');
+    assert_eq!(repair(&wrong, 0), Stale);
+    delivery.acknowledge_receipt(&third, 3).unwrap();
+    delivery.close(TerminalOutputDeliveryCloseReason::Retired);
+    assert_eq!(repair(&first, 0), Stale);
+    delivery.join().unwrap();
+}
+
+#[test]
 fn production_delivery_timeouts_separate_server_recovery_from_worker_liveness() {
     let delivery = DesktopOutputDelivery::new("production-expiry-budget".into(), 1);
 

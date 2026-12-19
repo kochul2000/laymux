@@ -22,6 +22,7 @@ import {
 } from "./terminal-output-v3-repair-state";
 import {
   TerminalOutputV3RepairTransport,
+  type TerminalOutputIdleProbe,
   type TerminalOutputV3RepairRequest,
   type TerminalOutputV3RepairResponse,
   type TerminalOutputV3Repairer,
@@ -95,6 +96,7 @@ export class TerminalOutputV3Runtime {
     this.repairTransport = new TerminalOutputV3RepairTransport(
       options.repairTimeoutMs,
       options.repairEnvelope,
+      () => this.isCurrent(),
     );
     this.ingress = new TerminalOutputEnvelopeIngress({
       terminalId: options.terminalId,
@@ -186,6 +188,7 @@ export class TerminalOutputV3Runtime {
     }
 
     const winner = this.repairState.observeWinner(envelope);
+    if (winner === "winner") this.repairTransport.directWinner();
     if (winner === "conflict") return this.failRepair("winner_conflict");
     if (winner === "duplicate") {
       return { kind: "accepted", envelopeId: envelope.envelopeId };
@@ -222,9 +225,12 @@ export class TerminalOutputV3Runtime {
     return this.continuation.deadline;
   }
 
-  async pollExactRepair(now: number): Promise<TerminalOutputV3SurfaceResult | undefined> {
+  async pollExactRepair(
+    now: number,
+    probe?: TerminalOutputIdleProbe,
+  ): Promise<TerminalOutputV3SurfaceResult | undefined> {
     if (!this.isCurrent() || this.controller.hasUnsettledDelivery) return undefined;
-    await this.startRepair("watchdog", now);
+    await this.startRepair("watchdog", now, probe);
     return this.controller.failStoppedReason
       ? { kind: "fail-stop", reason: this.controller.failStoppedReason }
       : undefined;
@@ -260,11 +266,18 @@ export class TerminalOutputV3Runtime {
     if (admission.kind === "conflict") {
       return Promise.resolve(this.failRepair("observed_conflict"));
     }
-    if (admission.kind === "queued") void this.startRepair("event-gap", now);
+    if (admission.kind === "queued") {
+      this.repairTransport.expedite();
+      void this.startRepair("event-gap", now);
+    }
     return admission.promise;
   }
 
-  private async startRepair(reason: "event-gap" | "watchdog", now: number): Promise<void> {
+  private async startRepair(
+    reason: "event-gap" | "watchdog",
+    now: number,
+    probe?: TerminalOutputIdleProbe,
+  ): Promise<void> {
     if (
       !this.isCurrent() ||
       this.controller.failStoppedReason ||
@@ -284,7 +297,7 @@ export class TerminalOutputV3Runtime {
       seqStart: ingress.admittedSeq,
     });
     const active = this.repairState.begin(request);
-    const attempt = this.runRepair(request, reason, now);
+    const attempt = this.runRepair(request, reason, now, probe);
     this.repairPromise = attempt;
     try {
       await attempt;
@@ -298,8 +311,9 @@ export class TerminalOutputV3Runtime {
     request: Readonly<TerminalOutputV3RepairRequest>,
     reason: "event-gap" | "watchdog",
     now: number,
+    probe?: TerminalOutputIdleProbe,
   ): Promise<void> {
-    const outcome = await this.repairTransport.wait(request);
+    const outcome = await this.repairTransport.wait(request, probe);
     if (outcome.kind === "stale") return;
     if (!this.isCurrent()) return;
     if (outcome.kind === "rejected" || outcome.kind === "timeout") {
@@ -314,6 +328,20 @@ export class TerminalOutputV3Runtime {
     if (response.status === "idle") return;
     if (response.status === "eventPending") {
       this.options.onRepairEventPending();
+      return;
+    }
+    if (response.status === "receiptAdvanced") {
+      // 서버에는 직전 receipt만 남는다. 요청 당시 직접 수신한 원본과 그 뒤의
+      // 연속된 진행을 모두 확인해야 뒤늦은 복구 응답을 안전하게 무시할 수 있다.
+      const witness = this.repairState.witness(request);
+      const ingress = this.ingress.snapshot();
+      if (
+        !witness ||
+        ingress.expectedEnvelopeId <= request.envelopeId + 1 ||
+        ingress.admittedSeq <= witness.seqEnd
+      ) {
+        this.failRepair("receipt_advanced_unknown");
+      }
       return;
     }
     if (response.status === "alreadyReceipted") {
@@ -414,7 +442,8 @@ export class TerminalOutputV3Runtime {
 
 function isRepairResponse(value: unknown): value is TerminalOutputV3RepairResponse {
   if (typeof value !== "object" || value === null || !("status" in value)) return false;
-  if (value.status === "eventPending") return "envelope" in value && value.envelope === null;
+  if (value.status === "eventPending" || value.status === "receiptAdvanced")
+    return "envelope" in value && value.envelope === null;
   return (
     value.status === "idle" ||
     value.status === "exact" ||

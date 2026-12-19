@@ -84,6 +84,18 @@ pub fn acknowledge_terminal_output_envelope(
 }
 
 #[tauri::command]
+pub fn probe_terminal_output_envelopes(
+    requests: Vec<terminal_output::TerminalOutputProbeRequest>,
+    state: State<Arc<AppState>>,
+) -> Result<Vec<terminal_output::TerminalOutputProbeResult>, String> {
+    terminal_output::probe_desktop_terminal_output_envelopes(
+        &state.terminal_protocol_states,
+        &requests,
+    )
+}
+
+// 제어 게이트에서 기다리는 개별 복구가 다른 세션의 확인을 막지 않게 한다.
+#[tauri::command(async)]
 pub fn repair_terminal_output_envelope(
     id: String,
     generation: u64,

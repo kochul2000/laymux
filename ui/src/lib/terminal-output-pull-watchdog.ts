@@ -16,6 +16,10 @@ export class TerminalOutputPullWatchdogCadence {
     this.lastTickAt = startedAt;
   }
 
+  get deferredDeadline(): number | null {
+    return this.deferredPollNotBefore;
+  }
+
   requireNextPoll(): void {
     this.nextPollRequired = true;
     this.deferredPollNotBefore = null;

@@ -1,14 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TerminalOutputControlOperationRegistry } from "./terminal-output-control-registry";
+import { TerminalOutputV3Watchdog } from "./terminal-output-v3-watchdog";
 import {
   TerminalOutputV3Runtime,
   type TerminalOutputV3RepairResponse,
   type TerminalOutputV3RuntimeOptions,
 } from "./terminal-output-v3-runtime";
-import { acknowledgeTerminalOutputEnvelope, closeTerminalOutputContinuation } from "./tauri-api";
+import {
+  acknowledgeTerminalOutputEnvelope,
+  closeTerminalOutputContinuation,
+  probeTerminalOutputEnvelopes,
+} from "./tauri-api";
 
 vi.mock("./tauri-api", () => ({
+  probeTerminalOutputEnvelopes: vi.fn(),
   acknowledgeTerminalOutputEnvelope: vi.fn(() => Promise.resolve(true)),
   closeTerminalOutputContinuation: vi.fn(() => Promise.resolve(true)),
   holdTerminalOutputContinuation: vi.fn(() => Promise.resolve(true)),
@@ -44,6 +50,7 @@ function payload(envelopeId: number, seqStart: number, text: string) {
 function harness(
   repairEnvelope: TerminalOutputV3RuntimeOptions["repairEnvelope"],
   options?: {
+    terminalId?: string;
     current?: { value: boolean };
     controlTimeoutMs?: number;
     repairTimeoutMs?: number;
@@ -56,8 +63,9 @@ function harness(
   const checkpoints: string[] = [];
   const failStops: string[] = [];
   const registry = new TerminalOutputControlOperationRegistry();
+  const terminalId = options?.terminalId ?? "term-1";
   const runtime = new TerminalOutputV3Runtime({
-    terminalId: "term-1",
+    terminalId,
     generation: 4,
     leaseToken: "lease-4",
     attachEpoch: 1,
@@ -65,7 +73,7 @@ function harness(
     initialEnvelopeId: 1,
     controlTimeoutMs: options?.controlTimeoutMs ?? 100,
     repairTimeoutMs: options?.repairTimeoutMs ?? 100,
-    scope: registry.mount("term-1"),
+    scope: registry.mount(terminalId),
     isCurrent: () => current.value,
     getLifecycleFacts: () => ({
       parsersReady: true,
@@ -98,6 +106,99 @@ describe("TerminalOutputV3Runtime exact repair", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockAcknowledgeTerminalOutputEnvelope.mockResolvedValue(true);
+  });
+
+  it("묶음 응답 대기 중 직접 관측한 누락을 즉시 한 번만 복구한다", async () => {
+    const repair = vi.fn(() =>
+      Promise.resolve<TerminalOutputV3RepairResponse>({
+        status: "exact",
+        envelope: payload(1, 0, "A"),
+      }),
+    );
+    const h = harness(repair);
+    const probe = deferred<boolean>();
+    const check = vi.fn(() => probe.promise);
+    const polling = h.runtime.pollExactRepair(1, check);
+    const duplicate = h.runtime.pollExactRepair(1, check);
+    expect(check).toHaveBeenCalledOnce();
+    expect(repair).not.toHaveBeenCalled();
+    const direct = h.runtime.receive(payload(2, 1, "B"), 2);
+    expect(repair).toHaveBeenCalledOnce();
+    await direct;
+    probe.resolve(false);
+    await Promise.all([polling, duplicate]);
+    expect(repair).toHaveBeenCalledOnce();
+    expect(h.visible).toEqual(["A", "B"]);
+    expect(h.failStops).toEqual([]);
+  });
+
+  it.each(["직접 수신", "재연결", "폐기"])("%s 뒤 도착한 묶음 응답을 무시한다", async (action) => {
+    const repair = vi.fn(() => Promise.resolve({ status: "stale" as const }));
+    const h = harness(repair);
+    const probe = deferred<boolean>();
+    const polling = h.runtime.pollExactRepair(1, () => probe.promise);
+    if (action === "직접 수신") await h.runtime.receive(payload(1, 0, "A"), 2);
+    if (action === "재연결") h.current.value = false;
+    if (action === "폐기") h.runtime.dispose();
+    probe.resolve(false);
+    await polling;
+    expect(repair).not.toHaveBeenCalled();
+    expect(h.visible).toEqual(action === "직접 수신" ? ["A"] : []);
+    expect(h.failStops).toEqual([]);
+  });
+
+  it("묶음 호출이 유실돼도 직접 누락, 개별 만료와 유휴 확인을 독립적으로 처리한다", async () => {
+    vi.useFakeTimers();
+    try {
+      const watchdog = new TerminalOutputV3Watchdog();
+      const late = deferred<("idle" | "repair")[]>();
+      const probes = vi.mocked(probeTerminalOutputEnvelopes);
+      probes
+        .mockImplementationOnce(() => late.promise)
+        .mockImplementation(async (requests) => requests.map(() => "idle"));
+      const repair = vi.fn(() => new Promise<TerminalOutputV3RepairResponse>(() => {}));
+      const slow = harness(repair, { terminalId: "slow", repairTimeoutMs: 15_000 });
+      const expired = harness(async () => ({ status: "stale" }), {
+        terminalId: "expired",
+        repairTimeoutMs: 15_000,
+      });
+      const healthy = harness(async () => ({ status: "exact", envelope: payload(1, 0, "A") }), {
+        terminalId: "healthy",
+      });
+      const stops = [slow, expired, healthy].map(({ runtime }) =>
+        watchdog.subscribe((probe) => void runtime.pollExactRepair(performance.now(), probe)),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(probes.mock.calls[0][0].map((request) => request.terminalId)).toEqual([
+        "slow",
+        "expired",
+        "healthy",
+      ]);
+      await healthy.runtime.receive(payload(2, 1, "B"), 1_001);
+      expect(healthy.visible).toEqual(["A", "B"]);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(repair).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(repair).toHaveBeenCalledOnce();
+      expect(expired.failStops).toEqual(["repair:stale"]);
+      late.resolve(["idle", "idle", "repair"]);
+      await vi.advanceTimersByTimeAsync(14_899);
+      expect(slow.failStops).toEqual([]);
+      expect(probes).toHaveBeenCalledTimes(15);
+      expect(
+        probes.mock.calls
+          .slice(1)
+          .every(([batch]) => batch.length === 1 && batch[0].terminalId === "healthy"),
+      ).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(slow.failStops).toEqual(["repair:timeout"]);
+      expect(repair).toHaveBeenCalledOnce();
+      expect(healthy.failStops).toEqual([]);
+      expect(healthy.visible).toEqual(["A", "B"]);
+      stops.forEach((stop) => stop());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("repairs one omitted envelope and then admits only its exact observed successor", async () => {
@@ -171,6 +272,42 @@ describe("TerminalOutputV3Runtime exact repair", () => {
     const unknown = harness(() => Promise.resolve({ status: "alreadyReceipted" }));
     await unknown.runtime.pollExactRepair(1);
     expect(unknown.failStops).toEqual(["repair:already_receipted_unknown"]);
+  });
+
+  it.each([2, 3])(
+    "비동기 복구보다 직접 출력 %i건의 수신이 앞서도 한 번씩만 처리한다",
+    async (count) => {
+      const response = deferred<TerminalOutputV3RepairResponse>();
+      const repair = vi.fn(() => response.promise);
+      const h = harness(repair);
+      const polling = h.runtime.pollExactRepair(0, async () => false);
+      await Promise.resolve();
+      expect(repair).toHaveBeenCalledOnce();
+      const expected = ["A", "B", "C"].slice(0, count);
+      for (const [index, text] of expected.entries()) {
+        await h.runtime.receive(payload(index + 1, index, text), index + 1);
+      }
+      response.resolve({ status: "receiptAdvanced", envelope: null });
+      expect(await polling).toBeUndefined();
+      expect(h.visible).toEqual(expected);
+      expect(h.checkpoints).toEqual(expected);
+      expect(h.failStops).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["receiptAdvanced", 0, "receipt_advanced_unknown"],
+    ["receiptAdvanced", 1, "receipt_advanced_unknown"],
+    ["stale", 2, "stale"],
+    ["mismatch", 2, "mismatch"],
+  ] as const)("%s 응답과 직접 출력 증거 %i건에서 %s로 중단한다", async (status, count, reason) => {
+    const response = deferred<TerminalOutputV3RepairResponse>();
+    const h = harness(() => response.promise);
+    const polling = h.runtime.pollExactRepair(0, async () => false);
+    await Promise.resolve();
+    for (let i = 0; i < count; i++) await h.runtime.receive(payload(i + 1, i, "X"), i + 1);
+    response.resolve({ status, envelope: null });
+    expect(await polling).toEqual({ kind: "fail-stop", reason: `repair:${reason}` });
   });
 
   it("keeps a single in-flight watchdog pull and treats idle as a no-op", async () => {

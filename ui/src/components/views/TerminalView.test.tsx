@@ -645,6 +645,7 @@ const mockAttachTerminalOutput = vi.fn().mockResolvedValue({
 });
 const mockAcknowledgeTerminalOutput = vi.fn().mockResolvedValue(true);
 const mockAcknowledgeTerminalOutputEnvelope = vi.fn().mockResolvedValue(true);
+const mockProbeTerminalOutputEnvelopes = vi.fn();
 const mockRepairTerminalOutputEnvelope = vi
   .fn()
   .mockResolvedValue({ status: "idle", envelope: null });
@@ -708,6 +709,7 @@ vi.mock("@/lib/tauri-api", () => ({
   acknowledgeTerminalOutputEnvelope: (...args: unknown[]) =>
     mockAcknowledgeTerminalOutputEnvelope(...args),
   repairTerminalOutputEnvelope: (...args: unknown[]) => mockRepairTerminalOutputEnvelope(...args),
+  probeTerminalOutputEnvelopes: (...args: unknown[]) => mockProbeTerminalOutputEnvelopes(...args),
   holdTerminalOutputContinuation: (...args: unknown[]) =>
     mockHoldTerminalOutputContinuation(...args),
   closeTerminalOutputContinuation: (...args: unknown[]) =>
@@ -823,6 +825,9 @@ beforeEach(() => {
     }),
   );
   mockRepairTerminalOutputEnvelope.mockReset();
+  mockProbeTerminalOutputEnvelopes
+    .mockReset()
+    .mockImplementation(async (requests: unknown[]) => requests.map(() => "idle"));
   mockRepairTerminalOutputEnvelope.mockResolvedValue({ status: "idle", envelope: null });
   mockFailStopTerminalOutputSurface.mockReset();
   mockFailStopTerminalOutputSurface.mockResolvedValue(true);
@@ -12529,10 +12534,96 @@ describe("TerminalView desktop input composer", () => {
     expect(screen.queryByTestId(`terminal-output-stopped-${terminalId}`)).toBeNull();
   });
 
+  it("보이는 터미널과 함께 확인하고 숨은 터미널의 유실된 마지막 출력만 복구한다", async () => {
+    vi.useFakeTimers();
+    const original = globalThis.ResizeObserver;
+    const resize: ((width: number) => void)[] = [];
+    globalThis.ResizeObserver = class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        const update = (width: number) =>
+          this.callback(
+            [{ target, contentRect: { width, height: 600 } } as ResizeObserverEntry],
+            this as unknown as ResizeObserver,
+          );
+        resize.push(update);
+        queueMicrotask(() => update(800));
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const visible = "v3-idle-visible";
+      const hidden = "v3-lost-hidden";
+      mockAttachTerminalOutput
+        .mockResolvedValueOnce(v3Attachment())
+        .mockResolvedValueOnce(v3Attachment());
+      mockProbeTerminalOutputEnvelopes.mockImplementationOnce(
+        async (requests: { terminalId: string }[]) =>
+          requests.map(({ terminalId }) => (terminalId === hidden ? "repair" : "idle")),
+      );
+      mockRepairTerminalOutputEnvelope.mockResolvedValueOnce({
+        status: "exact",
+        envelope: v3Envelope(1, 0, "tail"),
+      });
+      render(<TerminalView instanceId={visible} profile="PowerShell" syncGroup="" isFocused />);
+      await waitForTerminalInputReady();
+      const { rerender } = render(
+        <TerminalView instanceId={hidden} profile="PowerShell" syncGroup="" isFocused />,
+      );
+      await vi.waitFor(() =>
+        expect(allTerminalOutputV3Diagnostics()[hidden]?.state).toBe("active"),
+      );
+      rerender(
+        <TerminalView instanceId={hidden} profile="PowerShell" syncGroup="" isFocused={false} />,
+      );
+      act(() => resize.at(-1)?.(0));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(mockProbeTerminalOutputEnvelopes.mock.calls[0][0]).toEqual([
+        expect.objectContaining({ terminalId: visible }),
+        expect.objectContaining({ terminalId: hidden }),
+      ]);
+      expect(mockRepairTerminalOutputEnvelope).toHaveBeenCalledTimes(1);
+      expect(mockRepairTerminalOutputEnvelope).toHaveBeenCalledWith(
+        hidden,
+        7,
+        "lease-v3",
+        1,
+        null,
+        0,
+      );
+      expect(mockAcknowledgeTerminalOutputEnvelope).toHaveBeenCalledWith(
+        hidden,
+        7,
+        "lease-v3",
+        1,
+        null,
+        4,
+      );
+      expect(allTerminalOutputV3Diagnostics()[hidden]).toMatchObject({
+        state: "active",
+        admittedSeq: 4,
+        repairCount: 1,
+      });
+      expect(allTerminalOutputV3Diagnostics()[visible]).toMatchObject({
+        state: "active",
+        admittedSeq: 0,
+        repairCount: 0,
+      });
+      expect(mockReconnectTerminalSession).not.toHaveBeenCalled();
+    } finally {
+      globalThis.ResizeObserver = original;
+      vi.useRealTimers();
+    }
+  });
+
   it("retries the next watchdog tick after eventPending and applies the exact envelope", async () => {
     vi.useFakeTimers();
     try {
       const terminalId = "t-output-v3-event-pending";
+      mockProbeTerminalOutputEnvelopes.mockResolvedValue(["repair"]);
       mockAttachTerminalOutput.mockResolvedValueOnce(v3Attachment());
       mockRepairTerminalOutputEnvelope
         .mockResolvedValueOnce({ status: "eventPending", envelope: null })

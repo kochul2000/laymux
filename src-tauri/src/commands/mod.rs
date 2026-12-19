@@ -91,6 +91,10 @@ mod main_thread_io {
     /// Commands that must use the async runtime or the sync threadpool.
     const OFF_MAIN_THREAD: &[(&str, &[&str])] = &[
         (
+            include_str!("terminal_output_surface.rs"),
+            &["repair_terminal_output_envelope"],
+        ),
+        (
             include_str!("agent_clear.rs"),
             &["begin_agent_clear", "agent_clear_input"],
         ),
