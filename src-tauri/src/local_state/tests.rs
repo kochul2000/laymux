@@ -129,6 +129,170 @@ fn unknown_preserves_previous_proof_and_reports_retry_then_converges_without_new
         "conversation-b"
     );
 }
+
+#[test]
+fn partial_checkpoint_keeps_the_same_agent_and_commits_later_panes_on_disk() {
+    let (_temp, store, mut snapshot) = fixture();
+    let mut next = snapshot.workspaces[0].panes[0].clone();
+    next.id = "next".into();
+    next.content_views_mut()[0].extra["lastCodexSession"] = "before".into();
+    snapshot.workspaces[0].panes.push(next);
+    snapshot.coverage.push(AttributionCoverage {
+        terminal_id: "terminal-next".into(),
+        session_id: Some("before".into()),
+        ..snapshot.coverage[0].clone()
+    });
+    store.commit_session(&snapshot).unwrap();
+
+    snapshot.coverage[0].state = "activeButUnidentified".into();
+    snapshot.coverage[0].session_id = None;
+    snapshot.workspaces[0].panes[0].content_views_mut()[0]
+        .extra
+        .as_object_mut()
+        .unwrap()
+        .remove("lastCodexSession");
+    snapshot.coverage[1].session_id = Some("after".into());
+    snapshot.workspaces[0]
+        .panes
+        .last_mut()
+        .unwrap()
+        .content_views_mut()[0]
+        .extra["lastCodexSession"] = "after".into();
+    let partial = store.commit_session(&snapshot).unwrap();
+    assert!(partial.needs_retry);
+    assert_eq!(partial.unresolved_terminal_ids, ["terminal-native"]);
+    assert!(store.checkpoint_needs_retry(partial.revision).unwrap());
+    assert_eq!(
+        partial.snapshot.workspaces[0].panes[0].content_views()[0]
+            .1
+            .extra["lastCodexSession"],
+        "conversation-a"
+    );
+
+    let loaded = LocalStateStore::new(store.path())
+        .load_session()
+        .unwrap()
+        .unwrap();
+    let panes = &loaded.workspaces[0].panes;
+    assert_eq!(
+        panes[0].content_views()[0].1.extra["lastCodexSession"],
+        "conversation-a"
+    );
+    assert_eq!(
+        panes.last().unwrap().content_views()[0].1.extra["lastCodexSession"],
+        "after"
+    );
+    assert_eq!(loaded.coverage[0].state, "activeButUnidentified");
+    assert_eq!(loaded.coverage[0].session_id, None);
+}
+
+#[test]
+fn unresolved_agent_cannot_inherit_a_different_identity_or_a_conflicting_session() {
+    for (provider, changed) in [
+        (None, None),
+        (Some("claude"), None),
+        (Some("codex"), Some("profile")),
+        (Some("codex"), Some("configDir")),
+    ] {
+        let (_temp, store, mut snapshot) = fixture();
+        store.commit_session(&snapshot).unwrap();
+        snapshot.coverage[0].state = "activeButUnidentified".into();
+        snapshot.coverage[0].provider = provider.map(str::to_owned);
+        snapshot.coverage[0].session_id = None;
+        if let Some(key) = changed {
+            snapshot.workspaces[0].panes[0].content_views_mut()[0].extra[key] = "other".into();
+        }
+        let partial = store.commit_session(&snapshot).unwrap();
+        assert!(partial.needs_retry);
+        let view = partial.snapshot.workspaces[0].panes[0].content_views()[0].1;
+        assert!(
+            view.extra.get("lastCodexSession").is_none(),
+            "{provider:?} {changed:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unresolved_agent_cannot_turn_conflicting_history_into_a_single_resume_id() {
+    let (_temp, store, mut snapshot) = fixture();
+    snapshot.workspaces[0].panes[0].content_views_mut()[0].extra["lastClaudeSession"] =
+        "ambiguous".into();
+    store.commit_session(&snapshot).unwrap();
+    snapshot.coverage[0].state = "activeButUnidentified".into();
+    snapshot.coverage[0].session_id = None;
+    let committed = store.commit_session(&snapshot).unwrap();
+    let view = committed.snapshot.workspaces[0].panes[0].content_views()[0].1;
+    assert!(view.extra.get("lastClaudeSession").is_none());
+    assert!(view.extra.get("lastCodexSession").is_none());
+}
+
+#[test]
+fn global_lookup_failure_does_not_treat_unverified_views_as_current_ids() {
+    let (_temp, store, mut snapshot) = fixture();
+    store.commit_session(&snapshot).unwrap();
+    snapshot.attribution_lookup_failed = true;
+    snapshot.coverage.clear();
+    let mut other = snapshot.workspaces[0].panes[0].clone();
+    other.id = "new".into();
+    snapshot.workspaces[0].panes.push(other);
+    let commit = store.commit_session(&snapshot).unwrap();
+    assert!(commit.needs_retry);
+    let panes = &commit.snapshot.workspaces[0].panes;
+    assert_eq!(
+        panes[0].content_views()[0].1.extra["lastCodexSession"],
+        "conversation-a"
+    );
+    assert!(panes.last().unwrap().content_views()[0]
+        .1
+        .extra
+        .get("lastCodexSession")
+        .is_none());
+}
+
+#[test]
+fn another_panes_current_id_blocks_fallback_in_either_order() {
+    for (unresolved, current) in [
+        ("unknown", "identified"),
+        ("activeButUnidentified", "restorePending"),
+        ("unknown", "fresh"),
+        ("unknown", "unmounted"),
+    ] {
+        let (_temp, store, mut snapshot) = fixture();
+        store.commit_session(&snapshot).unwrap();
+        let mut other = snapshot.workspaces[0].panes[0].clone();
+        other.id = "other".into();
+        if current == "fresh" {
+            other.content_views_mut()[0].extra = serde_json::json!({"lastAgentFresh":"codex"});
+        }
+        snapshot.workspaces[0].panes.push(other);
+        if current != "unmounted" {
+            snapshot.coverage.push(AttributionCoverage {
+                terminal_id: "terminal-other".into(),
+                state: current.into(),
+                ..snapshot.coverage[0].clone()
+            });
+        }
+        snapshot.coverage[0].state = unresolved.into();
+        snapshot.coverage[0].session_id = None;
+        if current == "restorePending" {
+            snapshot.coverage.reverse();
+            snapshot.workspaces[0].panes.reverse();
+        }
+        let partial = store.commit_session(&snapshot).unwrap();
+        let views: std::collections::HashMap<_, _> =
+            super::preserve::content_views(&partial.snapshot)
+                .unwrap()
+                .into_iter()
+                .collect();
+        assert!(
+            views["native"].get("lastCodexSession").is_none(),
+            "{current}"
+        );
+        if current != "fresh" {
+            assert_eq!(views["other"]["lastCodexSession"], "conversation-a");
+        }
+    }
+}
 #[test]
 fn invalid_duplicate_pane_rolls_back_the_entire_transaction() {
     let (_temp, store, mut snapshot) = fixture();

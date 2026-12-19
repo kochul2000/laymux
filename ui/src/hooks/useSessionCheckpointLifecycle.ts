@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { PartialCheckpointError } from "@/lib/session-checkpoint-stability";
 
 import {
   acknowledgeSessionCheckpoint,
@@ -111,7 +112,13 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
           }
           return acknowledgeSessionCheckpoint(request.requestId, commit.checkpointCommitId);
         })
-        .catch((cause: unknown) => {
+        .catch(async (cause: unknown) => {
+          if (updating && !cancelled && cause instanceof PartialCheckpointError) {
+            // Preserve history before the failure ACK enables a forced install.
+            await cacheTerminalOutputs().catch((error) => {
+              console.warn("[session-checkpoint] Partial update cache failed:", error);
+            });
+          }
           if (updating && !nativePreparing) setPreparingUpdate(false);
           return acknowledgeSessionCheckpoint(
             request.requestId,

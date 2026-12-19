@@ -1710,7 +1710,7 @@ Claude에서 같은 `(config root, session ID)`를 여러 live pane이 공유하
     │     └─ state DB/rollout header로 top-level interactive thread 검증
     │        → PTY generation마다 Identified / NoAgent / ActiveButUnidentified / Unknown
     │        → Identified만 정확한 provider ID를 기록, NoAgent는 세 ID를 제거
-    │        → ActiveButUnidentified는 일반 저장에서 잘못된 resume를 막기 위해 세 ID를 제거
+    │        → ActiveButUnidentified는 단일 제공자가 같을 때만 직전 복원점을 유지하고 재시도
     │        → Unknown은 마지막 증명값을 보존하고 파괴 전 barrier를 통과하지 못함
     ├─ 1. exit.interruptTerminals이면 실행 중인 terminal에 Ctrl+C를 보내 agent 종료 출력을 기다림
     ├─ 2. 모든 TerminalView의 SerializeAddon.serialize({ excludeAltBuffer: true, excludeModes: true })
@@ -1757,20 +1757,20 @@ WSL 세션 프로세스 probe는 환경과 PPID를 POSIX 셸 내장 `read`로 �
 **agent를 종료한 pane은 shell로 복원한다**([ADR-0195](../adr/0195-agent-session-cleared-on-shell-return.md), [ADR-0222](../adr/0222-agent-session-checkpoint-coordinator.md)). 판정 SoT는 Rust `get_terminal_session_attributions`다. 이 command는 live PTY의 generation과 native/WSL process liveness, 세 provider의 정확 귀속 결과를 한 verdict로 묶는다. 프론트 activity는 체크포인트 요청 힌트일 뿐 세션 삭제·보존 판정에 쓰지 않는다.
 
 - `Identified(provider, sessionId)`는 그 ID만 기록하고 다른 provider ID를 제거한다.
-- `NoAgent`와 `ActiveButUnidentified`는 잘못된 resume를 피하도록 일반 checkpoint에서 세 ID를 제거한다. 다만 후자는 update·eviction 같은 파괴 전 checkpoint에서는 실패로 처리한다. process enumeration, provider 파일·DB, WSL probe의 I/O·parse 실패는 provider lookup 건강 상태로 별도 전달되어 `Unknown`이 되며 기존 ID를 삭제하지 않는다.
+- `NoAgent`는 세 ID를 제거한다. `ActiveButUnidentified`는 제공자가 하나로 확정되고 직전 제공자와 같을 때만 DB가 그 제공자의 직전 복원 정보를 보존한다. 검증 대상이면 종료 승인은 실패한다([ADR-0396](../adr/0396-partial-session-checkpoints.md)). process enumeration, provider 파일·DB, WSL probe의 I/O·parse 실패는 provider lookup 건강 상태로 별도 전달되어 `Unknown`이 되며 기존 ID를 삭제하지 않는다.
 - process enumeration·provider 조회·IPC 실패와 아직 시작되지 않은 pane은 `Unknown`이다. 기존 ID를 보존하지만 파괴 전 checkpoint에서는 실패한다.
 - resume startup을 요청한 terminal은 startup override를 선택한 즉시(PTY 생성 응답의 `sessionReady`보다 먼저) 15초 grace를 시작하고 backend `NoAgent`와 `ActiveButUnidentified`를 `Unknown`으로 승격한다. provider process가 먼저 보였지만 session store 귀속이 아직 준비되지 않은 경우까지 포함해 workspace 진입 저장이 방금 사용한 ID를 지우지 않게 하는 bounded grace다.
 - `includeRuntimeStructuralState: false`(설정 비교 경로)는 runtime command를 호출하지 않고 기존 view 필드를 그대로 보존한다.
 
 ### 13.5 체크포인트 조정과 파괴 전 barrier
 
-**Codex 종료 확인 결과의 수명 ([ADR-0366](../adr/0366-codex-close-proof-lives-through-fenced-save.md)).** 대상 탐색·입력·현재 화면 판독은 기존 25초 수집 기한 안에 완료한다. 프론트는 모든 확인이 끝난 뒤 `seal_codex_status_checkpoint(token)`으로 같은 token과 입력 차단 아래 저장 단계로 전환한 다음 checkpoint·종료 정리·기록 저장을 수행한다. 봉인에는 모든 대상의 proof와 입력 절차 완료가 필요하며 만료·부분 확인은 거절한다. 봉인 뒤에는 수집 기한이 지나도 저장용 proof를 유지하지만 추가 입력·화면 판독은 거절한다. final attribution의 현재 프로세스·generation·대화·rollout 재검증과 critical 이중 관측, DB 오류 차단은 유지한다. 실패 정리는 차단을 해제하고 성공은 창 파괴까지 유지한다. 빈 공유 서버 대화도 `/status`로 검증한 Fresh를 저장하며 파일 부재만으로 Fresh를 추정하지 않는다.
+**Codex 종료 확인 결과의 수명 ([ADR-0366](../adr/0366-codex-close-proof-lives-through-fenced-save.md)).** 대상 탐색·입력·현재 화면 판독은 기존 25초 수집 기한 안에 완료한다. 프론트는 모든 확인이 끝난 뒤 `seal_codex_status_checkpoint(token)`으로 같은 token과 입력 차단 아래 저장 단계로 전환한 다음 checkpoint·종료 정리·기록 저장을 수행한다. 정상 종료용 봉인에는 모든 대상의 proof와 입력 절차 완료가 필요하다. 부분 저장용 봉인은 완료 승인을 금지한다(ADR-0396). 두 경우 모두 수집 기한이 지나면 봉인을 거절한다. 봉인 뒤에는 수집 기한이 지나도 저장용 proof를 유지하지만 추가 입력·화면 판독은 거절한다. final attribution의 현재 프로세스·generation·대화·rollout 재검증과 critical 이중 관측, DB 오류 차단은 유지한다. 실패 정리는 차단을 해제하고 성공은 창 파괴까지 유지한다. 빈 공유 서버 대화도 `/status`로 검증한 Fresh를 저장하며 파일 부재만으로 Fresh를 추정하지 않는다.
 
 **Restart View ([ADR-0348](../adr/0348-restart-view-reuses-agent-session-restore.md)).** grid·stack layer·dock의 버튼과 터미널 장애 화면의 Restart View는 `lib/pane-restart.ts`에서 같은 pane의 중복 요청을 합친다. 살아 있는 대상 PTY는 `checkpoint_and_close_terminal_for_restart(id,generation?)`가 hidden eviction과 공통인 Rust transaction(`session_checkpoint/close.rs`)에서 대상별 입력 차단·mutation drain → frontend critical checkpoint → close를 완료한다. frontend는 `restart` 이유에 숨김 만료 조건을 적용하지 않고 기존 `flushSessionCheckpoint({requireConclusive:true, terminalIds:[id]})`로 안정 귀속·DB commit·`last*Session` 메모리 게시와 대상 확정 완료를 확인한 뒤 ACK한다. Rust는 close까지 입력 차단을 유지하고 무관한 pane의 입력은 허용한다. 미확인·저장 실패는 PTY를 유지하고 알림으로 표시하며, 지정 generation 교체는 종료 전에 거절한다. 성공 응답 뒤 restart epoch를 올리되 대상 삭제·profile 교체는 늦은 요청을 폐기한다. 새 mount는 기존 `TerminalView` startup restore 분기(설정된 provider 명령·복원 스위치·ID 검증·Fresh 정책)를 그대로 사용한다. 기존 terminal ID별 lifecycle 큐가 이전 mount cleanup과 새 create도 직렬화한다. 현재 CWD 전달과 출력 캐시 생략은 기존 Restart View 정책이다. 요청 store의 `restoreSession`은 이 경로에서만 켜며, Clear의 restart와 분할 CWD 시드는 기존 새 세션 시작을 유지한다.
 
 GUI 초기 세션 로드는 저장된 workspace/pane/layer ID와 활성 layer를 레이아웃 템플릿 목록의 유무와 무관하게 복원한다. 템플릿이 비어 있다는 이유로 초기 `EmptyView` 구조를 남기지 않는다. 초기화 effect가 폐기되면 해당 로드의 늦은 성공·실패 응답은 store, 구성 저장 기준, 캐시 정리와 저장 차단 상태에 반영하지 않는다. 새 GUI의 유효한 복원을 이전 로드가 덮어쓰지 않도록 한다.
 
-Unknown pane은 DB의 이전 검증 복원점을 보존하고 `needsRetry`·`unresolvedTerminalIds`로 확인 미완료를 알린다. 정상 pane은 독립적으로 저장한다. frontend에는 입력 snapshot 대신 DB가 실제 commit한 snapshot을 게시한다. DB 오류는 checkpoint 실패이며 종료/업데이트의 기존 barrier를 통과하지 않는다. 별도 구성 저장 성공을 세션 확인 완료로 취급하지 않는다.
+Unknown과 ActiveButUnidentified pane은 위 조건에 맞는 DB의 이전 검증 복원점을 보존하고 `needsRetry`·`unresolvedTerminalIds`로 확인 미완료를 알린다. 정상 pane은 독립적으로 저장한다. frontend에는 입력 snapshot 대신 DB가 실제 commit한 snapshot을 게시한다. DB 오류는 checkpoint 실패이며 종료/업데이트의 기존 barrier를 통과하지 않는다. 별도 구성 저장 성공을 세션 확인 완료로 취급하지 않는다.
 
 `save_session_checkpoint`의 성공한 부분 commit은 UI 직접 저장과 native 요청 모두에서 Rust 재시도 worker를 깨운다. 부분 저장 알림 revision은 대화 identity 변경 revision과 분리한다. worker는 1초부터 최대 30초까지 지수 backoff로 재시도하고, 재시도가 낸 부분 저장 알림은 현재 대기 deadline이나 시도 횟수를 초기화하지 않는다. 확인 완료는 저장 시작 전에 관측한 알림만 소비하므로 확인 도중 발생한 새 부분 commit은 다음 재시도로 남는다. DB의 `needsRetry`가 확인 미완료의 정본이며 알림은 그 조회를 시작하는 힌트다.
 
@@ -1823,6 +1823,8 @@ Windows child wait와 PID tree kill은 handshake로 상호 배제한다. kill cl
 업데이트 검증 대상은 fence/drain 뒤 Rust의 실제 PTY handle 종료 책임으로 결정한다([ADR-0323](../adr/0323-update-checkpoint-follows-pty-ownership.md)). `is_backend_owned()`인 데몬 PTY는 재결합하므로 대화 ID 확정을 요구하지 않는다. GUI 소유 PTY ID만 내부 요청의 `terminalIds`에 싣고, 이 목록이 비면 `requireConclusive=false`, 하나라도 있으면 true다. 전체 레이아웃·CWD·관측한 복원 정보는 대상 범위와 무관하게 저장한다. 데몬 전용 업데이트의 미확인 귀속은 기존 로컬 세션 DB의 보존·삭제 정책으로 처리하며, GUI 소유 PTY는 읽기 기반 귀속의 기존 critical 검증에 실패하면 설치를 중단한다. 업데이트는 Codex 상태 확인과 종료 receipt 재사용 없이 새 checkpoint와 출력 캐시를 완료한 뒤 ACK한다.
 
 **훅 우선 종료 복원점 ([ADR-0295](../adr/0295-codex-continuous-conversation-checkpoint.md)).** 명시적 종료 fence와 drain 뒤 공통 귀속이 확인한 ID를 현재 Codex PID·시작 시각·저장소·PTY generation·live 제목과 연결한다. resume 직후 시작 훅이 없어도 정확한 프로세스 선택은 사용할 수 있다. 레지스트리의 대화 보존·phase·UI lease·진단 만료는 유지하며 SessionEnd·subagent·설정 루트 충돌은 제목 기반 증거가 아니다. 검증한 pane에는 초안 삭제·리사이즈·`/status` 입력을 하지 않는다. 토큰은 증거 종류와 제목 snapshot을 보존한다. 저장 시 공통 귀속 결과와 batch 프로세스 snapshot을 재검증하고 I/O 뒤 토큰·입력 fence를 다시 확인한다. 수집 기한은 ADR-0366의 봉인 전까지만 적용한다. 중복 ID와 critical 이중 관측도 유지한다. 설치 파일 제거 자체는 이미 증명한 현재 대화를 무효화하지 않으며, 현재 대화 증거가 없을 때만 아래 fallback을 적용한다.
+
+**부분 저장과 종료 승인 ([ADR-0396](../adr/0396-partial-session-checkpoints.md)).** 명시적 종료에서 Rust는 프로세스·설정 탐색에 실패한 대상의 ID와 사유를 따로 반환한다. 확인 가능한 pane의 입력을 모두 기다린 뒤 실패가 있으면 부분 저장 전용으로 봉인한다. 기한·토큰·입력 차단을 지키며 정상 응답과 훅은 재검증하고, 실패한 pane의 증거는 사용하지 않는다. 공통 탐색 또는 봉인 자체가 실패하면 일반 귀속으로 저장을 시도한다. 종료·업데이트의 필수 대상은 두 관측의 세대·상태·제공자·ID를 각각 비교한다. 달라진 대상은 미확인으로 두고 안정된 다른 pane과 함께 저장한다. 직전 DB 복원 정보는 동일 콘텐츠·프로필·configDir에서만 보존하며 현재 확인된 다른 pane의 대화 ID를 복제하지 않는다. 실패 시 출력 캐시도 시도하고 기존 오류를 전달한다. 부분 저장은 종료 완료·재사용 receipt·업데이트 성공 ACK를 만들지 않으며 종료 정리용 Ctrl+C를 보내지 않는다.
 
 **Codex 종료 확인 옵션 ([ADR-0270](../adr/0270-codex-status-checkpoint-probe.md), [ADR-0278](../adr/0278-codex-status-current-screen.md)).** `codex.verifySessionOnExit`(기본 true)는 명시적 앱 종료의 마지막 checkpoint 직전에만 실행된다. 일반 종료는 backend 입력 fence와 drain을 획득한다. 업데이트는 이 입력 기반 확인을 호출하지 않는다([ADR-0323](../adr/0323-update-checkpoint-follows-pty-ownership.md)). frontend는 실제 xterm에서 대기 중인 텍스트 composer를 검사하고, backend의 고정 단계 IPC로 Backspace·Delete를 128쌍씩 보내고 빈 composer를 확인한다(최대 32회). 삭제를 마친 뒤 `/statu`를 넣는다. 지원하는 모델·권한 선택 메뉴는 확인 후 Esc로 닫는다. 사용자가 창 닫기를 확정하고 `exit.interruptTerminals`가 켜져 있으면, 입력창 바로 위의 Codex 작업 중단 표시를 확인해 Esc를 한 번 보내고 유휴 상태를 기다린다([ADR-0390](../adr/0390-cancel-codex-task-before-close-verification.md)). builtin Status가 선택된 화면을 확인한 경우에만 Enter를 보낸다. 기본 키맵 확인 실패, 중단을 허용하지 않았거나 중단 뒤에도 남은 진행 작업, 첨부·미지원 모달·Vim·재연결과 미지원 화면은 실패 처리한다. 일반 저장과 숨김 pane 정리는 입력을 주입하지 않는다.
 

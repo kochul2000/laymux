@@ -7,6 +7,7 @@ import type { DockPane, ViewInstanceConfig, WorkspacePane } from "@/stores/types
 import { getTerminalSerializeMap } from "@/lib/terminal-serialize-registry";
 import {
   collectSessionCheckpoint,
+  maskUnverifiedSessions,
   type CollectedSessionCheckpoint,
   type TerminalAttributionCoverage,
 } from "@/lib/settings-snapshot";
@@ -16,6 +17,10 @@ import type { ProgressReporter } from "@/lib/lifecycle-progress";
 import { withCodexStatusCheckpoint } from "@/lib/codex-status-probe";
 import { captureSessionReceipt, commitSessionReceipt } from "./session-checkpoint-receipt";
 import { saveLocalSession } from "./local-session";
+import {
+  compareCheckpointObservations,
+  PartialCheckpointError,
+} from "./session-checkpoint-stability";
 import {
   configurationNeedsSave,
   seedSessionConfiguration,
@@ -68,6 +73,8 @@ export interface SessionCheckpointOptions {
     | "restart";
   requireConclusive?: boolean;
   terminalIds?: readonly string[];
+  /** Present even for global probe failures without per-terminal details. */
+  failedProbeIds?: readonly string[];
 }
 
 export interface SessionCheckpointCommit {
@@ -151,68 +158,45 @@ function mergeCheckpointOptions(
     );
   }
   return {
-    reason: next.reason ?? current.reason,
+    reason: [current.reason, next.reason].includes("close")
+      ? "close"
+      : [current.reason, next.reason].includes("update")
+        ? "update"
+        : (next.reason ?? current.reason),
+    failedProbeIds: next.failedProbeIds ?? current.failedProbeIds,
     requireConclusive: currentCritical || nextCritical,
     terminalIds,
   };
 }
 
-function coverageForTargets(
-  checkpoint: CollectedSessionCheckpoint,
-  terminalIds?: readonly string[],
-): TerminalAttributionCoverage[] {
-  if (!terminalIds?.length) return checkpoint.coverage;
-  const targets = new Set(terminalIds);
-  return checkpoint.coverage.filter((entry) => targets.has(entry.terminalId));
-}
-
-function conclusiveFingerprint(
-  checkpoint: CollectedSessionCheckpoint,
-  terminalIds?: readonly string[],
-): string {
-  if (checkpoint.cwdLookupFailed) {
-    throw new Error("Terminal CWD lookup failed");
-  }
-  if (checkpoint.attributionLookupFailed) {
-    throw new Error("Session attribution lookup failed");
-  }
-  const coverage = coverageForTargets(checkpoint, terminalIds);
-  const sorted = [...coverage].sort((left, right) =>
-    left.terminalId.localeCompare(right.terminalId),
-  );
-  for (const entry of sorted) {
-    if (
-      entry.state !== "identified" &&
-      entry.state !== "noAgent" &&
-      entry.state !== "restorePending" &&
-      entry.state !== "fresh"
-    ) {
-      throw new Error(
-        `Session attribution is not conclusive for ${entry.terminalId}: ${entry.state}`,
-      );
-    }
-  }
-  return JSON.stringify(sorted);
-}
-
-async function collectStableCheckpoint(
-  options: SessionCheckpointOptions,
-): Promise<CollectedSessionCheckpoint> {
+async function collectStableCheckpoint(options: SessionCheckpointOptions): Promise<{
+  checkpoint: CollectedSessionCheckpoint;
+  errors: string[];
+}> {
   const first = await collectSessionCheckpoint();
-  if (!options.requireConclusive) return first;
-  const firstFingerprint = conclusiveFingerprint(first, options.terminalIds);
+  if (!options.requireConclusive) return { checkpoint: first, errors: [] };
   await new Promise((resolve) => setTimeout(resolve, CRITICAL_OBSERVATION_SETTLE_MS));
   const second = await collectSessionCheckpoint();
-  const secondFingerprint = conclusiveFingerprint(second, options.terminalIds);
-  if (firstFingerprint !== secondFingerprint) {
-    throw new Error("Session attribution changed while establishing a destructive-action barrier");
+  const { unknown, errors } = compareCheckpointObservations(
+    first,
+    second,
+    options.terminalIds,
+    options.failedProbeIds,
+  );
+  if (errors.length && options.reason !== "close" && options.reason !== "update") {
+    throw new Error(errors.join("\n"));
   }
-  return second;
+  if (unknown.size) {
+    // The DB chooses the previous matching commit. Never let an unstable
+    // second observation supersede it with a new Fresh marker.
+    maskUnverifiedSessions(second, unknown);
+  }
+  return { checkpoint: second, errors };
 }
 
 async function persistSessionCore(
   options: SessionCheckpointOptions,
-): Promise<SessionCheckpointCommit> {
+): Promise<{ commit: SessionCheckpointCommit; errors: string[] }> {
   const collectedRevision = frontendMutationRevision;
   const capturedReceipt = await captureSessionReceipt();
   // Content views keyed by content id: workspace layers (ADR-0297) and dock panes.
@@ -226,7 +210,8 @@ async function persistSessionCore(
       .docks.flatMap((dock) => dock.panes)
       .map((pane) => [pane.id, pane.view] as const),
   ]);
-  const checkpoint = await collectStableCheckpoint(options);
+  const { checkpoint, errors } = await collectStableCheckpoint(options);
+  const partial = errors.length > 0 || !!options.failedProbeIds;
   if (configurationNeedsSave(checkpoint.settings)) {
     await saveSettings(checkpoint.settings);
     seedSessionConfiguration(checkpoint.settings);
@@ -242,9 +227,11 @@ async function persistSessionCore(
   );
   checkpoint.settings.workspaces = durable.snapshot.workspaces;
   checkpoint.settings.docks = durable.snapshot.docks;
-  const receiptToken = capturedReceipt
-    ? await commitSessionReceipt(capturedReceipt, checkpoint.coverage, durable.revision)
-    : undefined;
+  if (partial) lastCommittedCheckpoint = undefined;
+  const receiptToken =
+    capturedReceipt && !partial && !durable.needsRetry
+      ? await commitSessionReceipt(capturedReceipt, checkpoint.coverage, durable.revision)
+      : undefined;
   // Unknown attribution and hidden-pane remounts read these views. Publish only
   // committed metadata, otherwise a later save can resurrect startup-era IDs.
   const savedViews = new Map<string, { [key: string]: unknown }>();
@@ -313,23 +300,29 @@ async function persistSessionCore(
   // mutation during collection/save still differs and requires a trailing pass.
   const publicationRevision = frontendMutationRevision - revisionBeforePublication;
   return {
-    checkpointCommitId: durable.revision,
-    frontendMutationRevision: collectedRevision + publicationRevision,
-    displayMutationRevision: capturedDisplayRevision,
-    coverage: checkpoint.coverage,
-    needsRetry: durable.needsRetry,
-    unresolvedTerminalIds: durable.unresolvedTerminalIds,
-    ...(receiptToken ? { receiptToken } : {}),
+    errors,
+    commit: {
+      checkpointCommitId: durable.revision,
+      frontendMutationRevision: collectedRevision + publicationRevision,
+      displayMutationRevision: capturedDisplayRevision,
+      coverage: checkpoint.coverage,
+      needsRetry: durable.needsRetry,
+      unresolvedTerminalIds: durable.unresolvedTerminalIds,
+      ...(receiptToken ? { receiptToken } : {}),
+    },
   };
 }
 
 async function runCheckpointCoordinator(): Promise<SessionCheckpointCommit> {
-  let commit: SessionCheckpointCommit | undefined;
+  let commit: SessionCheckpointCommit;
+  const failures = new Set<string>();
   do {
     trailingCheckpointRequested = false;
     const options = pendingOptions;
     pendingOptions = {};
-    commit = await persistSessionCore(options);
+    const saved = await persistSessionCore(options);
+    commit = saved.commit;
+    for (const error of saved.errors) failures.add(error);
     if (commit.frontendMutationRevision !== frontendMutationRevision) {
       trailingCheckpointRequested = true;
     }
@@ -339,6 +332,12 @@ async function runCheckpointCoordinator(): Promise<SessionCheckpointCommit> {
       pendingOptions = mergeCheckpointOptions(pendingOptions, options);
     }
   } while (trailingCheckpointRequested);
+  // A partial commit can need a trailing pass too. Never acknowledge the
+  // destructive action or hand out a reusable receipt after such a failure.
+  if (failures.size) {
+    lastCommittedCheckpoint = undefined;
+    throw new PartialCheckpointError([...failures].join("\n"));
+  }
   lastCommittedCheckpoint = commit;
   return commit;
 }
@@ -401,6 +400,7 @@ export async function saveBeforeClose(
   const codex = useSettingsStore.getState().codex;
   const verifyStatus =
     !isSettingsWriteBlocked() && codex.restoreSession && codex.verifySessionOnExit;
+  let cleanupStarted = false;
   try {
     const committed = getReusableSessionCheckpointCommit();
     await withCodexStatusCheckpoint(
@@ -414,12 +414,24 @@ export async function saveBeforeClose(
           !(reused && committed && committed === getReusableSessionCheckpointCommit())
         )
           await flushSessionCheckpoint({ reason: "close", requireConclusive: verifyStatus });
+        cleanupStarted = true;
         await prepareTerminalExit(report, exit);
       },
       committed?.receiptToken,
+      async (failedProbeIds) => {
+        await flushSessionCheckpoint({ reason: "close", requireConclusive: true, failedProbeIds });
+      },
     );
   } catch (error) {
-    closingDown = false;
+    try {
+      // Preserve the other panes' history even on a failed close. Never
+      // interrupt running tasks or repeat cleanup that already began.
+      if (!cleanupStarted) await cacheTerminalOutputs(report, false);
+    } catch (cacheError) {
+      throw new Error([String(error), String(cacheError)].join("\n"), { cause: cacheError });
+    } finally {
+      closingDown = false;
+    }
     throw error;
   }
 }
@@ -440,7 +452,10 @@ export async function prepareTerminalExit(
 }
 
 /** Serialize and cache every terminal's history for the next launch. */
-export async function cacheTerminalOutputs(report?: ProgressReporter): Promise<void> {
+export async function cacheTerminalOutputs(
+  report?: ProgressReporter,
+  cleanOrphans = true,
+): Promise<void> {
   await report?.({ stage: "caching", completed: 0, total: null });
 
   // When settings had a parse error, don't overwrite the user's original file with defaults.
@@ -492,6 +507,8 @@ export async function cacheTerminalOutputs(report?: ProgressReporter): Promise<v
   }
   await report?.({ stage: "caching", completed, total: serializeMap.size });
 
+  // Failed close may have left the previous layout on disk.
+  if (!cleanOrphans) return;
   // Clean orphaned cache files after all cache writes have completed.
   const activePaneIds: string[] = [];
   // Output caches belong to content: every stacked layer keeps its own (ADR-0297).

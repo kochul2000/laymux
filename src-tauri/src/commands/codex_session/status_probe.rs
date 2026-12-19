@@ -43,6 +43,7 @@ const MAX_CLEAR_BATCHES: u16 = 32;
 pub struct CodexStatusCheckpointStart {
     token: String,
     targets: Vec<CodexStatusCheckpointTerminal>,
+    discovery_failures: HashMap<String, String>,
     reused_checkpoint: bool,
     allow_task_interrupt: bool,
 }
@@ -92,6 +93,8 @@ pub async fn begin_codex_status_checkpoint(
             token: token.clone(),
             deadline: Instant::now() + PROBE_TIMEOUT,
             sealed: false,
+            partial: false,
+            discovery_failures: HashMap::new(),
             owns_fence,
             allow_task_interrupt,
             completed: false,
@@ -112,9 +115,9 @@ pub async fn begin_codex_status_checkpoint(
                 .ok_or("Codex status checkpoint was cancelled")?
                 .check(&worker_token)?;
             tracing::info!("reusing committed Codex session checkpoint");
-            return Ok::<_, String>((Vec::new(), true));
+            return Ok::<_, String>((Vec::new(), HashMap::new(), true));
         }
-        let targets = targets::collect_targets(&worker_state)?;
+        let (targets, failures) = targets::collect_targets(&worker_state)?;
         let terminals: Vec<_> = targets
             .iter()
             .filter(|(_, target)| target.proof.is_none())
@@ -130,14 +133,15 @@ pub async fn begin_codex_status_checkpoint(
             .ok_or("Codex status checkpoint was cancelled")?;
         checkpoint.check(&worker_token)?;
         checkpoint.targets = targets;
-        Ok::<_, String>((terminals, false))
+        checkpoint.discovery_failures.clone_from(&failures);
+        Ok::<_, String>((terminals, failures, false))
     });
     let result = tokio::time::timeout(PROBE_TIMEOUT, worker)
         .await
         .map_err(|_| "Codex status target discovery timed out".to_owned())
         .and_then(|result| result.map_err(|error| error.to_string()))
         .and_then(|result| result);
-    let (terminals, reused_checkpoint) = match result {
+    let (terminals, discovery_failures, reused_checkpoint) = match result {
         Ok(ids) => ids,
         Err(error) => {
             finish_inner(&state, &token)?;
@@ -147,6 +151,7 @@ pub async fn begin_codex_status_checkpoint(
     Ok(CodexStatusCheckpointStart {
         token,
         targets: terminals,
+        discovery_failures,
         reused_checkpoint,
         allow_task_interrupt,
     })

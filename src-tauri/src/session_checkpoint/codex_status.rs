@@ -53,6 +53,9 @@ pub(crate) struct CodexStatusCheckpoint {
     /// Acquisition is bounded; verified evidence then lives with the fence
     /// through persistence and exit cleanup (ADR-0366).
     pub sealed: bool,
+    /// Partial evidence can be persisted but can never authorize teardown.
+    pub partial: bool,
+    pub discovery_failures: HashMap<String, String>,
     pub owns_fence: bool,
     pub allow_task_interrupt: bool,
     pub completed: bool,

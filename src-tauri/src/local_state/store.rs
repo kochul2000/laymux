@@ -1,5 +1,5 @@
 use super::models::{AttributionCoverage, CheckpointCommit, LocalSessionSnapshot};
-use super::preserve::{content_views, preserve_unknown};
+use super::preserve::{content_views, preserve_unresolved};
 use super::projection::MachineConfiguration;
 use crate::error::AppError;
 use crate::lock_ext::MutexExt;
@@ -162,11 +162,11 @@ impl LocalStateStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = load_session(&tx)?.unwrap_or_default();
         let mut committed = snapshot.clone();
-        preserve_unknown(&previous, &mut committed)?;
+        preserve_unresolved(&previous, &mut committed)?;
         let unresolved_terminal_ids: Vec<_> = committed
             .coverage
             .iter()
-            .filter(|c| c.state == "unknown")
+            .filter(|c| c.unresolved())
             .map(|c| c.terminal_id.clone())
             .collect();
         let needs_retry = !unresolved_terminal_ids.is_empty()
