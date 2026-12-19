@@ -10,11 +10,32 @@ interface PaneRect {
   h: number;
 }
 
+type PaneLayout = ReadonlyArray<Readonly<PaneRect>>;
+
 interface PaneMinimapProps {
-  panes: PaneRect[];
+  panes: PaneLayout;
   highlightIndex: number;
   width?: number;
   height?: number;
+}
+
+// memo가 이전 배열을 계속 들고 있어도 두 불변 배열의 좌표 비교는 한 번이면 된다.
+// 실제로 비교해 일치한 쌍만 공유하고, 어느 쪽도 캐시가 수명을 연장하지 않는다.
+const equalLayouts = new WeakMap<PaneLayout, WeakSet<PaneLayout>>();
+
+function sameLayout(prev: PaneLayout, next: PaneLayout) {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  const known = equalLayouts.get(prev);
+  if (known?.has(next) || equalLayouts.get(next)?.has(prev)) return true;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h) return false;
+  }
+  if (known) known.add(next);
+  else equalLayouts.set(prev, new WeakSet([next]));
+  return true;
 }
 
 function sameMinimap(prev: PaneMinimapProps, next: PaneMinimapProps) {
@@ -24,16 +45,7 @@ function sameMinimap(prev: PaneMinimapProps, next: PaneMinimapProps) {
     (prev.height ?? DEFAULT_HEIGHT) !== (next.height ?? DEFAULT_HEIGHT)
   )
     return false;
-  // 평소에는 모든 행이 같은 슬롯 배열을 공유한다. 레이어 변경 등으로
-  // 배열만 교체됐을 때도 슬롯 순서와 도형이 같으면 SVG를 재사용한다.
-  if (prev.panes === next.panes) return true;
-  return (
-    prev.panes.length === next.panes.length &&
-    prev.panes.every(({ x, y, w, h }, i) => {
-      const pane = next.panes[i];
-      return x === pane.x && y === pane.y && w === pane.w && h === pane.h;
-    })
-  );
+  return sameLayout(prev.panes, next.panes);
 }
 
 export const PaneMinimap = memo(function PaneMinimap({
