@@ -14,6 +14,8 @@ import {
 import { activateTerminalUnicodeProvider } from "./terminal-unicode-width";
 import type { TerminalOutputAttachment } from "./terminal-output-attach-coordinator";
 import { agentClearComposer } from "./agent-clear-composer";
+import { TerminalParserAdmission } from "./terminal-parser-admission";
+import { TerminalWriteFairScheduler } from "./terminal-write-fair-scheduler";
 
 const buildDir = mkdtempSync(path.join(tmpdir(), "laymux-checkpoint-worker-"));
 let asset: string;
@@ -77,6 +79,77 @@ function createWorker(): CheckpointWorkerPort {
 }
 
 describe("built checkpoint Worker screen parity", () => {
+  it("다른 터미널의 느린 Worker 뒤에 쌓인 크기 변경 전후의 셀을 순서대로 반영한다", async () => {
+    const scheduler = new TerminalWriteFairScheduler();
+    const slowOwner = Symbol();
+    const slow = new TerminalParserAdmission(scheduler, slowOwner, () => "background");
+    const fast = new TerminalParserAdmission(scheduler, Symbol(), () => "foreground");
+    const port = createWorker();
+    const blocked = new TerminalRenderCheckpointWorker({
+      admission: slow,
+      createWorker: () => port,
+    });
+    const moving = new TerminalRenderCheckpointWorker({ admission: fast, createWorker });
+    const geometry = { revision: 1, cols: 16, rows: 4 };
+    const resized = { revision: 2, cols: 20, rows: 5 };
+    const initial = {
+      state: { generation: 11, snapshotStartSeq: 0, snapshotSeq: 0, geometry },
+      snapshot: new Uint8Array(),
+    } as TerminalOutputAttachment;
+    const data = encoder.encode("FIRST");
+    const segment = { generation: 11, seqStart: 0, seqEnd: data.length, geometry, data };
+    try {
+      await Promise.all([blocked.attach(initial), moving.attach(initial)]);
+      const receive = port.onmessage!;
+      let resume!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        port.onmessage = (event) => {
+          resume = () => {
+            port.onmessage = receive;
+            receive(event);
+          };
+          resolve();
+        };
+      });
+      const waiting = blocked.apply(segment);
+      await paused;
+      const first = moving.apply(segment);
+      const suffix = encoder.encode(" SECOND");
+      const seq = data.length + suffix.length;
+      const second = moving.apply({
+        ...segment,
+        seqStart: data.length,
+        seqEnd: seq,
+        data: suffix,
+        geometry: resized,
+      });
+      await Promise.resolve();
+      expect(scheduler.hasPendingOtherOwner(slowOwner)).toBe(true);
+      resume();
+      await Promise.all([waiting, first, second]);
+      const result = await moving.capture({ generation: 11, seq, geometry: resized }, 4096);
+      expect(result.seq).toBe(seq);
+      const visible = new Terminal({
+        allowProposedApi: true,
+        cols: resized.cols,
+        rows: resized.rows,
+      });
+      try {
+        await new Promise<void>((resolve) => visible.write(result.data, resolve));
+        expect(visible.buffer.active.getLine(0)?.translateToString(true)).toBe("FIRST SECOND");
+      } finally {
+        visible.dispose();
+      }
+      const original = await blocked.capture({ generation: 11, seq: data.length, geometry }, 4096);
+      expect(original.data).toContain("FIRST");
+      expect(original.data).not.toContain("SECOND");
+    } finally {
+      blocked.dispose();
+      moving.dispose();
+      slow.dispose();
+      fast.dispose();
+    }
+  });
   it.each(["Claude", "Codex"] as const)(
     "%s의 리모트 입력창은 좁은 PC 격자와 달라도 PTY 격자로 판독한다",
     async (provider) => {

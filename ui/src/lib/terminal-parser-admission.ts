@@ -5,6 +5,7 @@ import type {
 } from "./terminal-write-fair-scheduler";
 import { TerminalWriteFairScheduler } from "./terminal-write-fair-scheduler";
 import type { TerminalWritePriority } from "./terminal-write-fair-scheduler";
+import type { TerminalParserTimingStage } from "./terminal-output-pipeline-metrics";
 import {
   TERMINAL_WRITE_BATCH_MAX_BYTES,
   TERMINAL_WRITE_BATCH_MAX_PARTS,
@@ -36,12 +37,14 @@ type ActiveLane = {
 export type TerminalParserTurnContext = TerminalWriteFairTurnContext & {
   /** Remaining byte budget in this pane's current global admission turn. */
   maxBytes: number;
+  recordTiming?: (stage: TerminalParserTimingStage, ms: number) => void;
 };
 
 export type TerminalParserTurn = (release: () => void, context: TerminalParserTurnContext) => void;
 
 type PendingLane = {
   turn: TerminalParserTurn;
+  requestedAt: number;
   requestedBytes?: number;
 };
 
@@ -71,18 +74,34 @@ export class TerminalParserAdmission {
   private cancelCheckpointRelease: CancelScheduledMacrotask | undefined;
   private lastGranted: TerminalParserLane | undefined;
   private disposed = false;
+  private readonly recordTiming?: TerminalParserTurnContext["recordTiming"];
 
   constructor(
     private readonly scheduler: TerminalWriteFairScheduler,
     private readonly owner: TerminalWriteFairOwner,
     private readonly resolvePriority: TerminalWritePriorityResolver,
     private readonly scheduleMacrotask: ScheduleCancelableMacrotask = scheduleCancelableMacrotask,
-  ) {}
+    recordTiming?: TerminalParserTurnContext["recordTiming"],
+  ) {
+    if (recordTiming) {
+      this.recordTiming = (stage, ms) => {
+        try {
+          recordTiming(stage, ms);
+        } catch {
+          // ADR-0080. 진단 실패가 파싱 승인이나 Worker 응답 후 차례 반환을 막지 않는다.
+        }
+      };
+    }
+  }
 
   request(lane: TerminalParserLane, turn: TerminalParserTurn, requestedBytes?: number): void {
     if (this.disposed || this.pending.has(lane)) return;
     if (lane === "checkpoint" && this.tryContinueCheckpoint(turn, requestedBytes)) return;
-    this.pending.set(lane, { turn, requestedBytes });
+    this.pending.set(lane, {
+      turn,
+      requestedBytes,
+      requestedAt: this.recordTiming ? performance.now() : 0,
+    });
     // A visible sibling discovered during a checkpoint callback belongs to the
     // pane's next turn. Keep it pending while the current checkpoint turn uses
     // its remaining byte/callback budget; the held-lease edge below queues the
@@ -163,7 +182,8 @@ export class TerminalParserAdmission {
       // A sibling lane belongs to the same pane share. Preserve the existing
       // 256 KiB sole-pane fast path; another pane owner is what makes a turn
       // globally contended and reduces both lanes to 64 KiB.
-      pending.turn(release, { ...context, maxBytes });
+      this.recordTiming?.(`${lane}Wait`, performance.now() - pending.requestedAt);
+      pending.turn(release, { ...context, maxBytes, recordTiming: this.recordTiming });
     } catch (error) {
       release();
       if (this.heldCheckpointLease) this.releaseHeldCheckpointLease();
@@ -247,7 +267,8 @@ export class TerminalParserAdmission {
     this.active = active;
     const release = () => this.release(active);
     try {
-      turn(release, { contended, maxBytes: remainingBytes });
+      this.recordTiming?.("checkpointWait", 0);
+      turn(release, { contended, maxBytes: remainingBytes, recordTiming: this.recordTiming });
     } catch (error) {
       release();
       if (this.heldCheckpointLease) this.releaseHeldCheckpointLease();

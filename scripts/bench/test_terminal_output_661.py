@@ -6,6 +6,91 @@ import terminal_output_661 as benchmark
 
 
 class TerminalOutput661BenchmarkTests(unittest.TestCase):
+    @patch.object(benchmark.time, "sleep")
+    @patch.object(benchmark, "terminal_output")
+    def test_no_screenshot_stops_control_probe_as_soon_as_last_final_arrives(
+        self, output, sleep
+    ):
+        done = threading.Event()
+        output.side_effect = ["FINAL-a", "still writing", "FINAL-b"]
+        sleep.side_effect = lambda _: self.assertFalse(done.is_set())
+
+        completed = benchmark.wait_for_finals(
+            {"a": "FINAL-a", "b": "FINAL-b"}, benchmark.time.monotonic() + 5, done
+        )
+
+        self.assertEqual(set(completed), {"a", "b"})
+        self.assertTrue(done.is_set())
+        sleep.assert_called_once_with(0.1)
+
+    @patch.object(benchmark.time, "sleep")
+    @patch.object(benchmark, "terminal_output", return_value="FINAL-a")
+    def test_standard_capture_keeps_the_finite_control_probe_schedule(self, output, sleep):
+        completed = benchmark.wait_for_finals(
+            {"a": "FINAL-a"}, benchmark.time.monotonic() + 5, None
+        )
+        self.assertIn("a", completed)
+        sleep.assert_called_once_with(0.1)
+
+    @patch.object(benchmark, "run", return_value={"acceptance": {"passed": True}})
+    def test_screenshot_is_default_and_can_be_disabled_for_16_panes(self, run):
+        argv = ["bench", "--expected-worktree", ".", "--output", "result", "--hot-panes", "16"]
+        for flags in ([], ["--no-screenshot", "--renderer-memory"]):
+            with patch.object(benchmark.sys, "argv", argv + flags), patch("builtins.print"):
+                self.assertEqual(benchmark.main(), 0)
+            args = run.call_args.args[0]
+            self.assertEqual(args.hot_panes, 16)
+            self.assertEqual(args.no_screenshot, bool(flags))
+            self.assertEqual(args.renderer_memory, bool(flags))
+
+    def test_missing_capture_is_never_reported_as_success(self):
+        self.assertEqual(benchmark.screenshot_acceptance([], enabled=False), {})
+        self.assertEqual(
+            benchmark.screenshot_acceptance([], enabled=True), {"screenshotSucceeded": False}
+        )
+
+    def test_parser_timings_weight_by_calls_and_exclude_setup_and_control(self):
+        def counters(calls, elapsed):
+            return {
+                lane + key: value
+                for lane in ("visibleWait", "checkpointWait", "workerRoundTrip")
+                for key, value in (("Count", calls), ("TotalMs", elapsed), ("MaxMs", 9))
+            }
+
+        before = {"a": counters(1, 5), "b": counters(1, 6)}
+        after = {"a": counters(3, 12), "b": counters(2, 11), "control": counters(50, 999)}
+        result = benchmark.parser_timings(before, after, ["a", "b"])
+        self.assertEqual(
+            result["visibleWait"],
+            {"count": 3, "totalMs": 12, "meanMs": 4, "sessionMaxMs": 9},
+        )
+        self.assertEqual(result["checkpointWait"]["count"], 3)
+        self.assertEqual(result["workerRoundTrip"]["meanMs"], 4)
+        del before["a"]["workerRoundTripCount"]
+        self.assertIsNone(benchmark.parser_timings(before, after, ["a", "b"])["workerRoundTrip"])
+        self.assertIsNone(benchmark.parser_timings(after, before, ["a", "b"])["visibleWait"])
+
+    def test_renderer_private_bytes_are_scoped_to_dev_webview_renderers(self):
+        def child(name, kind, private):
+            process = unittest.mock.Mock()
+            process.name.return_value = name
+            process.cmdline.return_value = [name, "--type=" + kind]
+            process.memory_info.return_value.private = private
+            return process
+
+        root = unittest.mock.Mock()
+        root.children.return_value = [
+            child("msedgewebview2.exe", "renderer", 100),
+            child("msedgewebview2.exe", "renderer", 20),
+            child("msedgewebview2.exe", "gpu-process", 50),
+            child("other.exe", "renderer", 300),
+        ]
+        self.assertEqual(benchmark.renderer_private_bytes(root), 120)
+        root.children.assert_called_once_with(recursive=True)
+        root.children.return_value = []
+        with self.assertRaises(benchmark.BenchmarkError):
+            benchmark.renderer_private_bytes(root)
+
     @patch.object(benchmark.subprocess, "check_output")
     def test_git_source_changes_ignores_only_known_dev_runtime_files(self, check_output):
         check_output.return_value = (

@@ -16,7 +16,20 @@
  * `closeTerminalSession`.
  */
 
-export interface TerminalOutputPipelineCounters {
+/** 개발 벤치가 구분하는 승인 대기와 성공한 Worker 왕복 시간. */
+const EMPTY_PARSER_TIMINGS = {
+  visibleWaitCount: 0,
+  visibleWaitTotalMs: 0,
+  visibleWaitMaxMs: 0,
+  checkpointWaitCount: 0,
+  checkpointWaitTotalMs: 0,
+  checkpointWaitMaxMs: 0,
+  workerRoundTripCount: 0,
+  workerRoundTripTotalMs: 0,
+  workerRoundTripMaxMs: 0,
+};
+
+export interface TerminalOutputPipelineCounters extends Partial<typeof EMPTY_PARSER_TIMINGS> {
   /** `terminal-output-v2` events the listener received. */
   deltaEvents: number;
   /** Bytes those events carried. */
@@ -112,15 +125,19 @@ const MAX_COUNTERS = new Set<TerminalOutputPipelineCounterName>([
   "writeBatchMaxParts",
   "writeSubmitMaxMs",
   "xtermParseMaxMs",
+  "visibleWaitMaxMs",
+  "checkpointWaitMaxMs",
+  "workerRoundTripMaxMs",
   "fitDeferredMaxMs",
 ]);
 
 const counters = new Map<string, TerminalOutputPipelineCounters>();
 
 function zeroed(): TerminalOutputPipelineCounters {
-  return Object.fromEntries(
+  const entry = Object.fromEntries(
     COUNTERS.map((name) => [name, 0]),
   ) as unknown as TerminalOutputPipelineCounters;
+  return import.meta.env.DEV ? Object.assign(entry, EMPTY_PARSER_TIMINGS) : entry;
 }
 
 function entryFor(terminalId: string): TerminalOutputPipelineCounters {
@@ -144,11 +161,24 @@ export function recordTerminalOutputPipeline(
   value = 1,
 ): void {
   const entry = entryFor(terminalId);
+  const previous = entry[counter] ?? 0;
   if (MAX_COUNTERS.has(counter)) {
-    if (value > entry[counter]) entry[counter] = value;
+    if (value > previous) entry[counter] = value;
     return;
   }
-  entry[counter] += value;
+  entry[counter] = previous + value;
+}
+
+export type TerminalParserTimingStage = "visibleWait" | "checkpointWait" | "workerRoundTrip";
+
+export function recordTerminalParserTiming(
+  terminalId: string,
+  stage: TerminalParserTimingStage,
+  ms: number,
+): void {
+  recordTerminalOutputPipeline(terminalId, `${stage}Count`);
+  recordTerminalOutputPipeline(terminalId, `${stage}TotalMs`, ms);
+  recordTerminalOutputPipeline(terminalId, `${stage}MaxMs`, ms);
 }
 
 export function terminalOutputPipelineCounters(terminalId: string): TerminalOutputPipelineCounters {

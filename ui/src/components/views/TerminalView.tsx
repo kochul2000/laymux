@@ -297,6 +297,7 @@ import {
 import { coalesceTerminalOutputSegments } from "@/lib/terminal-output-coalesce";
 import {
   recordTerminalOutputPipeline,
+  recordTerminalParserTiming,
   type TerminalOutputPipelineCounterName,
 } from "@/lib/terminal-output-pipeline-metrics";
 import { observeTerminalRender, recordWebglContextLoss } from "@/lib/terminal-render-metrics";
@@ -1291,6 +1292,10 @@ export function TerminalView({
       terminalWriteFairScheduler,
       terminalWriteFairOwner,
       () => terminalParserPriority(isContainerHiddenRef.current, isFocusedRef.current),
+      undefined,
+      import.meta.env.DEV
+        ? (stage, ms) => recordTerminalParserTiming(instanceId, stage, ms)
+        : undefined,
     );
     let terminalSessionReady = false;
     let initialExecutionHost: InitialExecutionHost = "unknown";

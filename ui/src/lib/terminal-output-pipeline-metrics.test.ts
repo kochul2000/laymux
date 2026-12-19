@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   allTerminalOutputPipelineCounters,
   forgetTerminalOutputPipelineCounters,
@@ -9,6 +9,22 @@ import {
 
 describe("terminalOutputPipelineCounters", () => {
   beforeEach(() => resetTerminalOutputPipelineCounters());
+
+  it("릴리스 진단은 개발 벤치 전용 파싱 시간을 전송하지 않는다", () => {
+    vi.stubEnv("DEV", false);
+    try {
+      recordTerminalOutputPipeline("release", "xtermWrites");
+      const values = allTerminalOutputPipelineCounters().release;
+      expect(values.xtermWrites).toBe(1);
+      expect(
+        Object.keys(values).filter((key) =>
+          /^(visibleWait|checkpointWait|workerRoundTrip)/.test(key),
+        ),
+      ).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("starts every counter at zero for an unknown terminal", () => {
     const counters = terminalOutputPipelineCounters("nobody");

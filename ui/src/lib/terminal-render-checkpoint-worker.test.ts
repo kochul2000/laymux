@@ -7,6 +7,12 @@ import {
 } from "./terminal-render-checkpoint-worker";
 import type { TerminalOutputAttachment } from "./terminal-output-attach-coordinator";
 import type { TerminalRenderCheckpoint } from "./terminal-render-checkpoint";
+import { TerminalParserAdmission } from "./terminal-parser-admission";
+import { TerminalWriteFairScheduler } from "./terminal-write-fair-scheduler";
+import {
+  recordTerminalParserTiming,
+  terminalOutputPipelineCounters,
+} from "./terminal-output-pipeline-metrics";
 
 class Port implements CheckpointWorkerPort {
   onmessage: CheckpointWorkerPort["onmessage"] = null;
@@ -40,6 +46,180 @@ async function attach(model: TerminalRenderCheckpointWorker, port: Port) {
   await result;
 }
 describe("checkpoint Worker admission and ownership", () => {
+  it.each(["실패", "폐기"])(
+    "Worker %s와 크기 변경·재연결이 겹쳐도 이전 응답을 격리하고 다음 화면에 차례를 넘긴다",
+    async (reason) => {
+      const tasks: Array<() => void> = [];
+      const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));
+      const admission = new TerminalParserAdmission(scheduler, Symbol(), () => "background");
+      const port = new Port();
+      const model = new TerminalRenderCheckpointWorker({ admission, createWorker: () => port });
+      const nextPort = new Port();
+      const replacement = new TerminalRenderCheckpointWorker({
+        admission,
+        createWorker: () => nextPort,
+      });
+      const segment = {
+        generation: 1,
+        seqStart: 0,
+        seqEnd: 1,
+        data: new Uint8Array([65]),
+        geometry,
+      };
+      try {
+        const applied = model.apply(segment);
+        const resized = model.apply({
+          ...segment,
+          seqStart: 1,
+          seqEnd: 2,
+          geometry: { ...geometry, revision: 2, cols: 100 },
+        });
+        const oldResults = Promise.allSettled([applied, resized]);
+        await Promise.resolve();
+        const lateReply = port.onmessage;
+        let finishMain!: () => void;
+        scheduler.request(Symbol(), (release) => {
+          finishMain = release;
+        });
+        expect(tasks).toHaveLength(0);
+        expect(port.messages).toHaveLength(1);
+        if (reason === "실패") port.onmessageerror?.(new MessageEvent("messageerror"));
+        model.dispose();
+        expect((await oldResults).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+        expect(tasks).toHaveLength(1);
+        tasks.shift()!();
+        const first = replacement.apply({ ...segment, generation: 2 });
+        await Promise.resolve();
+        expect(nextPort.messages).toHaveLength(0);
+        expect(tasks).toHaveLength(0);
+        finishMain();
+        tasks.shift()!();
+        expect(nextPort.messages[0]).toMatchObject({
+          op: "apply",
+          segment: { generation: 2, seqStart: 0 },
+        });
+        lateReply?.({ data: { id: 1, ok: true } } as MessageEvent<CheckpointWorkerResponse>);
+        const sibling = vi.fn((release: () => void) => release());
+        admission.request("visible", sibling);
+        expect(sibling).not.toHaveBeenCalled();
+        expect(tasks).toHaveLength(0);
+        nextPort.reply(1);
+        await first;
+        await vi.waitFor(() => expect(tasks).toHaveLength(1));
+        tasks.shift()!();
+        expect(sibling).toHaveBeenCalledOnce();
+        expect(scheduler.isIdleForTests()).toBe(true);
+      } finally {
+        model.dispose();
+        replacement.dispose();
+        admission.dispose();
+      }
+    },
+  );
+
+  it("승인과 Worker 왕복 계측이 모두 실패해도 파싱을 완료하고 다음 터미널에 차례를 넘긴다", async () => {
+    const tasks: Array<() => void> = [];
+    const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));
+    const measured: string[] = [];
+    const admission = new TerminalParserAdmission(
+      scheduler,
+      Symbol(),
+      () => "foreground",
+      undefined,
+      (stage) => {
+        measured.push(stage);
+        throw new Error("진단 실패");
+      },
+    );
+    const port = new Port();
+    const model = new TerminalRenderCheckpointWorker({ admission, createWorker: () => port });
+    const visible = vi.fn((release: () => void) => release());
+    const other = vi.fn((release: () => void) => release());
+    try {
+      admission.request("visible", visible);
+      expect(visible).toHaveBeenCalledOnce();
+      const applying = model.apply({
+        generation: 1,
+        seqStart: 0,
+        seqEnd: 1,
+        data: new Uint8Array([65]),
+        geometry,
+      });
+      await Promise.resolve();
+      scheduler.request(Symbol(), other);
+      expect(other).not.toHaveBeenCalled();
+      expect(tasks).toHaveLength(0);
+      port.reply(port.messages[0].id);
+      await expect(applying).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(tasks).toHaveLength(1));
+      tasks.shift()!();
+      expect(measured).toEqual(["visibleWait", "checkpointWait", "workerRoundTrip"]);
+      expect(other).toHaveBeenCalledOnce();
+      expect(scheduler.isIdleForTests()).toBe(true);
+    } finally {
+      model.dispose();
+      admission.dispose();
+    }
+  });
+
+  it("화면·체크포인트 승인 대기와 성공한 Worker 왕복을 따로 기록한다", async () => {
+    const tasks: Array<() => void> = [];
+    const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));
+    const admission = new TerminalParserAdmission(
+      scheduler,
+      Symbol(),
+      () => "foreground",
+      undefined,
+      (stage, ms) => recordTerminalParserTiming("timed", stage, ms),
+    );
+    const port = new Port();
+    const model = new TerminalRenderCheckpointWorker({ admission, createWorker: () => port });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      let finish!: () => void;
+      admission.request("visible", (release) => (finish = release));
+      const apply = (seqStart: number) =>
+        model.apply({
+          generation: 1,
+          seqStart,
+          seqEnd: seqStart + 1,
+          data: new Uint8Array([65]),
+          geometry,
+        });
+      const first = apply(0);
+      const second = apply(1);
+      await Promise.resolve();
+      now.mockReturnValue(7);
+      finish();
+      tasks.shift()!();
+      admission.request("visible", (release) => release());
+      expect(terminalOutputPipelineCounters("timed").workerRoundTripCount).toBe(0);
+      now.mockReturnValue(18);
+      port.reply(port.messages[0].id);
+      await first;
+      await vi.waitFor(() => expect(port.messages).toHaveLength(2));
+      now.mockReturnValue(23);
+      port.reply(port.messages[1].id);
+      await second;
+      await vi.waitFor(() => expect(tasks).toHaveLength(1));
+      tasks.shift()!();
+      expect(terminalOutputPipelineCounters("timed")).toMatchObject({
+        visibleWaitCount: 2,
+        visibleWaitTotalMs: 16,
+        visibleWaitMaxMs: 16,
+        checkpointWaitCount: 2,
+        checkpointWaitTotalMs: 7,
+        checkpointWaitMaxMs: 7,
+        workerRoundTripCount: 2,
+        workerRoundTripTotalMs: 16,
+        workerRoundTripMaxMs: 11,
+      });
+    } finally {
+      now.mockRestore();
+      model.dispose();
+      admission.dispose();
+    }
+  });
   it("ignores late errors from a disposed Worker without cancelling its replacement", async () => {
     const admission = { request: vi.fn(), cancel: vi.fn() };
     const oldPort = new Port();
