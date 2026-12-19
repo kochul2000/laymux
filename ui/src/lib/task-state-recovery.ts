@@ -1,3 +1,4 @@
+import { terminalIndex } from "@/lib/terminal-index";
 import { invoke } from "@tauri-apps/api/core";
 import { onTaskStateRefresh } from "./task-state-refresh";
 import { useTerminalStore } from "@/stores/terminal-store";
@@ -19,7 +20,7 @@ export function subscribeTaskStateRecovery(): () => void {
     void invoke("request_terminal_activity_refresh", { ids: [...ids] }).catch(() => {});
   });
   const terminals = useTerminalStore.subscribe((state, before) => {
-    const previous = new Map(before.instances.map((i) => [i.id, i]));
+    const previous = terminalIndex(before.instances);
     requestTaskStateRefresh(
       state.instances
         .filter((i) => {

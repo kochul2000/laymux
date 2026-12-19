@@ -1,3 +1,4 @@
+import { terminalIndex } from "@/lib/terminal-index";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
@@ -85,16 +86,14 @@ export function PaneStackStrip({
     useShallow((s) =>
       layers.map((layer, index) => {
         const id = terminalIds[index];
-        const instance = id ? s.instances.find((candidate) => candidate.id === id) : undefined;
+        const instance = id ? terminalIndex(s.instances).get(id) : undefined;
         return layerTabTitle(layerTitleInput(layer, instance));
       }),
     ),
   );
   const active = useTerminalStore(
     useShallow((s) =>
-      terminalIds.map((id) =>
-        id ? s.instances.some((candidate) => candidate.id === id && candidate.outputActive) : false,
-      ),
+      terminalIds.map((id) => (id ? !!terminalIndex(s.instances).get(id)?.outputActive : false)),
     ),
   );
   const unread = useNotificationStore(

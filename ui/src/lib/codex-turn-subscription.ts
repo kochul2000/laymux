@@ -1,3 +1,4 @@
+import { terminalIndex } from "@/lib/terminal-index";
 import { getCodexTurnStates, type CodexTurnSnapshot } from "./tauri-api";
 import { useTerminalStore, type TerminalInstance } from "@/stores/terminal-store";
 import { observeTaskInput, observeTerminalTask } from "./terminal-task-observers";
@@ -161,8 +162,8 @@ export function subscribeCodexTurnStates(): () => void {
   }
 
   const unsubscribe = useTerminalStore.subscribe((state, before) => {
-    const currentById = new Map(state.instances.map((instance) => [instance.id, instance]));
-    const oldById = new Map(before.instances.map((instance) => [instance.id, instance]));
+    const currentById = terminalIndex(state.instances);
+    const oldById = terminalIndex(before.instances);
     const ids = new Set([...currentById.keys(), ...oldById.keys()]);
     for (const id of ids) {
       const current = currentById.get(id);

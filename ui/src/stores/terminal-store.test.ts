@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { terminalIndex } from "@/lib/terminal-index";
 import { useTerminalStore } from "./terminal-store";
 
 describe("TerminalStore", () => {
@@ -24,6 +25,21 @@ describe("TerminalStore", () => {
     expect(inst.label).toBe("PS");
     expect(inst.lastActivityAt).toBeGreaterThan(0);
     expect(inst.isFocused).toBe(false);
+  });
+
+  it("동일한 배열의 ID 인덱스는 공유하고 교체·삭제 전 스냅샷은 보존한다", () => {
+    const { registerInstance, unregisterInstance } = useTerminalStore.getState();
+    const config = { id: "t1", syncGroup: "g", workspaceId: "ws-1" };
+    registerInstance({ ...config, profile: "PowerShell" });
+    const before = useTerminalStore.getState().instances;
+    const original = terminalIndex(before);
+    registerInstance({ ...config, profile: "WSL" });
+    const after = useTerminalStore.getState().instances;
+    expect(terminalIndex(after).get("t1")?.profile).toBe("WSL");
+    expect(terminalIndex(before)).toBe(original);
+    expect(original.get("t1")?.profile).toBe("PowerShell");
+    unregisterInstance("t1");
+    expect(terminalIndex(useTerminalStore.getState().instances).has("t1")).toBe(false);
   });
 
   it("registers with default label from profile when label not provided", () => {

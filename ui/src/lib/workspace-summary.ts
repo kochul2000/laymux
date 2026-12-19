@@ -1,7 +1,8 @@
+import { terminalIndex } from "@/lib/terminal-index";
 import type { TerminalInstance, TerminalActivityInfo } from "@/stores/terminal-store";
 import { projectTerminalDisplay, type TerminalDisplayContext } from "./terminal-display-context";
 import type { Notification } from "@/stores/notification-store";
-import type { WorkspacePane } from "@/stores/types";
+import type { PaneLayer, WorkspacePane } from "@/stores/types";
 import type { TerminalSummaryResponse } from "@/lib/tauri-api";
 import { toTerminalId } from "@/lib/pane-ids";
 import {
@@ -73,37 +74,47 @@ export function projectWorkspaceTerminals(
   instances: TerminalInstance[],
   displayContexts: Record<string, TerminalDisplayContext> = {},
 ): TerminalInstance[] {
-  const instancesById = new Map(instances.map((instance) => [instance.id, instance]));
-  // Every terminal layer is a terminal of the workspace, stacked or not (ADR-0297).
+  const byId = terminalIndex(instances);
+  return workspaceTerminalLayers(panes).map(({ id, layer }) =>
+    projectWorkspaceTerminal(workspaceId, layer, byId.get(id), displayContexts[id]),
+  );
+}
+
+// 숨겨진 레이어와 스택의 비활성 레이어도 같은 순서로 포함한다(ADR-0297).
+export function workspaceTerminalLayers(panes: WorkspacePane[]) {
   return panes
     .flatMap((slot) => slot.layers)
-    .filter((pane) => pane.view.type === "TerminalView")
-    .map((pane) => {
-      const terminalId = toTerminalId(pane.id);
-      const instance = instancesById.get(terminalId);
-      const lastCwd = pane.view.lastCwd as string | undefined;
-      if (instance) {
-        return projectTerminalDisplay(
-          !instance.cwd && lastCwd ? { ...instance, cwd: lastCwd } : instance,
-          displayContexts[terminalId],
-        );
-      }
-      const configuredProfile = pane.view.profile as string | undefined;
-      const profile = configuredProfile || "PowerShell";
-      return projectTerminalDisplay(
-        {
-          id: terminalId,
-          profile,
-          syncGroup: workspaceId,
-          workspaceId,
-          label: configuredProfile || "Terminal",
-          cwd: lastCwd,
-          lastActivityAt: 0,
-          isFocused: false,
-        },
-        displayContexts[terminalId],
-      );
-    });
+    .filter((layer) => layer.view.type === "TerminalView")
+    .map((layer) => ({ id: toTerminalId(layer.id), layer }));
+}
+
+export function projectWorkspaceTerminal(
+  workspaceId: string,
+  layer: PaneLayer,
+  instance: TerminalInstance | undefined,
+  context: TerminalDisplayContext | undefined,
+): TerminalInstance {
+  const lastCwd = layer.view.lastCwd as string | undefined;
+  if (instance) {
+    return projectTerminalDisplay(
+      !instance.cwd && lastCwd ? { ...instance, cwd: lastCwd } : instance,
+      context,
+    );
+  }
+  const configuredProfile = layer.view.profile as string | undefined;
+  return projectTerminalDisplay(
+    {
+      id: toTerminalId(layer.id),
+      profile: configuredProfile || "PowerShell",
+      syncGroup: workspaceId,
+      workspaceId,
+      label: configuredProfile || "Terminal",
+      cwd: lastCwd,
+      lastActivityAt: 0,
+      isFocused: false,
+    },
+    context,
+  );
 }
 
 const WORKSPACE_LABEL_ABBREVIATIONS: Record<string, string> = {
