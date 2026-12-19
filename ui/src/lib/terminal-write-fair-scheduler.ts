@@ -284,8 +284,9 @@ export class TerminalWriteFairScheduler {
   private runNext(): void {
     if (!this.canStartTurn()) return;
 
-    const owner = this.selectNextOwner();
-    if (owner === undefined) return;
+    const selected = this.selectNextOwner();
+    if (!selected) return;
+    const { owner, priority } = selected;
     const pending = this.pendingTurns.get(owner);
     if (pending === undefined) return;
 
@@ -299,6 +300,8 @@ export class TerminalWriteFairScheduler {
       pending.turn(release, {
         contended: this.hasPendingOtherOwner(owner),
         waitForWorker: () => {
+          // 포커스된 셸의 다음 echo가 추가로 시작한 다른 화면 뒤에 밀리지 않게 한다.
+          if (priority === "focused") return;
           if (this.activeTurns.get(owner) !== activeTurn) return;
           activeTurn.waitingForWorker = true;
           this.scheduleNext();
@@ -310,7 +313,8 @@ export class TerminalWriteFairScheduler {
     }
   }
 
-  private selectNextOwner(): TerminalWriteFairOwner | undefined {
+  private selectNextOwner():
+    { owner: TerminalWriteFairOwner; priority: TerminalWritePriority } | undefined {
     // Tier 1 picks a class by its share; tier 2 picks that class's
     // longest-waiting pane. Only classes that actually have a pending pane join
     // the cycle, so an idle class lends its share to the busy ones.
@@ -349,7 +353,8 @@ export class TerminalWriteFairScheduler {
         ),
       );
     }
-    return longestWaitingPerClass.get(selectedClass);
+    const owner = longestWaitingPerClass.get(selectedClass);
+    return owner === undefined ? undefined : { owner, priority: selectedClass };
   }
 
   /** The absolute floor: whichever pending class has waited out its bound. */

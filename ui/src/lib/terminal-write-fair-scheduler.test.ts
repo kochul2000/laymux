@@ -32,6 +32,33 @@ function createHarness() {
 }
 
 describe("TerminalWriteFairScheduler", () => {
+  it("선택 시점에 포커스된 터미널의 Worker를 기다리는 동안 새 차례를 추가하지 않는다", () => {
+    const { scheduler, scheduled, runNextTask } = createHarness();
+    let priority: TerminalWritePriority = "background";
+    let finish!: () => void;
+    const next = vi.fn((release: () => void) => release());
+    const first = owner("first");
+    scheduler.request(first, (_, context) => context.waitForWorker?.());
+    scheduler.request(owner("next"), next);
+    scheduler.request(
+      owner("control"),
+      (release, context) => {
+        finish = release;
+        context.waitForWorker?.();
+      },
+      () => priority,
+    );
+    priority = "focused";
+    runNextTask();
+    expect(next).not.toHaveBeenCalled();
+    scheduler.cancel(first);
+    expect(scheduled).toHaveLength(0);
+    finish();
+    runNextTask();
+    expect(next).toHaveBeenCalledOnce();
+    expect(scheduler.isIdleForTests()).toBe(true);
+  });
+
   it("두 Worker가 대기해도 같은 소유자와 세 번째 작업은 기존 차례가 끝나야 시작한다", () => {
     const { scheduler, scheduled, runNextTask } = createHarness();
     const a = owner("pane-a");
