@@ -12485,6 +12485,59 @@ describe("TerminalView desktop input composer", () => {
     expect(writtenStream()).toBe(writesBeforeV2);
   });
 
+  it.each(["v2", "v3"])(
+    "%s 후속 ACK는 재생을 마친 초기 snapshot을 참조하지 않는다",
+    async (version) => {
+      const terminalId = `t-output-${version}-replay-lifetime`;
+      const token = `lease-${version}`;
+      const v3 = version === "v3";
+      const size = 262_113;
+      const readGeneration = vi.fn(() => 7);
+      let backing!: WeakRef<ArrayBuffer>;
+      mockAttachTerminalOutput.mockImplementationOnce(async () => {
+        const attachment = v3Attachment();
+        const snapshot = new Uint8Array(size).fill(88);
+        backing = new WeakRef(snapshot.buffer);
+        return {
+          flowControl: v3 ? attachment.flowControl : { token, windowBytes: 524288 },
+          state: {
+            ...attachment.state,
+            protocolRevision: v3 ? 3 : 0,
+            get generation() {
+              return readGeneration();
+            },
+            snapshotSeq: size,
+            sourceSeq: size,
+          },
+          snapshot,
+        };
+      });
+      render(<TerminalView instanceId={terminalId} profile="PowerShell" syncGroup="" />);
+      await vi.waitFor(() => {
+        if (v3) expect(allTerminalOutputV3Diagnostics()[terminalId]?.state).toBe("active");
+        expect(mockAcknowledgeTerminalOutput).toHaveBeenCalledWith(terminalId, 7, token, size);
+      });
+      expect(writtenStream()).toContain("X".repeat(size));
+      const listener = v3 ? mockOnTerminalOutputV3 : mockOnTerminalOutput;
+      const emit = listener.mock.calls.find(([id]) => id === terminalId)?.[1];
+      // mock의 호출 기록도 snapshot을 참조한다. 실제 송신자는 살아 있는 채로 검사한다.
+      vi.clearAllMocks();
+      // npm test -- TerminalView.test.tsx -t "후속 ACK" --execArgv=--expose-gc
+      if (globalThis.gc) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        globalThis.gc();
+        expect(backing.deref()?.byteLength).toBeUndefined();
+      }
+      act(() =>
+        emit(v3 ? v3Envelope(1, size, "tail") : { ...outputDelta(size, "tail"), generation: 7 }),
+      );
+      await vi.waitFor(() =>
+        expect(mockAcknowledgeTerminalOutput).toHaveBeenCalledWith(terminalId, 7, token, size + 4),
+      );
+      expect(readGeneration).not.toHaveBeenCalled();
+    },
+  );
+
   it("pulls one exact missing v3 envelope before admitting its observed successor", async () => {
     const terminalId = "t-output-v3-exact-repair";
     mockAttachTerminalOutput.mockResolvedValueOnce(v3Attachment());
