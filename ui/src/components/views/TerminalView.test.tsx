@@ -11688,8 +11688,9 @@ describe("TerminalView", () => {
       });
 
       expect(WebglAddon).toHaveBeenCalledTimes(5);
-      const gaps = webglInitTimes.slice(1).map((time, i) => time - webglInitTimes[i]);
-      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(150);
+      // 가짜 시계는 ResizeObserver 안의 첫 0ms 타이머를 다음 tick(1ms)에 실행한다.
+      // 나머지 예약은 0ms를 기준으로 150ms 간격을 유지해야 한다.
+      expect(webglInitTimes).toEqual([1, 150, 300, 450, 600]);
 
       vi.useRealTimers();
     });
