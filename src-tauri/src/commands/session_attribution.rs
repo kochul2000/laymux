@@ -457,7 +457,7 @@ pub(crate) fn get_terminal_session_attributions_scoped(
                     .get(&terminal_id)
                     .map(|handle| handle.terminal_generation()),
             );
-            let attribution = match current_handles.get(&terminal_id) {
+            let mut attribution = match current_handles.get(&terminal_id) {
                 Some(handle) => apply_unconsumed_restore(
                     attribution,
                     handle,
@@ -465,12 +465,16 @@ pub(crate) fn get_terminal_session_attributions_scoped(
                 ),
                 None => attribution,
             };
-            let mut attribution = attribution;
             if attribution.state == SessionAttributionState::Unknown
                 && unverified_codex.contains(&terminal_id)
             {
-                // A failed Codex screen read must not resurrect a prior Claude or Grok session.
-                attribution.provider = Some("codex");
+                status::constrain_failed_codex(
+                    &mut attribution,
+                    &terminal_id,
+                    liveness,
+                    &claude,
+                    &grok,
+                );
             }
             (terminal_id, attribution)
         })

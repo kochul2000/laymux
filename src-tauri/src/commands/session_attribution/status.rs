@@ -42,3 +42,69 @@ pub(super) fn merge(
     }
     Ok(unverified_codex)
 }
+
+/// The Codex process observed at discovery may have yielded the same PTY
+/// to another provider. Do not restore either side of a conflicting handoff.
+pub(super) fn constrain_failed_codex(
+    verdict: &mut super::TerminalSessionAttribution,
+    id: &str,
+    live: super::PtyAppLiveness,
+    claude: &ProviderSessionLookup,
+    grok: &ProviderSessionLookup,
+) {
+    use super::PtyAppLiveness::{Ambiguous, Running};
+    if claude.attributions.contains_key(id)
+        || grok.attributions.contains_key(id)
+        || matches!(live, Running("Claude" | "Grok") | Ambiguous)
+    {
+        verdict.state = super::SessionAttributionState::ActiveButUnidentified;
+        verdict.provider = None;
+    } else {
+        verdict.provider = Some("codex");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::session_attribution::{unknown_attribution, SessionAttributionState};
+    use crate::process_tree::PtyAppLiveness::{Ambiguous, Running, Unknown};
+
+    #[test]
+    fn failed_codex_verification_cannot_resurrect_codex_after_a_provider_handover() {
+        for (provider, live, conflict) in [
+            (Some("claude"), Unknown, true),
+            (Some("grok"), Running("Codex"), true),
+            (None, Running("Claude"), true),
+            (None, Running("Grok"), true),
+            (None, Ambiguous, true),
+            (None, Running("Codex"), false),
+            (None, Unknown, false),
+        ] {
+            let mut claude = ProviderSessionLookup::default();
+            let mut grok = ProviderSessionLookup::default();
+            if let Some(provider) = provider {
+                let next = if provider == "claude" {
+                    &mut claude
+                } else {
+                    &mut grok
+                };
+                next.attributions.insert("pane".into(), Some("next".into()));
+            }
+            let mut verdict = unknown_attribution(3);
+            constrain_failed_codex(&mut verdict, "pane", live, &claude, &grok);
+            assert_eq!(verdict.generation, 3);
+            assert_eq!(verdict.session_id, None);
+            if conflict {
+                assert_eq!(
+                    verdict.state,
+                    SessionAttributionState::ActiveButUnidentified
+                );
+                assert_eq!(verdict.provider, None);
+            } else {
+                assert_eq!(verdict.state, SessionAttributionState::Unknown);
+                assert_eq!(verdict.provider, Some("codex"));
+            }
+        }
+    }
+}

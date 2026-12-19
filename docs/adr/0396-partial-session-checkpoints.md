@@ -1,6 +1,6 @@
 # 0396. 종료 확인이 실패해도 pane별 복원점을 저장한다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 - Source: 사용자 요청(한 pane의 확인 실패에도 직전 기록과 나머지 pane의 최신 기록 보존), [세션 영속](../architecture/data-flow.md), [ADR-0299](0299-portable-settings-and-local-sqlite-state.md), [ADR-0323](0323-update-checkpoint-follows-pty-ownership.md)
 - 관계: [ADR-0222](0222-agent-session-checkpoint-coordinator.md)의 미식별 ID 삭제와 [ADR-0366](0366-codex-close-proof-lives-through-fenced-save.md)의 전원 확인 후 저장 조건을 부분 대체한다. [ADR-0279](0279-lifecycle-explicit-loss-override.md)의 손실 동의와 종료 조건은 유지한다.
