@@ -121,10 +121,9 @@ function applyTerminalSessionFields(
     return savedView;
   }
 
-  // Live pane, no provider claims it → it is a shell pane now, so any id from
-  // an earlier run is stale. Panes with no live terminal (another workspace,
-  // never started this run) keep theirs — they were never given a chance to
-  // prove anything.
+  // Never treat the UI's stale ID as new proof. For an unidentified live
+  // agent SQLite may restore its own matching last commit (ADR-0396).
+  // A confirmed shell clears the previous agent unconditionally.
   if (attribution === "noAgent" || attribution === "activeButUnidentified") {
     delete savedView.lastClaudeSession;
     delete savedView.lastCodexSession;
@@ -353,6 +352,34 @@ async function collectSessionCheckpointInternal(
     cwdLookupFailed,
     attributionLookupFailed: runtime.attributionLookupFailed,
   };
+}
+
+/** Drop unverified second-read values before sending the snapshot to Rust.
+ * SQLite restores eligible fields from the previous commit (ADR-0396). */
+export function maskUnverifiedSessions(
+  checkpoint: CollectedSessionCheckpoint,
+  masked: ReadonlyMap<string, TerminalAttributionCoverage>,
+) {
+  const entries = new Map(checkpoint.coverage.map((entry) => [entry.terminalId, entry]));
+  for (const [terminalId, entry] of masked) entries.set(terminalId, entry);
+  checkpoint.coverage = [...entries.values()];
+  function mask(id: string | undefined, view: SavedTerminalView | undefined) {
+    if (!id || view?.type !== "TerminalView" || !masked.has(toTerminalId(id))) return;
+    delete view.lastAgentFresh;
+    delete view.lastClaudeSession;
+    delete view.lastCodexSession;
+    delete view.lastGrokSession;
+  }
+  for (const ws of checkpoint.settings.workspaces) {
+    for (const pane of ws.panes) {
+      if (pane.layers?.length) {
+        for (const layer of pane.layers) mask(layer.id, layer.view);
+      } else mask(pane.id, pane.view);
+    }
+  }
+  for (const dock of checkpoint.settings.docks ?? []) {
+    for (const pane of dock.panes ?? []) mask(pane.id, pane.view);
+  }
 }
 
 /** Collect settings plus the attribution confidence for every live terminal. */

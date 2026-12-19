@@ -64,8 +64,10 @@ fn fixture() -> (
         owns_fence: true,
         allow_task_interrupt: false,
         sealed: false,
+        partial: false,
         completed: false,
         update_request_id: None,
+        discovery_failures: HashMap::new(),
         targets,
     });
     (state, lookup, processes)
@@ -116,10 +118,18 @@ fn sealed_screen_proof_cannot_hide_a_new_or_cleared_live_title_without_lifecycle
             verified_with_processes(&state, &lookup, GuestObservation::starting_now(), || {
                 Ok(processes)
             });
+        let result = result.unwrap();
         if change == "unchanged" {
-            assert_eq!(result.unwrap()[terminal], (7, id, true));
+            assert_eq!(result[terminal].as_ref().unwrap(), &(7, id, true));
         } else {
-            assert!(result.unwrap_err().contains("title"), "{change}");
+            assert!(
+                result[terminal]
+                    .as_ref()
+                    .unwrap_err()
+                    .reason
+                    .contains("title"),
+                "{change}"
+            );
         }
     }
 }
@@ -141,18 +151,13 @@ fn sealed_proof_survives_acquisition_deadline_and_still_revalidates_conversation
             verified_with_processes(&state, &lookup, GuestObservation::starting_now(), || {
                 Ok(processes)
             });
-        if changed {
-            assert!(
-                result.is_err(),
-                "lost current conversation cannot use a sealed proof"
-            );
-        } else {
-            assert_eq!(
-                result.unwrap().len(),
-                8,
-                "slow save keeps every verified conversation"
-            );
-        }
+        let result = result.unwrap();
+        assert_eq!(result.len(), 8);
+        assert_eq!(result["pane-0"].is_err(), changed);
+        assert_eq!(
+            result.values().filter(|v| v.is_ok()).count(),
+            if changed { 7 } else { 8 }
+        );
     }
 }
 
@@ -164,7 +169,8 @@ fn eight_panes_share_process_discovery_and_the_already_collected_conversations()
     })
     .unwrap();
     assert_eq!(result.len(), 8);
-    for (terminal, (_, id, fresh)) in result {
+    for (terminal, verification) in result {
+        let (_, id, fresh) = verification.unwrap();
         assert_eq!(lookup.attributions[&terminal].as_deref(), Some(id.as_str()));
         assert!(!fresh);
     }
@@ -188,13 +194,13 @@ fn a_failed_lost_or_changed_selection_cannot_be_overwritten_by_the_earlier_proof
                 );
             }
         }
-        assert!(
-            verified_with_processes(&state, &lookup, GuestObservation::starting_now(), || Ok(
-                processes
-            ))
-            .is_err(),
-            "{change}"
-        );
+        let result =
+            verified_with_processes(&state, &lookup, GuestObservation::starting_now(), || {
+                Ok(processes)
+            })
+            .unwrap();
+        assert!(result["pane-0"].is_err(), "{change}");
+        assert_eq!(result.values().filter(|v| v.is_ok()).count(), 7, "{change}");
     }
 }
 
@@ -223,14 +229,125 @@ fn current_pid_incarnation_and_terminal_generation_are_still_required() {
                 );
             }
         }
-        assert!(
-            verified_with_processes(&state, &lookup, GuestObservation::starting_now(), || Ok(
-                processes
-            ))
-            .is_err(),
+        let result =
+            verified_with_processes(&state, &lookup, GuestObservation::starting_now(), || {
+                Ok(processes)
+            })
+            .unwrap();
+        assert_eq!(
+            result["pane-0"].as_ref().unwrap_err().generation,
+            Some(7),
             "{change}"
         );
+        assert_eq!(result.values().filter(|v| v.is_ok()).count(), 7, "{change}");
     }
+}
+
+#[test]
+fn sealed_partial_batch_keeps_verified_siblings_of_discovery_input_and_revalidation_failures() {
+    let (state, lookup, mut processes) = fixture();
+    {
+        let mut slot = state.session_checkpoint.codex_status.lock().unwrap();
+        let checkpoint = slot.as_mut().unwrap();
+        checkpoint.sealed = true;
+        checkpoint.partial = true;
+        checkpoint.targets.remove("pane-0");
+        checkpoint.discovery_failures.insert(
+            "pane-0".into(),
+            crate::session_checkpoint::codex_status::DiscoveryFailure {
+                reason: "missing directory".into(),
+                confirmed_codex: true,
+            },
+        );
+        checkpoint.targets.get_mut("pane-1").unwrap().proof = None;
+        checkpoint.targets.get_mut("pane-2").unwrap().next_step =
+            Some(crate::session_checkpoint::codex_status::CodexStatusStep::Submit);
+    }
+    processes.remove("pane-3");
+    let result = verified_with_processes(&state, &lookup, GuestObservation::starting_now(), || {
+        Ok(processes)
+    })
+    .unwrap();
+    assert_eq!(result.len(), 8);
+    for i in 0..8 {
+        let terminal = format!("pane-{i}");
+        if i < 4 {
+            assert!(result[&terminal].is_err(), "{terminal}");
+        } else {
+            assert_eq!(
+                result[&terminal].as_ref().unwrap().1,
+                lookup.attributions[&terminal].clone().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_sealed_proof_blocks_resume_and_stays_in_coverage_after_the_pty_disappears() {
+    use crate::commands::session_attribution::{
+        get_terminal_session_attributions_impl, SessionAttributionState,
+    };
+    let (state, _, _) = fixture();
+    {
+        let mut slot = state.session_checkpoint.codex_status.lock().unwrap();
+        let checkpoint = slot.as_mut().unwrap();
+        checkpoint.partial = true;
+        checkpoint.sealed = true;
+        checkpoint
+            .targets
+            .retain(|id, _| id == "pane-1" || id == "pane-2");
+        checkpoint.discovery_failures.insert(
+            "pane-0".into(),
+            crate::session_checkpoint::codex_status::DiscoveryFailure {
+                reason: "failed discovery".into(),
+                confirmed_codex: false,
+            },
+        );
+        for target in checkpoint.targets.values_mut() {
+            target.proof = None;
+        }
+    }
+    {
+        let mut handles = state.pty_handles.lock().unwrap();
+        handles.clear();
+        for i in [0, 1] {
+            handles.insert(
+                format!("pane-{i}"),
+                crate::pty::PtyHandle::from_test_writer_for_generation(
+                    Box::new(std::io::sink()),
+                    7,
+                )
+                .with_session_restore(Some(("codex", format!("previous-{i}")))),
+            );
+        }
+    }
+    let result = get_terminal_session_attributions_impl(
+        None,
+        None,
+        None,
+        &state,
+        GuestObservation::starting_now(),
+    )
+    .unwrap();
+    assert_eq!(result.len(), 3);
+    for i in 0..3 {
+        let verdict = &result[&format!("pane-{i}")];
+        assert_eq!(verdict.state, SessionAttributionState::Unknown);
+        assert_eq!(verdict.provider, (i != 0).then_some("codex"));
+        assert_eq!(verdict.generation, 7);
+        assert_eq!(verdict.session_id, None);
+    }
+}
+
+#[test]
+fn failed_process_snapshot_invalidates_codex_proofs_without_aborting_other_providers() {
+    let (state, lookup, _) = fixture();
+    let result = verified_with_processes(&state, &lookup, GuestObservation::starting_now(), || {
+        Err("process snapshot unavailable".into())
+    })
+    .unwrap();
+    assert_eq!(result.len(), 8);
+    assert!(result.values().all(Result::is_err));
 }
 
 #[test]
@@ -319,7 +436,7 @@ fn reusable_status_fallback_does_not_add_or_refresh_checkpoint_evidence() {
             Ok(processes.clone())
         })
         .unwrap();
-        assert_eq!(result[terminal], (7, id.clone(), false));
+        assert_eq!(result[terminal].as_ref().unwrap(), &(7, id.clone(), false));
         assert!(
             !current_proof(),
             "polling refreshed evidence: {has_previous_proof}"

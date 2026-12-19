@@ -47,12 +47,23 @@ pub(crate) struct CodexStatusTarget {
     pub status_title: Option<crate::agent_hooks::title::TitleBinding>,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DiscoveryFailure {
+    pub reason: String,
+    /// Distinguish a known Codex TUI from an unavailable process inventory.
+    pub confirmed_codex: bool,
+}
+
 pub(crate) struct CodexStatusCheckpoint {
     pub token: String,
     pub deadline: Instant,
     /// Acquisition is bounded; verified evidence then lives with the fence
     /// through persistence and exit cleanup (ADR-0366).
     pub sealed: bool,
+    /// Partial evidence can be persisted but can never authorize teardown.
+    pub partial: bool,
+    pub discovery_failures: HashMap<String, DiscoveryFailure>,
     pub owns_fence: bool,
     pub allow_task_interrupt: bool,
     pub completed: bool,

@@ -23,9 +23,10 @@ describe("fenced Codex checkpoint", () => {
     { repainting: false, slow: false },
     { repainting: true, slow: false },
     { repainting: false, slow: true },
+    { repainting: false, slow: false, mixed: true },
   ])(
     "submits once and saves the current screen (%j)",
-    async ({ repainting, slow }) => {
+    async ({ repainting, slow, mixed }) => {
       let time = Date.now();
       const clock = slow ? vi.spyOn(Date, "now").mockImplementation(() => time) : undefined;
       const id = "terminal-current-screen";
@@ -62,7 +63,14 @@ describe("fenced Codex checkpoint", () => {
       vi.mocked(invoke).mockImplementation(async (command, args) => {
         calls.push(command);
         if (command === "begin_codex_status_checkpoint")
-          return { token: "proof", targets: [{ terminalId: id, cols: 96, rows: 40 }] };
+          return {
+            token: "proof",
+            targets: (mixed ? ["terminal-failed", id] : [id]).map((terminalId) => ({
+              terminalId,
+              cols: 96,
+              rows: 40,
+            })),
+          };
         if (command === "codex_status_checkpoint_input") {
           const step = (args as { step: string }).step;
           if (step === "clear") empty = true;
@@ -80,7 +88,26 @@ describe("fenced Codex checkpoint", () => {
         calls.push("save");
       });
       try {
-        await withCodexStatusCheckpoint(true, undefined, commit);
+        const partial = vi.fn(async () => {
+          calls.push("partial");
+        });
+        const run = withCodexStatusCheckpoint(true, undefined, commit, undefined, partial);
+        if (mixed) {
+          await expect(run).rejects.toThrow("terminal-failed");
+          expect(partial).toHaveBeenCalledWith(
+            new Map([["terminal-failed", expect.objectContaining({ confirmedCodex: true })]]),
+          );
+          expect(commit).not.toHaveBeenCalled();
+          expect(calls.slice(-4)).toEqual([
+            "read_codex_status_checkpoint",
+            "seal_codex_status_checkpoint",
+            "partial",
+            "finish_codex_status_checkpoint",
+          ]);
+          return;
+        }
+        await run;
+        expect(partial).not.toHaveBeenCalled();
         expect(capture).toHaveBeenCalledWith({ ...boundary, seq: 121 }, 0);
         expect(invoke).toHaveBeenCalledWith("read_codex_status_checkpoint", {
           token: "proof",

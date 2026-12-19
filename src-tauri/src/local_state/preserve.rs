@@ -1,14 +1,14 @@
-use super::LocalSessionSnapshot;
+use super::{models::AttributionCoverage, LocalSessionSnapshot};
 use crate::error::AppError;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-const SESSION_FIELDS: &[&str] = &[
-    "lastCodexSession",
-    "lastClaudeSession",
-    "lastGrokSession",
-    "lastAgentFresh",
+const SESSION_FIELDS: [(&str, &str); 3] = [
+    ("codex", "lastCodexSession"),
+    ("claude", "lastClaudeSession"),
+    ("grok", "lastGrokSession"),
 ];
+const FRESH: &str = "lastAgentFresh";
 
 fn for_each_view(
     value: &mut Value,
@@ -47,26 +47,72 @@ pub(super) fn content_views(
     Ok(views)
 }
 
-pub(super) fn preserve_unknown(
+// 이번에 확인된 대화와 관측 대상 밖의 보존된 뷰를 먼저 모은다.
+// 직접 증명된 공유 대화(ADR-0383)는 건드리지 않고 과거 값의 복제만 막는다.
+fn reserved_sessions(
+    snapshot: &LocalSessionSnapshot,
+    value: &mut Value,
+    unresolved: &HashMap<&str, &AttributionCoverage>,
+) -> Result<HashSet<(String, String)>, AppError> {
+    let mut reserved = HashSet::new();
+    if unresolved.is_empty() || snapshot.attribution_lookup_failed {
+        return Ok(reserved);
+    }
+    for entry in &snapshot.coverage {
+        if matches!(
+            entry.state.as_str(),
+            "identified" | "restorePending" | "fresh"
+        ) {
+            if let (Some(provider), Some(id)) = (&entry.provider, &entry.session_id) {
+                reserved.insert((provider.clone(), id.clone()));
+            }
+        }
+    }
+    for_each_view(value, |id, view| {
+        if !unresolved.contains_key(id) && view["type"] == "TerminalView" {
+            for (provider, field) in SESSION_FIELDS {
+                if let Some(session) = view[field].as_str() {
+                    reserved.insert((provider.to_owned(), session.to_owned()));
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(reserved)
+}
+
+// 여러 공급자 ID가 남은 이전 뷰는 앱 시작 시에도 자동 복원하지 않는다.
+fn unique_session(view: &Value) -> Option<(&'static str, &'static str, &str)> {
+    let mut sessions = SESSION_FIELDS.into_iter().filter_map(|(provider, field)| {
+        let session = view[field].as_str().filter(|id| !id.is_empty())?;
+        Some((provider, field, session))
+    });
+    let session = sessions.next()?;
+    sessions.next().is_none().then_some(session)
+}
+
+pub(super) fn preserve_unresolved(
     previous: &LocalSessionSnapshot,
     snapshot: &mut LocalSessionSnapshot,
 ) -> Result<(), AppError> {
     let old: HashMap<_, _> = content_views(previous)?.into_iter().collect();
-    let unknown: HashSet<_> = snapshot
+    let unresolved: HashMap<_, _> = snapshot
         .coverage
         .iter()
-        .filter(|c| c.state == "unknown")
-        .map(|c| c.terminal_id.as_str())
+        .filter(|c| c.unresolved())
+        .filter_map(|c| c.terminal_id.strip_prefix("terminal-").map(|id| (id, c)))
         .collect();
     let mut value = serde_json::to_value(&*snapshot)?;
+    let reserved = reserved_sessions(snapshot, &mut value, &unresolved)?;
     for_each_view(&mut value, |id, view| {
         let fields = view
             .as_object_mut()
             .ok_or_else(|| AppError::Other("Pane view metadata must be an object".into()))?;
         if fields.get("type").and_then(Value::as_str) != Some("TerminalView") {
-            for field in SESSION_FIELDS {
-                fields.remove(*field);
+            for (_, field) in SESSION_FIELDS {
+                fields.remove(field);
             }
+            fields.remove(FRESH);
             return Ok(());
         }
         let previous = old.get(id).filter(|old| {
@@ -80,22 +126,34 @@ pub(super) fn preserve_unknown(
                 fields.insert("lastCwd".into(), cwd.clone());
             }
         }
-        if unknown.contains(format!("terminal-{id}").as_str()) || snapshot.attribution_lookup_failed
-        {
-            let fresh = fields
-                .get("lastAgentFresh")
-                .and_then(Value::as_str)
-                .is_some();
-            for field in SESSION_FIELDS {
-                if fresh && *field == "lastAgentFresh" {
-                    continue;
-                }
-                fields.remove(*field);
-                if !fresh {
-                    if let Some(value) = previous.and_then(|v| v.get(field)) {
-                        fields.insert((*field).into(), value.clone());
-                    }
-                }
+        let pending = unresolved.get(id);
+        if pending.is_none() && !snapshot.attribution_lookup_failed {
+            return Ok(());
+        }
+        // 미식별 에이전트에는 같은 공급자의 직전 기록만 허용한다.
+        // 공급자 충돌(None)은 세션을 추정할 근거가 되지 않는다.
+        let compatible = |provider: &str| {
+            pending.is_none_or(|entry| {
+                (entry.state == "unknown" && entry.provider.is_none())
+                    || entry.provider.as_deref() == Some(provider)
+            })
+        };
+        for (_, field) in SESSION_FIELDS {
+            fields.remove(field);
+        }
+        let fresh = fields
+            .remove(FRESH)
+            .filter(Value::is_string)
+            .or_else(|| previous?.get(FRESH).filter(|v| v.is_string()).cloned());
+        if let Some(fresh) = fresh {
+            if fresh.as_str().is_some_and(compatible) {
+                fields.insert(FRESH.into(), fresh);
+            }
+        } else if let Some((provider, field, session)) = previous.and_then(unique_session) {
+            if compatible(provider)
+                && !reserved.contains(&(provider.to_owned(), session.to_owned()))
+            {
+                fields.insert(field.into(), session.into());
             }
         }
         Ok(())
