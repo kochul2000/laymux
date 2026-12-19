@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
+use serde::de::value::{Error as DecodeError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
@@ -92,10 +93,7 @@ impl Recorder {
     ) {
         self.record(Event::Output {
             generation,
-            reason: OutputReason::deserialize(serde::de::value::StrDeserializer::<
-                serde::de::value::Error,
-            >::new(reason))
-            .ok(),
+            reason: OutputReason::deserialize(StrDeserializer::<DecodeError>::new(reason)).ok(),
             unparsed_bytes: progress.0,
             last_parsed_at_ms: progress.1,
         });

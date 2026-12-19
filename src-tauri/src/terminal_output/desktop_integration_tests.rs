@@ -47,11 +47,16 @@ fn output_incident_keeps_unparsed_bytes_and_only_real_ack_progress_after_close()
     session.record_desktop_output(b"boot").unwrap();
     let attached = session.attach_desktop(32, 32).unwrap();
     let token = attached.flow_control.token;
-    assert_eq!(session.render_progress(), (Some(4), None));
+    assert_eq!(session.render_progress(), (None, None));
     assert!(session.acknowledge_desktop_output(1, &token, 3).unwrap());
-    let before = session.render_progress();
-    assert_eq!(before.0, Some(1));
-    assert!(before.1.is_some());
+    let before = session
+        .desktop_delivery
+        .inner
+        .state
+        .lock()
+        .unwrap()
+        .last_parsed_at_ms;
+    assert!(before.is_some());
     std::thread::sleep(Duration::from_millis(5));
     for seq in [3, 2] {
         assert!(session.acknowledge_desktop_output(1, &token, seq).unwrap());
@@ -60,7 +65,9 @@ fn output_incident_keeps_unparsed_bytes_and_only_real_ack_progress_after_close()
     session
         .fail_stop_desktop_surface(1, &token, "surface_unavailable")
         .unwrap();
-    assert_eq!(session.render_progress(), (Some(5), before.1));
+    assert_eq!(session.render_progress(), (Some(5), before));
+    let _ = session.acknowledge_desktop_output(1, &token, 8);
+    assert_eq!(session.render_progress(), (Some(5), before));
     session.retire(false).unwrap();
 }
 

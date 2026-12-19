@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::delivery_contract::*;
@@ -43,6 +43,8 @@ pub(super) struct DeliveryInner {
     pub(super) terminal_id: String,
     pub(super) generation: u64,
     pub(super) state: Mutex<DeliveryState>,
+    /// ADR-0397. 첫 close 시점의 미처리 바이트와 마지막 파싱 진행 시각.
+    pub(super) closed_progress: OnceLock<(Option<u64>, Option<u64>)>,
     pub(super) changed: Condvar,
     pub(super) receipt_timeout: Duration,
     pub(super) continuation_timeout: Duration,
@@ -81,6 +83,7 @@ impl DesktopOutputDelivery {
                 terminal_id,
                 generation,
                 state: Mutex::new(DeliveryState::default()),
+                closed_progress: OnceLock::new(),
                 changed: Condvar::new(),
                 receipt_timeout,
                 continuation_timeout,
