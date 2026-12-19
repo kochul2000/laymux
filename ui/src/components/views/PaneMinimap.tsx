@@ -1,3 +1,8 @@
+import { memo } from "react";
+
+const DEFAULT_WIDTH = 18;
+const DEFAULT_HEIGHT = 12;
+
 interface PaneRect {
   x: number;
   y: number;
@@ -5,14 +10,50 @@ interface PaneRect {
   h: number;
 }
 
+type PaneLayout = ReadonlyArray<Readonly<PaneRect>>;
+
 interface PaneMinimapProps {
-  panes: PaneRect[];
+  panes: PaneLayout;
   highlightIndex: number;
   width?: number;
   height?: number;
 }
 
-export function PaneMinimap({ panes, highlightIndex, width = 18, height = 12 }: PaneMinimapProps) {
+// memo가 이전 배열을 계속 들고 있어도 두 불변 배열의 좌표 비교는 한 번이면 된다.
+// 실제로 비교해 일치한 쌍만 공유하고, 어느 쪽도 캐시가 수명을 연장하지 않는다.
+const equalLayouts = new WeakMap<PaneLayout, WeakSet<PaneLayout>>();
+
+function sameLayout(prev: PaneLayout, next: PaneLayout) {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  const known = equalLayouts.get(prev);
+  if (known?.has(next) || equalLayouts.get(next)?.has(prev)) return true;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h) return false;
+  }
+  if (known) known.add(next);
+  else equalLayouts.set(prev, new WeakSet([next]));
+  return true;
+}
+
+function sameMinimap(prev: PaneMinimapProps, next: PaneMinimapProps) {
+  if (
+    prev.highlightIndex !== next.highlightIndex ||
+    (prev.width ?? DEFAULT_WIDTH) !== (next.width ?? DEFAULT_WIDTH) ||
+    (prev.height ?? DEFAULT_HEIGHT) !== (next.height ?? DEFAULT_HEIGHT)
+  )
+    return false;
+  return sameLayout(prev.panes, next.panes);
+}
+
+export const PaneMinimap = memo(function PaneMinimap({
+  panes,
+  highlightIndex,
+  width = DEFAULT_WIDTH,
+  height = DEFAULT_HEIGHT,
+}: PaneMinimapProps) {
   return (
     <svg
       data-testid="pane-minimap"
@@ -54,4 +95,4 @@ export function PaneMinimap({ panes, highlightIndex, width = 18, height = 12 }: 
       />
     </svg>
   );
-}
+}, sameMinimap);

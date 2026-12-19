@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { PaneMinimap } from "./PaneMinimap";
 
 describe("PaneMinimap", () => {
@@ -13,6 +13,53 @@ describe("PaneMinimap", () => {
     { x: 0, y: 0.6, w: 0.5, h: 0.4 },
     { x: 0.5, y: 0.6, w: 0.5, h: 0.4 },
   ];
+
+  it("레이어 전환 후 같은 배열 쌍은 여러 행과 다음 갱신에 걸쳐 한 번만 비교한다", () => {
+    const readX = vi.fn((x: number) => x);
+    const next = twoPanes.map(({ x, ...rest }) => ({
+      ...rest,
+      get x() {
+        return readX(x);
+      },
+    }));
+    const rows = (panes: typeof twoPanes) =>
+      panes.map((_, i) => <PaneMinimap key={i} panes={panes} highlightIndex={i} />);
+    const { rerender } = render(rows(twoPanes));
+    rerender(rows(next));
+    rerender(rows(next));
+    expect(readX).toHaveBeenCalledTimes(twoPanes.length);
+
+    rerender(rows([...twoPanes].reverse()));
+    const first = screen.getAllByTestId("pane-minimap")[0];
+    expect(first.querySelector('[data-highlighted="true"]')).toHaveAttribute("x", "9");
+  });
+
+  it("강조 대상, 슬롯 순서·크기·개수, SVG 크기가 바뀌면 반영한다", () => {
+    const { rerender } = render(<PaneMinimap panes={twoPanes} highlightIndex={0} />);
+    const highlighted = () =>
+      screen.getByTestId("pane-minimap").querySelector('[data-highlighted="true"]');
+    rerender(<PaneMinimap panes={twoPanes} highlightIndex={1} />);
+    expect(highlighted()).toHaveAttribute("x", "9");
+    rerender(<PaneMinimap panes={[...twoPanes].reverse()} highlightIndex={1} />);
+    expect(highlighted()).toHaveAttribute("x", "0");
+    const resized = [
+      { x: 0.75, y: 0, w: 0.25, h: 1 },
+      { x: 0, y: 0, w: 0.75, h: 1 },
+    ];
+    rerender(<PaneMinimap panes={resized} highlightIndex={1} />);
+    expect(highlighted()).toHaveAttribute("width", "13.5");
+    rerender(<PaneMinimap panes={resized} highlightIndex={1} width={40} height={20} />);
+    expect(highlighted()).toHaveAttribute("width", "30");
+    expect(highlighted()).toHaveAttribute("height", "20");
+    rerender(<PaneMinimap panes={threePanes} highlightIndex={1} />);
+    expect(highlighted()).toHaveAttribute("x", "0");
+    expect(Number(highlighted()?.getAttribute("y"))).toBeCloseTo(7.2);
+    rerender(<PaneMinimap panes={twoPanes} highlightIndex={1} />);
+    expect(
+      screen.getByTestId("pane-minimap").querySelectorAll("rect[data-pane-index]"),
+    ).toHaveLength(2);
+    expect(highlighted()).toHaveAttribute("x", "9");
+  });
 
   it("renders an SVG element", () => {
     render(<PaneMinimap panes={twoPanes} highlightIndex={0} />);

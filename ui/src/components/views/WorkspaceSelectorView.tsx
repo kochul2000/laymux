@@ -395,7 +395,6 @@ function WorkspaceItem({
           <div data-testid={`ws-row-2-${ws.id}`} className="mt-1 flex flex-col gap-0.5">
             {(() => {
               const showMinimap = panes.length >= 1;
-              const minimapPanes = panes.map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h }));
               // Rows are content: one per stacked layer (ADR-0297). paneIndex stays
               // the slot index for focus and the minimap.
               const rows = layerEntries(panes).map((entry) => ({
@@ -487,7 +486,7 @@ function WorkspaceItem({
                         >
                           <WorkspaceTerminalSummary
                             terminal={ts}
-                            minimapPanes={minimapPanes}
+                            minimapPanes={panes}
                             paneIndex={paneIndex}
                             isActive={isActive}
                             isFocusedPane={isFocusedPane}
@@ -532,12 +531,7 @@ function WorkspaceItem({
                               data-testid={`pane-minimap-empty-${pane.id}`}
                               style={{ opacity: isFocusedPane ? 1 : 0.5 }}
                             >
-                              <PaneMinimap
-                                panes={minimapPanes}
-                                highlightIndex={paneIndex}
-                                width={18}
-                                height={12}
-                              />
+                              <PaneMinimap panes={panes} highlightIndex={paneIndex} />
                             </span>
                           )}
                           <div className="flex min-w-0 flex-1 items-center gap-1 truncate">
