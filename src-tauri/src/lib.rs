@@ -49,6 +49,7 @@ mod pty_reader;
 pub mod pty_trace;
 pub mod remote_server;
 pub mod remote_session;
+mod render_incidents;
 pub mod session_checkpoint;
 pub mod settings;
 pub mod state;
@@ -116,7 +117,12 @@ pub fn run() {
         });
     builder
         .setup(|app| {
-            let app_state = Arc::new(state::AppState::new());
+            let mut app_state = state::AppState::new();
+            app_state.render_incidents = render_incidents::Recorder::start(
+                settings::cache_dir_path(),
+                Arc::clone(&app_state.frontend_health),
+            );
+            let app_state = Arc::new(app_state);
             // Titles a previous GUI handed to this launch (ADR-0319).
             update_title_handoff::claim();
 

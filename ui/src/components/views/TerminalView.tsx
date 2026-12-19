@@ -299,6 +299,7 @@ import {
   recordTerminalOutputPipeline,
   type TerminalOutputPipelineCounterName,
 } from "@/lib/terminal-output-pipeline-metrics";
+import { observeTerminalRender, recordWebglContextLoss } from "@/lib/terminal-render-metrics";
 import {
   beginTerminalInputDelivery,
   settleTerminalInputDelivery,
@@ -6419,6 +6420,7 @@ export function TerminalView({
     // texture atlas to rebuild — otherwise glyphs rasterised at the pre-hide
     // cell size / DPR stay cached and render completely garbled (issue #232).
     let prevWasHidden = false;
+    const renderObservation = observeTerminalRender();
     // Last visible integer dimensions we acted on. ResizeObserver fires a
     // fresh entry every time `contentBoxSize` shifts by sub-pixel amounts
     // (DPR rounding, scrollbar layout, hover bars), so without this guard
@@ -6437,6 +6439,7 @@ export function TerminalView({
       // 감추는 워크스페이스 전환도 0×0 entry 로 여기 도달한다.
       linkChip.dismiss("resize");
       const isNowHidden = width === 0 || height === 0;
+      renderObservation.setVisible(!isNowHidden);
       isContainerHiddenRef.current = isNowHidden;
       if (isNowHidden) outputReconnect?.leave();
       else if (prevWasHidden) {
@@ -6480,7 +6483,10 @@ export function TerminalView({
             try {
               const webgl = new WebglAddon(true); // preserveDrawingBuffer for screenshots
               terminal.loadAddon(webgl);
-              webgl.onContextLoss(() => webgl.dispose());
+              webgl.onContextLoss(() => {
+                if (!cancelled) recordWebglContextLoss();
+                webgl.dispose();
+              });
             } catch {
               // WebGL not available — fall back to default renderer
             }
@@ -6631,6 +6637,7 @@ export function TerminalView({
       pendingRendererFitRequestRef.current = null;
       clearParkSettleTimer();
       resizeObserver.disconnect();
+      renderObservation.dispose();
       outerContainer?.removeEventListener("contextmenu", handleContextMenu);
       cancelPathLinkHoverDwell();
       outerEl?.removeEventListener("keydown", handleKeyDown);

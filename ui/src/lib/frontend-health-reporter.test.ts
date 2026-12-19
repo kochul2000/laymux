@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reportFrontendHealth } from "./tauri-api";
+import { observeTerminalRender, recordWebglContextLoss } from "./terminal-render-metrics";
 import {
   frontendBridgeCounters,
   resetFrontendHealthForTest,
@@ -74,6 +75,7 @@ describe("startFrontendHealthReporter", () => {
       probeLagMs: 0,
       probeLagMaxMs: 0,
       stalls: 0,
+      render: { terminals: 0, visibleTerminals: 0, webglLosses60s: 0 },
       bridge: frontendBridgeCounters(),
       pipeline: { "terminal-1": { deltaEvents: 2 } },
       inputDelivery: { "terminal-1": { attempts: 2, failed: 1 } },
@@ -106,6 +108,32 @@ describe("startFrontendHealthReporter", () => {
     stop();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(reportFrontendHealth).toHaveBeenCalledTimes(2);
+  });
+
+  it("숨은 터미널·해제와 최근 60초의 WebGL 손실을 기존 보고에 집계한다", async () => {
+    const stop = startFrontendHealthReporter();
+    const shown = observeTerminalRender();
+    const hidden = observeTerminalRender();
+    shown.setVisible(true);
+    shown.setVisible(true);
+    recordWebglContextLoss();
+    recordWebglContextLoss();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(vi.mocked(reportFrontendHealth).mock.lastCall?.[0].render).toEqual({
+      terminals: 2,
+      visibleTerminals: 1,
+      webglLosses60s: 2,
+    });
+    shown.setVisible(false);
+    hidden.dispose();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(vi.mocked(reportFrontendHealth).mock.lastCall?.[0].render).toEqual({
+      terminals: 1,
+      visibleTerminals: 0,
+      webglLosses60s: 0,
+    });
+    shown.dispose();
+    stop();
   });
 
   it("reports a delayed probe as a stall as soon as the main thread resumes", async () => {

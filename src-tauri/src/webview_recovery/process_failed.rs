@@ -101,6 +101,11 @@ impl Recovery {
             }
         };
         report.log(response, silent_ms);
+        if response != Response::Ignore {
+            if let Some(state) = self.app.try_state::<Arc<AppState>>() {
+                state.render_incidents.webview(report.kind, report.reason);
+            }
+        }
         if response != Response::Recover {
             return;
         }

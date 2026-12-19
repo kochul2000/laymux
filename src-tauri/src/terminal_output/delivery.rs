@@ -29,6 +29,7 @@ pub(super) struct DeliveryState {
     pub(super) next_envelope_id: u64,
     pub(super) observed_seq: u64,
     pub(super) parsed_seq: u64,
+    pub(super) last_parsed_at_ms: Option<u64>,
     pub(super) pending: VecDeque<(TerminalOutputDelta, Instant)>,
     pub(super) pending_bytes: usize,
     pub(super) in_flight: Option<InFlightEnvelope>,
@@ -360,6 +361,7 @@ impl DesktopOutputDelivery {
         }
         if seq > state.parsed_seq {
             state.parsed_seq = seq;
+            state.last_parsed_at_ms = Some(crate::frontend_health::epoch_millis());
             if let Some(lease) = state.lease.as_mut() {
                 if lease.grant_id.is_some() {
                     lease.grant_expires_at = Some(Instant::now() + self.inner.continuation_timeout);

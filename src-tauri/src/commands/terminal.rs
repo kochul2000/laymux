@@ -512,6 +512,7 @@ pub(crate) async fn create_terminal_session_inner(
     let fail_stop_app = app.clone();
     start_production_terminal_output_delivery(
         &output_session,
+        state.render_incidents.clone(),
         Arc::new(move |event, envelope| {
             delivery_app
                 .emit(

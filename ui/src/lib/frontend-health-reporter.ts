@@ -1,4 +1,5 @@
 import { reportFrontendHealth } from "./tauri-api";
+import { terminalRenderMetrics } from "./terminal-render-metrics";
 import { allTerminalOutputPipelineCounters } from "./terminal-output-pipeline-metrics";
 import {
   allTerminalOutputV3ControlTrace,
@@ -89,6 +90,7 @@ export interface FrontendHealthReport {
   probeLagMaxMs: number;
   /** Probe ticks that were at least {@link STALL_REPORT_THRESHOLD_MS} late. */
   stalls: number;
+  render: ReturnType<typeof terminalRenderMetrics>;
   bridge: FrontendBridgeCounters;
   pipeline: Record<string, unknown>;
   inputDelivery: Record<string, unknown>;
@@ -137,6 +139,7 @@ export function startFrontendHealthReporter(): () => void {
         probeLagMs,
         probeLagMaxMs,
         stalls,
+        render: terminalRenderMetrics(),
         bridge: frontendBridgeCounters(),
         pipeline: allTerminalOutputPipelineCounters(),
         inputDelivery: allTerminalInputDeliveryCounters(),
