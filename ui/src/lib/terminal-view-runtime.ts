@@ -1,26 +1,7 @@
 import type { Terminal } from "@xterm/xterm";
 
-// Stagger WebGL context creation to prevent WebView2 GPU process crash.
-// Multiple near-simultaneous WebGL inits can trigger ACCESS_VIOLATION in msedge.dll.
-// This is the next reserved start time, not an in-flight count: a later reveal
-// wave must be placed after every already-reserved slot.
-let webglNextInitAt = 0;
-const WEBGL_STAGGER_MS = 150;
-
 export function monotonicNow(): number {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
-}
-
-/** Reserve the next globally-spaced WebGL initialization slot. */
-export function _reserveWebglInitDelay(now = monotonicNow()): number {
-  const scheduledAt = Math.max(now, webglNextInitAt);
-  webglNextInitAt = scheduledAt + WEBGL_STAGGER_MS;
-  return scheduledAt - now;
-}
-
-/** Reset the stagger timeline (for tests). */
-export function _resetWebglStagger(): void {
-  webglNextInitAt = 0;
 }
 
 /**
