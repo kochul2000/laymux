@@ -116,6 +116,68 @@ python scripts/bench/terminal_output_661.py \
 - JSON `summary`의 `longestBacklogServiceGapMs`는 약 100ms 간격으로 관측한 칸별 적체 중 ACK 정체 시간이다. `controlXtermEcho`의 p50·p95와 `aggregateLinesPerSecond`도 함께 비교한다. `--renderer-memory`는 Python `psutil`이 필요하며 `rendererPrivateBytes`에 해당 dev 앱의 WebView2 렌더러 전용 메모리 합계를 시작 직전과 파싱 완료 후에 기록한다.
 - `parserTimings`는 출력 칸의 화면·체크포인트 파싱 차례 대기와 Worker 왕복을 구분한다. 횟수와 누적 시간은 시작 전 값을 뺀 뒤 합산하고 평균은 호출 횟수로 가중한다. `sessionMaxMs`는 준비 단계도 포함한다. 계측값이 없는 항목은 `null`이다.
 
+### 4.6.1. 화면과 Worker의 스크롤백 메모리
+
+[#1361](https://github.com/kochul2000/laymux/issues/1361)은 **격리한 두 렌더러의 비용**과 **실제 TerminalView의 초기 출력 사본 수명**을 따로 잰다. 전자는 이력의 크기를 고정하기 위해 셸·PTY·React·앱의 전역 파싱 스케줄러를 거치지 않는다. 후자는 최초 attach 이후에도 살아 있는 ACK 콜백이 파싱을 마친 바이트를 계속 붙잡는지 검사한다.
+
+#### 격리 벤치 실행
+
+Windows에서 UI 의존성(`ui`에서 `npm ci`)과 Python의 `psutil`을 준비한다. 새 워크트리에 번들 WSL 바이너리가 없다면 WSL에서 `bash scripts/build-wsl-probe.sh`를 실행한다. 1420·19281이 비어 있는지 확인하고 저장소 루트의 PowerShell 두 개를 쓴다. 첫 번째에서 다음을 실행하면 측정용 Vite가 1420을 열고 3분 동안 dev 앱을 기다린다. 이 서버에서만 UI 진입점을 `terminal-memory-browser.js`로 바꾼다.
+
+```powershell
+node scripts/build-agent-hook.mjs
+cargo build --locked -p laymux --no-default-features
+python -m unittest discover -s scripts/bench
+python scripts/bench/terminal_memory.py --output memory.json
+```
+
+두 번째 PowerShell에서 별도 프로필로 실행한다. `CARGO_TARGET_DIR`를 따로 지정했다면 실행 경로도 맞춘다. 프로필과 GC 옵션은 이 창에만 적용하고, 벤치 실행 중에는 페이지를 새로고침하지 않는다.
+
+```powershell
+$profileDir = Join-Path (Get-Location) ".tmp/mem-$PID"
+$env:APPDATA = "$profileDir/r"
+$env:LOCALAPPDATA = "$profileDir/l"
+$env:WEBVIEW2_USER_DATA_FOLDER = "$profileDir/w"
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--js-flags=--expose-gc"
+New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:LOCALAPPDATA,$env:WEBVIEW2_USER_DATA_FOLDER | Out-Null
+Start-Process -FilePath (Resolve-Path ./target/debug/laymux.exe) -WorkingDirectory ./src-tauri -WindowStyle Hidden -PassThru
+```
+
+완료 후 두 번째 창에서 Git Bash의 `bash scripts/kill-dev.sh`로 dev를 종료한다. 이 벤치는 PTY를 만들지 않는다. 결과 JSON의 `cases`가 9개인지 확인한다. 워크트리·dev 빌드·커밋·PID의 실행 파일이 일치해야 한다.
+
+- 동일 WebView2에서 터미널 수 1 → 8 → 16개, 각 수마다 0 → 1천 → 1만 줄 순서다. 매번 빈 상태의 기준선을 새로 잰다. 화면용 xterm과 실제 `TerminalRenderCheckpointWorker`를 120열 × 30행으로 붙이고 첫 화면만 표시한다. 화면은 제품 Unicode provider와 DOM 렌더러를 쓰며 Worker는 제품 headless xterm을 쓴다.
+- 5자리 행 번호를 포함한 96자 ASCII를 `이력 + 30`행 쓴다. 행 사이만 CRLF로 잇고 512행씩 화면 write 콜백과 Worker 응답을 모두 기다린다. 채움·숨김·재표시마다 양쪽의 실제 `baseY`·행 수·격자·마지막 행과 화면 첫 행, Worker 누적 바이트를 검사한다. 한 칸이라도 어긋나면 중단한다.
+- `samples`는 dev PID 자손인 WebView2 렌더러들의 PID별 전용 메모리 바이트와 단계 시작 후 경과 ms다. 50ms 간격을 목표로 하며 각 단계 끝에도 한 번 읽는다. `privateBytes`의 최대는 채우기 시작부터 5초 안정화까지의 합계 최댓값이다. 짧은 순간 피크는 놓칠 수 있다. 나머지 대표값은 각 단계 마지막 1초의 합계 중앙값이다.
+- 기준선은 화면 스레드 강제 GC 후 2초, 유휴는 생성 후 2초, 안정은 채운 뒤 5초, 숨김은 모두 숨기고 30초, 재표시는 첫 화면을 다시 보이고 2초 뒤다. 양쪽을 dispose하고 DOM을 제거한 뒤 5초, 다시 강제 GC 후 2초를 잰다. 잔류량 두 값은 각각 같은 조건의 기준선을 뺀다. 엔진·할당자·캐시의 재사용, 자동 GC, 이전 조건의 영향이 남으므로 잔류량만으로 누수를 판정할 수 없다.
+
+#### #1361 측정 결과
+
+Windows 11 Pro 10.0.26300, Ryzen 9 9950X3D, RAM 64GB, WebView2 159, dev `fdc5f2a3`에서 조건별 1회 측정한 MiB다. 초기 attach를 비운 실험이므로 아래 표는 스크롤백 부하를 나타낸다. ACK 수정 효과는 아래의 별도 실험에서 확인한다.
+
+| 터미널 | 이력 | 기준 | 유휴 | 최대 | 안정 | 숨김 | 재표시 | 폐기 | 잔류 | GC 후 잔류 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 30.0 | 43.9 | 48.2 | 48.2 | 47.1 | 47.4 | 40.6 | 10.6 | 8.8 |
+| 1 | 1,000 | 38.8 | 46.7 | 60.8 | 59.7 | 58.2 | 58.4 | 50.5 | 11.7 | 4.5 |
+| 1 | 10,000 | 41.7 | 47.9 | 113.4 | 113.4 | 85.9 | 84.0 | 78.4 | 36.7 | 5.7 |
+| 8 | 0 | 47.4 | 115.6 | 130.2 | 129.2 | 123.5 | 120.5 | 71.3 | 23.9 | 21.5 |
+| 8 | 1,000 | 65.1 | 121.5 | 204.9 | 197.4 | 193.2 | 187.8 | 131.3 | 66.3 | 23.8 |
+| 8 | 10,000 | 85.3 | 139.4 | 613.3 | 604.3 | 430.0 | 429.0 | 257.2 | 171.9 | 19.5 |
+| 16 | 0 | 75.9 | 202.3 | 224.0 | 219.3 | 211.7 | 211.9 | 109.7 | 33.8 | 27.4 |
+| 16 | 1,000 | 100.8 | 209.2 | 353.1 | 347.0 | 342.1 | 332.5 | 216.3 | 115.5 | 36.4 |
+| 16 | 10,000 | 131.1 | 240.5 | 1117.8 | 1101.8 | 819.7 | 812.5 | 477.6 | 346.5 | -17.3 |
+
+16개 × 1만 줄은 채운 뒤 5초에 1,101.8MiB, 숨긴 뒤 30초에 819.7MiB였고 양쪽 모두 1만 줄을 유지했다. 폐기 후 잔류량은 346.5MiB였지만 강제 GC까지 기다리면 생성 전보다 17.3MiB 낮았다. 해당 조건의 할당 외에도 앞선 조건에서 남은 메모리가 회수될 수 있다.
+
+프로세스 합계에는 화면과 Worker의 힙, DOM, V8 및 임시 할당이 함께 잡힌다. 브라우저·GPU·Rust 프로세스는 제외한다. xterm 6.0.0의 `BufferLine.ts`는 일반 셀당 `Uint32` 3개를 할당하므로 **120열 한 행의 셀 배열은 1,440B**다. 이력만 1천/1만 행이면 화면과 Worker 각각 1.37/13.73MiB, 16개 × 1만 행에서 두 버퍼 합계 439.45MiB로 추정한다. 30행 뷰포트·행 객체·문자열은 별도다. 두 파서의 격자가 달라질 수 있어 이 버퍼들은 그대로 유지한다([ADR-0069](adr/0069-remote-render-checkpoint-attach.md)).
+
+Worker는 화면과 공유하는 입력에서 승인된 조각만 복사해 transfer한다([ADR-0347](adr/0347-terminal-output-binary-delivery-and-checkpoint-worker.md)). 이 벤치에서 한 번에 보내는 조각은 최대 512 × 98 = 50,176B다. 16칸이 동시에 처리 중이라면 원본과 전송 사본은 각각 최대 0.77MiB다. 소비를 끝냈으나 GC가 회수하지 않은 사본이나 문자열, xterm 내부 할당 비용은 이 계산에 포함하지 않는다.
+
+#### 최초 attach 사본 수명
+
+`ui`에서 `npm test -- TerminalView.test.tsx -t "v3 후속 ACK" --execArgv=--expose-gc`를 실행한다. 실제 `TerminalView`를 마운트하고 IPC와 xterm을 대역으로 교체한다. 262,113B snapshot을 재생해 v3 활성화와 첫 ACK를 확인한 뒤 대역의 호출 이력을 비우고 GC한다. 수정 전에는 ACK 송신자와 재생 콜백이 공유하는 스코프가 `attachment.snapshot`을 계속 참조했다. 수정 후에는 송신자를 별도 함수에서 만들어 같은 버퍼의 `WeakRef`가 비고, 4B 추가 출력에도 같은 generation·token으로 순번 262,117까지 ACK한다. 실제 절감 대상은 처음 받은 snapshot의 크기다. 빈 snapshot에서는 절감량이 0이다. 현재 데스크톱 snapshot 상한은 `TERMINAL_ATTACH_SNAPSHOT_MAX_BYTES`(512 + 1,024 + 2 × 4 = 1,544KiB)다.
+
+Node 24.14.0의 별도 V8 힙 진단에서도 숫자 배열 262,113개를 정규화한 뒤 v3 활성화와 ACK를 확인하고 대역 이력을 지운 다음 80ms 후 덤프를 수집했다. 동일한 입력으로 3회씩 비교했다. 수정 전에는 3회 모두 `TerminalOutputFlowAcknowledger.send → Context → attachment.snapshot` 경로로 262,113B의 ArrayBuffer가 남았고, 수정 후에는 3회 모두 이 버퍼가 회수됐다. 이 수치는 해당 사본의 크기다. 로컬 세션 복원 문자열은 별도 경로인 `cacheRestorePromise`에도 남아 있어 이번 변경에서 제외했다.
+
 ## 4.7. PTY 수명은 StrictMode 없이 잰다
 
 dev 빌드는 React StrictMode로 mount한다. 그래서 모든 TerminalView가 처음에 PTY를 한 번 닫았다 다시 연다(generation 1→2). release에는 이 동작이 없다. PTY 수명을 확인하는 검증은 이 차이 때문에 dev에서 거짓 결과를 낸다. 예를 들면 PTY 데몬 세션 재결합(ADR-0301), pane 이동 뒤 셸 유지가 있다. 이런 검증은 release와 같은 mount로 띄워서 한다.

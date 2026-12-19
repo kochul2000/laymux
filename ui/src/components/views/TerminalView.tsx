@@ -5692,6 +5692,115 @@ export function TerminalView({
         flushDeferredTerminalFit();
       }
     };
+    // ACK는 attach 이후에도 살아 있다. 재생 클로저와 스코프를 공유하면
+    // generation만 읽어도 이미 양쪽에서 파싱한 snapshot까지 붙잡는다.
+    const createOutputFlowAcknowledger = (
+      epoch: number,
+      generation: number,
+      snapshotStartSeq: number,
+      token: string,
+      supportsV3: boolean,
+    ) => {
+      const isCurrentAttach = () => !cancelled && epoch === outputAttachEpoch;
+      let ackWarningReported = false;
+      return new TerminalOutputFlowAcknowledger(
+        snapshotStartSeq,
+        (seq) => acknowledgeTerminalOutput(instanceId, generation, token, seq),
+        {
+          onError: (error) => {
+            if (ackWarningReported || !isCurrentAttach()) return;
+            ackWarningReported = true;
+            console.warn("[TerminalView] terminal output ACK failed; retrying:", error);
+          },
+          onLeaseLost: () => {
+            if (!isCurrentAttach()) return;
+            if (outputTransportMode === "v3") {
+              failStopOutputV3("parsed_ack_stale");
+              return;
+            }
+            recoverTerminalOutputControl(
+              () => scheduleOutputReattach(epoch),
+              () =>
+                console.warn("[TerminalView] terminal output ACK lease was replaced; reattaching"),
+            );
+          },
+          tryStartOperation: () => outputControlOperations.tryStart("ack"),
+          onAdmissionBlocked: (resume) => {
+            if (!isCurrentAttach()) return;
+            if (outputTransportMode === "v3") {
+              if (outputControlOperations.orphanCapacityExhausted("ack")) {
+                failStopOutputV3("control_orphan_cap");
+                return;
+              }
+              return outputControlOperations.waitForCapacityOrTimeout("ack", resume);
+            }
+            const retryDelayMs = boundedTerminalOutputControlBackoff(
+              Math.max(1, outputAckTimeoutStreak),
+            );
+            recoverTerminalOutputControl(
+              () => waitForOutputControlCapacity("ack", epoch, outputAckTimeoutStreak),
+              () =>
+                console.warn(
+                  "[TerminalView] terminal output ACK operation budget full; fail-stopping",
+                  {
+                    epoch,
+                    retryDelayMs,
+                    outstanding: outputControlOperations.outstanding("ack"),
+                  },
+                ),
+            );
+          },
+          timeoutMs: TERMINAL_OUTPUT_CONTROL_TIMEOUT_MS,
+          // v3 owns one irreplaceable lease, so a timed-out parsed ACK is
+          // retried in place (same or later coalesced prefix) instead of
+          // replacing the epoch. Each orphan stays charged in the registry;
+          // `onAdmissionBlocked` above fail-stops at the orphan hard cap
+          // (ADR-0095 control liveness).
+          retryOnTimeout: supportsV3,
+          onTimeout: () => {
+            if (!isCurrentAttach()) return;
+            if (outputTransportMode === "v3") {
+              outputAckTimeoutStreak += 1;
+              console.warn(
+                "[TerminalView] terminal output parsed ACK timed out; retrying same prefix",
+                {
+                  epoch,
+                  timeoutStreak: outputAckTimeoutStreak,
+                  outstanding: outputControlOperations.outstanding("ack"),
+                },
+                recordTerminalOutputRecovery(instanceId, "ackTimeout"),
+              );
+              return;
+            }
+            outputAckTimeoutStreak += 1;
+            const retryDelayMs = boundedTerminalOutputControlBackoff(outputAckTimeoutStreak);
+            const hasCapacity = outputControlOperations.canStart("ack");
+            recoverTerminalOutputControl(
+              () =>
+                hasCapacity
+                  ? scheduleOutputReattach(epoch, retryDelayMs)
+                  : waitForOutputControlCapacity("ack", epoch, outputAckTimeoutStreak),
+              () =>
+                console.warn(
+                  hasCapacity
+                    ? "[TerminalView] terminal output ACK timed out; replacing epoch"
+                    : "[TerminalView] terminal output ACK orphan budget full; fail-stopping",
+                  {
+                    epoch,
+                    retryDelayMs,
+                    timeoutStreak: outputAckTimeoutStreak,
+                    outstanding: outputControlOperations.outstanding("ack"),
+                  },
+                  recordTerminalOutputRecovery(instanceId, "ackTimeout"),
+                ),
+            );
+          },
+          onConfirmed: () => {
+            if (isCurrentAttach()) outputAckTimeoutStreak = 0;
+          },
+        },
+      );
+    };
     const startOutputAttach = async (reconnecting = false) => {
       if (cancelled || outputIsFailStopped() || !terminalSessionReady || outputAttachInFlight) {
         return;
@@ -5824,105 +5933,12 @@ export function TerminalView({
           if (outputTransportMode === "fail-stop") return;
           outputCoordinator.beginAttach();
         }
-        let ackWarningReported = false;
-        const flow = new TerminalOutputFlowAcknowledger(
+        const flow = createOutputFlowAcknowledger(
+          epoch,
+          attachment.state.generation,
           attachment.state.snapshotStartSeq,
-          (seq) => acknowledgeTerminalOutput(instanceId, attachment.state.generation, token, seq),
-          {
-            onError: (error) => {
-              if (ackWarningReported || !isCurrentAttach()) return;
-              ackWarningReported = true;
-              console.warn("[TerminalView] terminal output ACK failed; retrying:", error);
-            },
-            onLeaseLost: () => {
-              if (!isCurrentAttach()) return;
-              if (outputTransportMode === "v3") {
-                failStopOutputV3("parsed_ack_stale");
-                return;
-              }
-              recoverTerminalOutputControl(
-                () => scheduleOutputReattach(epoch),
-                () =>
-                  console.warn(
-                    "[TerminalView] terminal output ACK lease was replaced; reattaching",
-                  ),
-              );
-            },
-            tryStartOperation: () => outputControlOperations.tryStart("ack"),
-            onAdmissionBlocked: (resume) => {
-              if (!isCurrentAttach()) return;
-              if (outputTransportMode === "v3") {
-                if (outputControlOperations.orphanCapacityExhausted("ack")) {
-                  failStopOutputV3("control_orphan_cap");
-                  return;
-                }
-                return outputControlOperations.waitForCapacityOrTimeout("ack", resume);
-              }
-              const retryDelayMs = boundedTerminalOutputControlBackoff(
-                Math.max(1, outputAckTimeoutStreak),
-              );
-              recoverTerminalOutputControl(
-                () => waitForOutputControlCapacity("ack", epoch, outputAckTimeoutStreak),
-                () =>
-                  console.warn(
-                    "[TerminalView] terminal output ACK operation budget full; fail-stopping",
-                    {
-                      epoch,
-                      retryDelayMs,
-                      outstanding: outputControlOperations.outstanding("ack"),
-                    },
-                  ),
-              );
-            },
-            timeoutMs: TERMINAL_OUTPUT_CONTROL_TIMEOUT_MS,
-            // v3 owns one irreplaceable lease, so a timed-out parsed ACK is
-            // retried in place (same or later coalesced prefix) instead of
-            // replacing the epoch. Each orphan stays charged in the registry;
-            // `onAdmissionBlocked` above fail-stops at the orphan hard cap
-            // (ADR-0095 control liveness).
-            retryOnTimeout: supportsV3,
-            onTimeout: () => {
-              if (!isCurrentAttach()) return;
-              if (outputTransportMode === "v3") {
-                outputAckTimeoutStreak += 1;
-                console.warn(
-                  "[TerminalView] terminal output parsed ACK timed out; retrying same prefix",
-                  {
-                    epoch,
-                    timeoutStreak: outputAckTimeoutStreak,
-                    outstanding: outputControlOperations.outstanding("ack"),
-                  },
-                  recordTerminalOutputRecovery(instanceId, "ackTimeout"),
-                );
-                return;
-              }
-              outputAckTimeoutStreak += 1;
-              const retryDelayMs = boundedTerminalOutputControlBackoff(outputAckTimeoutStreak);
-              const hasCapacity = outputControlOperations.canStart("ack");
-              recoverTerminalOutputControl(
-                () =>
-                  hasCapacity
-                    ? scheduleOutputReattach(epoch, retryDelayMs)
-                    : waitForOutputControlCapacity("ack", epoch, outputAckTimeoutStreak),
-                () =>
-                  console.warn(
-                    hasCapacity
-                      ? "[TerminalView] terminal output ACK timed out; replacing epoch"
-                      : "[TerminalView] terminal output ACK orphan budget full; fail-stopping",
-                    {
-                      epoch,
-                      retryDelayMs,
-                      timeoutStreak: outputAckTimeoutStreak,
-                      outstanding: outputControlOperations.outstanding("ack"),
-                    },
-                    recordTerminalOutputRecovery(instanceId, "ackTimeout"),
-                  ),
-              );
-            },
-            onConfirmed: () => {
-              if (isCurrentAttach()) outputAckTimeoutStreak = 0;
-            },
-          },
+          token,
+          supportsV3,
         );
         outputFlowAcknowledger = flow;
         await renderCheckpointModel.attach(attachment);
