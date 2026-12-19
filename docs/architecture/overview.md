@@ -20,10 +20,10 @@ Windows 및 Linux 데스크톱을 지원하며, 터미널 중심의 작업 환�
 
 | 영역 | 기술 |
 |---|---|
-| 프레임워크 | Tauri v2 (Rust + WebView2 / WebKitGTK) |
+| 프레임워크 | Tauri v2 (최소 2.13, Rust + WebView2 / WebKitGTK) |
 | 데스크톱 플랫폼 | Windows, Linux |
 | Android 원격 클라이언트 | Kotlin 네이티브 셸 + 분리된 Cloud/secure WebView (`apps/android`) |
-| 네이티브 대화상자 | `rfd 0.15.4`; Windows native backend / Linux GTK3 backend |
+| 네이티브 대화상자 | `rfd 0.18` (Windows 네이티브, Linux GTK3) |
 | UI | React + TypeScript |
 | 스타일 | Tailwind CSS |
 | 상태 관리 | Zustand |
@@ -32,8 +32,18 @@ Windows 및 Linux 데스크톱을 지원하며, 터미널 중심의 작업 환�
 | IDE CLI | `lx` 바이너리 (Rust, Tauri 동봉) |
 | 선택형 에이전트 훅 | `tools/agent-hook` 공용 Rust 라이브러리·전용 바이너리. native와 WSL 정적 Linux helper를 배포하고 환경별로 설치. 설치 검사는 앱 시작·새 대상 발견·명시적 관리에만 수행하고 AppState 캐시를 작업 poll에서 재사용한다. 갱신은 사용자 동작으로 수행 ([ADR-0282](../adr/0282-optional-agent-hook-installation.md), [ADR-0289](../adr/0289-agent-hook-update-notification.md), [ADR-0324](../adr/0324-agent-hook-inspection-on-discovery.md)) |
 
-Linux의 `rfd`는 default feature를 끄고 `gtk3` backend만 target dependency로
-활성화한다([ADR-0090](../adr/0090-linux-native-dialog-gtk3-backend.md)). 현재 사용처는
+Windows에서 비동기 IPC를 처리하는 스레드는 `AppHandle`과 `Webview`를 복제하고 해제한다.
+Tauri 2.13부터 런타임이 Tao 이벤트 루프 대상을 소유하고 핸들은 약한 참조만 보관하므로
+작업 스레드에서 Windows 이벤트 루프의 비원자 참조 횟수를 변경하지 않는다
+([#1372](https://github.com/kochul2000/laymux/issues/1372),
+[Tauri #15411](https://github.com/tauri-apps/tauri/pull/15411)).
+
+메인 창은 Tauri 2.12에서 허용하던 명령 범위를 유지한다. `src-tauri/capabilities/default.json`은
+`core:default`를 사용하되 2.13에서 기본 권한에 추가된 외부 실행 파일 경로 조회와
+트레이 아이콘·메뉴 명령 4개를 명시적으로 거부한다.
+
+Linux의 `rfd`는 Tauri와 같은 `gtk-sys 0.19`를 쓴다. 기본 기능을 끄고 Linux에서만
+`gtk3`를 활성화한다([ADR-0090](../adr/0090-linux-native-dialog-gtk3-backend.md)). 현재 사용처는
 crash reporter의 `MessageDialog`이며, headless test에서는 대화상자를 열지 않는다.
 GTK3 개발·런타임 라이브러리는 Tauri/WebKitGTK의 기존 Linux prerequisite를 그대로
 재사용한다. Windows dependency에는 Linux backend feature를 전달하지 않는다.

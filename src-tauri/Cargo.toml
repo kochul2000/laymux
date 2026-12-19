@@ -13,7 +13,8 @@ tauri-build = { version = "2", features = [] }
 laymux-agent-hook = { path = "../tools/agent-hook" }
 calamine = { version = "0.36.1", default-features = false, features = ["chrono"] }
 quick-xml = "0.41"
-tauri = { version = "2", features = ["image-png"] }
+# 이슈 #1372 — 2.13부터 Windows의 작업 스레드에서 핸들을 복제해도 Tao의 Rc를 건드리지 않는다.
+tauri = { version = "2.13", features = ["image-png"] }
 tauri-plugin-shell = "2"
 tauri-plugin-updater = "2.10.1"
 serde = { version = "1", features = ["derive"] }
@@ -60,7 +61,7 @@ zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
-rfd = { version = "0.15", default-features = false }
+rfd = { version = "0.18", default-features = false }
 windows-sys = { version = "0.59", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_System_Console", "Win32_System_IO", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 uds_windows = "1.2"
 # WebView2 `ProcessFailed` subscription (ADR-0336). The same versions wry links,
@@ -69,7 +70,8 @@ webview2-com = "0.39.1"
 windows-core = "0.62.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
+# Tauri 2.13과 같은 gtk-sys 0.19를 사용한다(ADR-0090).
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
