@@ -98,7 +98,7 @@ test("메인은 첫 터미널로 이동하고 화살표는 별도 메뉴를 연�
   );
   const menu = page.getByRole("menu", { name: "터미널 선택" });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /백그라운드/ })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: /연결 대기/ })).toBeDisabled();
   const menuBox = (await menu.boundingBox())!;
   const viewBox = (await view.boundingBox())!;
   expect(menuBox.x).toBeLessThan(viewBox.x);

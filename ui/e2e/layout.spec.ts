@@ -34,7 +34,7 @@ test.describe("AppLayout structure", () => {
 
   test("clicking SettingsView icon switches dock content", async ({ appPage: page }) => {
     await page.getByTestId("dock-icon-SettingsView").click();
-    await expect(page.getByTestId("settings-view")).toBeVisible();
+    await expect(page.getByTestId("dock-left").getByTestId("settings-view")).toBeVisible();
     await expect(page.getByTestId("workspace-selector")).not.toBeVisible();
 
     // Switch back

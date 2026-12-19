@@ -10,6 +10,7 @@ export const TAURI_MOCK_SCRIPT = `
   var eventListeners = {};
   var checkpointRevision = 0;
   var localSession = null;
+  var emptyOutputGeometry = { revision: 0, cols: 80, rows: 24 };
 
   var SETTINGS_DATA = {
     appearance: { themeId: 'catppuccin-mocha', font: { face: 'Consolas', size: 14, weight: 'normal' } },
@@ -122,6 +123,42 @@ export const TAURI_MOCK_SCRIPT = `
         case 'load_session_checkpoint':
           return Promise.resolve(localSession);
 
+        // No daemon receipt is available in the browser fixture.
+        case 'capture_session_checkpoint_receipt':
+          return Promise.resolve(null);
+
+        // Terminal lookups return maps even before any runtime data is known.
+        case 'get_terminal_cwds':
+        case 'get_terminal_states':
+        case 'get_terminal_session_attributions':
+        case 'load_terminal_display_contexts':
+          return Promise.resolve({});
+
+        case 'list_system_monospace_fonts':
+          return Promise.resolve([]);
+
+        // Same idle V2 stream as the TerminalView fixture. No PTY bytes are produced.
+        case 'attach_terminal_output':
+          return Promise.resolve({
+            state: {
+              version: 1, generation: 1,
+              snapshotStartSeq: 0, snapshotSeq: 0, sourceStartSeq: 0, sourceSeq: 0,
+              snapshotKind: 'raw', protocolRevision: 0,
+              modes: { bracketedPaste: false },
+              geometry: emptyOutputGeometry,
+            },
+            snapshot: [],
+            flowControl: { token: 'mock-' + args.id, windowBytes: 524288 },
+          });
+        case 'acknowledge_terminal_output':
+          return Promise.resolve(args.generation === 1 && args.token === 'mock-' + args.id && args.seq === 0);
+        case 'resume_terminal_output':
+          // An idle ring still bridges its current frontier. Null forces a full reattach.
+          if (args.generation !== 1 || args.seq !== 0) return Promise.resolve(null);
+          return Promise.resolve({
+            generation: 1, seqStart: 0, seqEnd: 0, data: [], geometry: emptyOutputGeometry,
+          });
+
         case 'create_terminal_session':
           return Promise.resolve({
             id: (args && args.id) || 'mock-terminal',
@@ -213,8 +250,6 @@ export const TAURI_MOCK_SCRIPT = `
           return Promise.resolve('');
         case 'mark_claude_terminal':
         case 'mark_notifications_read':
-        case 'get_terminal_cwds':
-        case 'get_terminal_states':
         case 'set_terminal_cwd_send':
         case 'set_terminal_cwd_receive':
         case 'update_terminal_sync_group':

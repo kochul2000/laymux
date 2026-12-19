@@ -104,7 +104,7 @@ lx get-terminal-id
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) (stable)
-- [Node.js](https://nodejs.org/) (v18+)
+- [Node.js](https://nodejs.org/) (v24 LTS)
 - [Tauri CLI](https://tauri.app/start/) — `cargo install tauri-cli`
 - **Windows**: WebView2 (pre-installed on Windows 10/11)
 - **Linux**: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`

@@ -139,58 +139,64 @@ test.describe("IssueReporterView", () => {
 });
 
 test.describe("SettingsView (via dock)", () => {
-  test.beforeEach(async ({ appPage: page }) => {
-    // Wait for session persistence to finish loading before interacting
-    await page.waitForTimeout(500);
-    // Switch left dock to SettingsView
-    await page.getByTestId("dock-icon-SettingsView").click();
-    await expect(page.getByTestId("settings-view")).toBeVisible();
+  const dockTest = test.extend<{ settings: import("@playwright/test").Locator }>({
+    settings: async ({ appPage }, use) => {
+      // 420px 이하에서는 사이드바 대신 작은 화면용 선택기가 표시된다.
+      const handle = appPage.getByTestId("dock-resize-handle-left");
+      await handle.hover();
+      const box = (await handle.boundingBox())!;
+      await appPage.mouse.down();
+      await appPage.mouse.move(box.x + 360, box.y + box.height / 2);
+      await appPage.mouse.up();
+      await appPage.getByTestId("dock-icon-SettingsView").click();
+      const settings = appPage.getByTestId("dock-left").getByTestId("settings-view");
+      await expect(settings).toBeVisible();
+      await use(settings);
+    },
   });
 
-  test("renders settings view with sidebar navigation", async ({ appPage: page }) => {
-    const sv = page.getByTestId("settings-view");
-    await expect(sv).toBeVisible();
+  dockTest("renders settings view with sidebar navigation", async ({ settings }) => {
     // Settings view uses sidebar navigation, not h2 headings
-    await expect(sv.locator("[data-testid='sidebar-open-json']")).toBeVisible();
-    await expect(sv.locator("[data-testid='nav-profile-defaults']")).toBeVisible();
+    await expect(settings.locator("[data-testid='sidebar-open-json']")).toBeVisible();
+    await expect(settings.locator("[data-testid='nav-profile-defaults']")).toBeVisible();
   });
 
-  test("toggles Codex transcript pointer scrolling", async ({ appPage: page }) => {
-    await page.getByTestId("nav-codex").click();
-    const toggle = page.getByTestId("codex-transcript-scroll-toggle");
+  dockTest("toggles Codex transcript pointer scrolling", async ({ settings }) => {
+    await settings.getByTestId("nav-codex").click();
+    const toggle = settings.getByTestId("codex-transcript-scroll-toggle");
     await expect(toggle).toBeVisible();
     await expect(toggle).toBeChecked();
     await toggle.click();
     await expect(toggle).not.toBeChecked();
   });
 
-  test("font face select has default value", async ({ appPage: page }) => {
+  dockTest("font face select has default value", async ({ settings }) => {
     // Font inputs are in Profile Defaults section
-    await page.getByTestId("nav-profile-defaults").click();
-    const fontSelect = page.getByTestId("font-face-input");
+    await settings.getByTestId("nav-profile-defaults").click();
+    const fontSelect = settings.getByTestId("font-face-input");
     await expect(fontSelect).toBeVisible();
     const value = await fontSelect.inputValue();
     expect(value).toBeTruthy();
   });
 
-  test("font size input has numeric value", async ({ appPage: page }) => {
-    await page.getByTestId("nav-profile-defaults").click();
-    const sizeInput = page.getByTestId("font-size-input");
+  dockTest("font size input has numeric value", async ({ settings }) => {
+    await settings.getByTestId("nav-profile-defaults").click();
+    const sizeInput = settings.getByTestId("font-size-input");
     await expect(sizeInput).toBeVisible();
     const value = await sizeInput.inputValue();
     expect(parseInt(value)).toBeGreaterThan(0);
   });
 
-  test("changing font size updates the input", async ({ appPage: page }) => {
-    await page.getByTestId("nav-profile-defaults").click();
-    const sizeInput = page.getByTestId("font-size-input");
+  dockTest("changing font size updates the input", async ({ settings }) => {
+    await settings.getByTestId("nav-profile-defaults").click();
+    const sizeInput = settings.getByTestId("font-size-input");
     await expect(sizeInput).toBeVisible();
     await sizeInput.fill("18");
     await expect(sizeInput).toHaveValue("18");
   });
 
-  test("default profile selector has options", async ({ appPage: page }) => {
-    const select = page.getByTestId("default-profile-select");
+  dockTest("default profile selector has options", async ({ settings }) => {
+    const select = settings.getByTestId("default-profile-select");
     await expect(select).toBeVisible();
 
     const options = select.locator("option");
@@ -198,27 +204,26 @@ test.describe("SettingsView (via dock)", () => {
     expect(count).toBeGreaterThanOrEqual(1);
   });
 
-  test("profiles section shows profile nav in sidebar", async ({ appPage: page }) => {
+  dockTest("profiles section shows profile nav in sidebar", async ({ settings }) => {
     // Profiles are listed in the sidebar navigation
-    await expect(page.getByTestId("add-profile-btn")).toBeVisible();
+    await expect(settings.getByTestId("add-profile-btn")).toBeVisible();
   });
 
-  test("add profile button creates a new profile entry", async ({ appPage: page }) => {
-    const sv = page.getByTestId("settings-view");
-    const profilesBefore = await sv.locator("[data-testid^='remove-profile-']").count();
+  dockTest("add profile button creates a new profile entry", async ({ settings }) => {
+    const profiles = settings.locator("[data-testid^='remove-profile-']");
+    const profilesBefore = await profiles.count();
 
-    await page.getByTestId("add-profile-btn").click();
+    await settings.getByTestId("add-profile-btn").click();
 
-    const profilesAfter = await sv.locator("[data-testid^='remove-profile-']").count();
-    expect(profilesAfter).toBe(profilesBefore + 1);
+    await expect(profiles).toHaveCount(profilesBefore + 1);
   });
 
-  test("remove profile button removes the profile", async ({ appPage: page }) => {
+  dockTest("remove profile button removes the profile", async ({ settings }) => {
     // Add a new profile
-    await page.getByTestId("add-profile-btn").click();
+    await settings.getByTestId("add-profile-btn").click();
 
     // Count profiles before removal
-    const profiles = page.locator("[data-testid^='remove-profile-']");
+    const profiles = settings.locator("[data-testid^='remove-profile-']");
     const countBefore = await profiles.count();
 
     // Hover the parent row to make the remove button visible (group-hover:inline)
@@ -227,38 +232,38 @@ test.describe("SettingsView (via dock)", () => {
     await lastProfile.click();
     await lastProfile.click();
 
-    const countAfter = await page.locator("[data-testid^='remove-profile-']").count();
-    expect(countAfter).toBe(countBefore - 1);
+    await expect(profiles).toHaveCount(countBefore - 1);
   });
 
-  test("save button exists", async ({ appPage: page }) => {
-    const saveBtn = page.getByTestId("save-settings-btn");
+  dockTest("save button exists", async ({ settings }) => {
+    const saveBtn = settings.getByTestId("save-settings-btn");
     await expect(saveBtn).toBeVisible();
   });
 
-  test("color schemes section has add button", async ({ appPage: page }) => {
+  dockTest("color schemes section has add button", async ({ settings }) => {
     // Navigate to Color Schemes section
-    await page.locator("button", { hasText: "Color Schemes" }).click();
-    await expect(page.getByTestId("add-color-scheme-btn")).toBeVisible();
+    await settings.getByTestId("nav-colorSchemes").click();
+    await expect(settings.getByTestId("add-color-scheme-btn")).toBeVisible();
   });
 
-  test("add color scheme creates an entry", async ({ appPage: page }) => {
-    await page.locator("button", { hasText: "Color Schemes" }).click();
-    await page.getByTestId("add-color-scheme-btn").click();
-    // After adding, the select should have an option
-    await expect(page.getByTestId("add-color-scheme-btn")).toBeVisible();
+  dockTest("add color scheme creates an entry", async ({ settings }) => {
+    await settings.getByTestId("nav-colorSchemes").click();
+    const schemes = settings.getByRole("combobox").locator("option:not(:disabled)");
+    const before = await schemes.count();
+    await settings.getByTestId("add-color-scheme-btn").click();
+    await expect(schemes).toHaveCount(before + 1);
   });
 
-  test("keybindings section has add button", async ({ appPage: page }) => {
+  dockTest("keybindings section has add button", async ({ settings }) => {
     // Navigate to Keybindings section
-    await page.locator("button", { hasText: "Keybindings" }).click();
-    await expect(page.getByTestId("add-keybinding-btn")).toBeVisible();
+    await settings.getByTestId("nav-keybindings").click();
+    await expect(settings.getByTestId("add-keybinding-btn")).toBeVisible();
   });
 
-  test("add keybinding creates an entry", async ({ appPage: page }) => {
-    await page.locator("button", { hasText: "Keybindings" }).click();
-    await page.getByTestId("add-keybinding-btn").click();
-    await expect(page.locator("[data-testid='remove-keybinding-0']")).toBeVisible();
+  dockTest("add keybinding creates an entry", async ({ settings }) => {
+    await settings.getByTestId("nav-keybindings").click();
+    await settings.getByTestId("add-keybinding-btn").click();
+    await expect(settings.locator("[data-testid='remove-keybinding-0']")).toBeVisible();
   });
 });
 
@@ -266,7 +271,7 @@ test.describe("SettingsView (via modal with Ctrl+,)", () => {
   test("Ctrl+, opens settings modal", async ({ appPage: page }) => {
     await page.keyboard.press("Control+,");
     await expect(page.getByTestId("settings-modal")).toBeVisible();
-    await expect(page.getByTestId("settings-view")).toBeVisible();
+    await expect(page.getByTestId("settings-modal").getByTestId("settings-view")).toBeVisible();
   });
 
   test("clicking modal backdrop closes settings modal", async ({ appPage: page }) => {
