@@ -7,6 +7,12 @@ import {
 } from "./terminal-render-checkpoint-worker";
 import type { TerminalOutputAttachment } from "./terminal-output-attach-coordinator";
 import type { TerminalRenderCheckpoint } from "./terminal-render-checkpoint";
+import { TerminalParserAdmission } from "./terminal-parser-admission";
+import { TerminalWriteFairScheduler } from "./terminal-write-fair-scheduler";
+import {
+  recordTerminalParserTiming,
+  terminalOutputPipelineCounters,
+} from "./terminal-output-pipeline-metrics";
 
 class Port implements CheckpointWorkerPort {
   onmessage: CheckpointWorkerPort["onmessage"] = null;
@@ -40,6 +46,64 @@ async function attach(model: TerminalRenderCheckpointWorker, port: Port) {
   await result;
 }
 describe("checkpoint Worker admission and ownership", () => {
+  it("화면·체크포인트 승인 대기와 성공한 Worker 왕복을 따로 기록한다", async () => {
+    const tasks: Array<() => void> = [];
+    const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));
+    const admission = new TerminalParserAdmission(
+      scheduler,
+      Symbol(),
+      () => "foreground",
+      undefined,
+      (stage, ms) => recordTerminalParserTiming("timed", stage, ms),
+    );
+    const port = new Port();
+    const model = new TerminalRenderCheckpointWorker({ admission, createWorker: () => port });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      let finish!: () => void;
+      admission.request("visible", (release) => (finish = release));
+      const apply = (seqStart: number) =>
+        model.apply({
+          generation: 1,
+          seqStart,
+          seqEnd: seqStart + 1,
+          data: new Uint8Array([65]),
+          geometry,
+        });
+      const first = apply(0);
+      const second = apply(1);
+      await Promise.resolve();
+      now.mockReturnValue(7);
+      finish();
+      tasks.shift()!();
+      admission.request("visible", (release) => release());
+      expect(terminalOutputPipelineCounters("timed").workerRoundTripCount).toBe(0);
+      now.mockReturnValue(18);
+      port.reply(port.messages[0].id);
+      await first;
+      await vi.waitFor(() => expect(port.messages).toHaveLength(2));
+      now.mockReturnValue(23);
+      port.reply(port.messages[1].id);
+      await second;
+      await vi.waitFor(() => expect(tasks).toHaveLength(1));
+      tasks.shift()!();
+      expect(terminalOutputPipelineCounters("timed")).toMatchObject({
+        visibleWaitCount: 2,
+        visibleWaitTotalMs: 16,
+        visibleWaitMaxMs: 16,
+        checkpointWaitCount: 2,
+        checkpointWaitTotalMs: 7,
+        checkpointWaitMaxMs: 7,
+        workerRoundTripCount: 2,
+        workerRoundTripTotalMs: 16,
+        workerRoundTripMaxMs: 11,
+      });
+    } finally {
+      now.mockRestore();
+      model.dispose();
+      admission.dispose();
+    }
+  });
   it("ignores late errors from a disposed Worker without cancelling its replacement", async () => {
     const admission = { request: vi.fn(), cancel: vi.fn() };
     const oldPort = new Port();

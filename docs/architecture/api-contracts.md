@@ -1045,6 +1045,9 @@ OSC 7은 일부 셸(예: PowerShell의 `prompt` 함수)이 프롬프트가 재�
       "deltaEvents": 12000, "segmentsIn": 12000,
       "writeRequests": 11980, "xtermWrites": 340,
       "writeQueueMaxBytes": 248320, "xtermParseMaxMs": 18,
+      "visibleWaitCount": 340, "visibleWaitTotalMs": 900, "visibleWaitMaxMs": 20,
+      "checkpointWaitCount": 400, "checkpointWaitTotalMs": 810, "checkpointWaitMaxMs": 18,
+      "workerRoundTripCount": 400, "workerRoundTripTotalMs": 605, "workerRoundTripMaxMs": 12,
       "writeCallbackFailures": 0, "writeCallbackRefreshFailures": 0, "…": 0
     } },
     "inputDelivery": { "terminal-pane-xxxx": {
@@ -1060,6 +1063,8 @@ OSC 7은 일부 셸(예: PowerShell의 `prompt` 함수)이 프롬프트가 재�
   }
 }
 ```
+
+개발 빌드의 `pipeline`은 화면·체크포인트가 각각 파싱 차례를 요청한 뒤 승인받기까지(`visibleWait`·`checkpointWait`)와 체크포인트 바이트를 Worker에 전송해 파싱 성공 응답을 받기까지(`workerRoundTrip`)를 분리한다. 즉시 이어가는 체크포인트 조각은 승인 대기 0으로 센다. 각 단계의 횟수(`Count`)·누적 밀리초(`TotalMs`)는 두 보고의 차로 비교하고, 최장 밀리초(`MaxMs`)는 세션 기준이다. 여러 터미널의 대기 구간은 겹치며 합계는 실제 경과 시간과 다르다. 릴리스 빌드에서는 이들 값이 0이다.
 
 내부 `report_frontend_health`의 선택적 `render` 집계는 Rust가 보고 도착 시 분리한다. `terminals`·`visibleTerminals`·`webglLosses60s` 수치는 [ADR-0397](../adr/0397-render-incident-history.md)의 로컬 사건 기록에만 사용하며 Automation 응답에 추가하지 않는다. 새 보고를 기다리거나 브리지를 거치지 않는다.
 

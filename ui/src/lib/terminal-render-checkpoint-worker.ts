@@ -6,7 +6,10 @@ import type {
   TerminalOutputAppliedSegment,
   TerminalOutputAttachment,
 } from "./terminal-output-attach-coordinator";
-import type { TerminalParserAdmission } from "./terminal-parser-admission";
+import type {
+  TerminalParserAdmission,
+  TerminalParserTurnContext,
+} from "./terminal-parser-admission";
 import { TERMINAL_WRITE_BATCH_MAX_BYTES } from "./terminal-write-batch-queue";
 import { TERMINAL_CHECKPOINT_CAPTURE_WAIT_MS } from "./terminal-checkpoint-timeouts";
 import type { TerminalPtyBufferDump } from "./terminal-serialize-registry";
@@ -175,7 +178,10 @@ export class TerminalRenderCheckpointWorker {
           fail(this.failure ?? new Error("terminal render checkpoint is disposed"));
           return;
         }
-        const run = (release: () => void, maxBytes: number) => {
+        const run = (
+          release: () => void,
+          { maxBytes, recordTiming }: Pick<TerminalParserTurnContext, "maxBytes" | "recordTiming">,
+        ) => {
           if (settled) {
             release();
             return;
@@ -190,8 +196,10 @@ export class TerminalRenderCheckpointWorker {
             seqStart: segment.seqStart + offset,
             seqEnd: segment.seqStart + end,
           };
+          const sentAt = recordTiming ? performance.now() : 0;
           void this.request<void>({ op: "apply", segment: piece }, [data.buffer]).then(
             () => {
+              if (!settled) recordTiming?.("workerRoundTrip", performance.now() - sentAt);
               offset = end;
               if (offset < segment.data.length) next();
               release();
@@ -207,13 +215,8 @@ export class TerminalRenderCheckpointWorker {
             },
           );
         };
-        if (this.admission)
-          this.admission.request(
-            "checkpoint",
-            (release, { maxBytes }) => run(release, maxBytes),
-            segment.data.length - offset,
-          );
-        else run(() => {}, TERMINAL_WRITE_BATCH_MAX_BYTES);
+        if (this.admission) this.admission.request("checkpoint", run, segment.data.length - offset);
+        else run(() => {}, { maxBytes: TERMINAL_WRITE_BATCH_MAX_BYTES });
       };
       next();
     });

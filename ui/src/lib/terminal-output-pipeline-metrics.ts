@@ -59,6 +59,16 @@ export interface TerminalOutputPipelineCounters {
   writeSubmitMaxMs: number;
   /** Longest accepted xterm write took to invoke its parse callback, in ms. */
   xtermParseMaxMs: number;
+  /** 개발 진단용. 승인 대기와 Worker 응답을 quantum별로 분리한다. */
+  visibleWaitCount: number;
+  visibleWaitTotalMs: number;
+  visibleWaitMaxMs: number;
+  checkpointWaitCount: number;
+  checkpointWaitTotalMs: number;
+  checkpointWaitMaxMs: number;
+  workerRoundTripCount: number;
+  workerRoundTripTotalMs: number;
+  workerRoundTripMaxMs: number;
   /** `apply()` calls on the rendererless checkpoint model (ADR-0069). */
   checkpointApplies: number;
   /** `fitAddon.fit()` calls that actually ran. */
@@ -97,6 +107,15 @@ const COUNTERS: readonly TerminalOutputPipelineCounterName[] = [
   "writeCallbackUnknownFailures",
   "writeSubmitMaxMs",
   "xtermParseMaxMs",
+  "visibleWaitCount",
+  "visibleWaitTotalMs",
+  "visibleWaitMaxMs",
+  "checkpointWaitCount",
+  "checkpointWaitTotalMs",
+  "checkpointWaitMaxMs",
+  "workerRoundTripCount",
+  "workerRoundTripTotalMs",
+  "workerRoundTripMaxMs",
   "checkpointApplies",
   "fits",
   "fitDeferredMaxMs",
@@ -112,6 +131,9 @@ const MAX_COUNTERS = new Set<TerminalOutputPipelineCounterName>([
   "writeBatchMaxParts",
   "writeSubmitMaxMs",
   "xtermParseMaxMs",
+  "visibleWaitMaxMs",
+  "checkpointWaitMaxMs",
+  "workerRoundTripMaxMs",
   "fitDeferredMaxMs",
 ]);
 
@@ -149,6 +171,18 @@ export function recordTerminalOutputPipeline(
     return;
   }
   entry[counter] += value;
+}
+
+export type TerminalParserTimingStage = "visibleWait" | "checkpointWait" | "workerRoundTrip";
+
+export function recordTerminalParserTiming(
+  terminalId: string,
+  stage: TerminalParserTimingStage,
+  ms: number,
+): void {
+  recordTerminalOutputPipeline(terminalId, `${stage}Count`);
+  recordTerminalOutputPipeline(terminalId, `${stage}TotalMs`, ms);
+  recordTerminalOutputPipeline(terminalId, `${stage}MaxMs`, ms);
 }
 
 export function terminalOutputPipelineCounters(terminalId: string): TerminalOutputPipelineCounters {
