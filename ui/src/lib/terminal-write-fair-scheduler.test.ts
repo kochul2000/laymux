@@ -32,76 +32,6 @@ function createHarness() {
 }
 
 describe("TerminalWriteFairScheduler", () => {
-  it("선택 시점에 포커스된 터미널의 Worker를 기다리는 동안 새 차례를 추가하지 않는다", () => {
-    const { scheduler, scheduled, runNextTask } = createHarness();
-    let priority: TerminalWritePriority = "background";
-    let finish!: () => void;
-    const next = vi.fn((release: () => void) => release());
-    const first = owner("first");
-    scheduler.request(first, (_, context) => context.waitForWorker?.());
-    scheduler.request(owner("next"), next);
-    scheduler.request(
-      owner("control"),
-      (release, context) => {
-        finish = release;
-        context.waitForWorker?.();
-      },
-      () => priority,
-    );
-    priority = "focused";
-    runNextTask();
-    expect(next).not.toHaveBeenCalled();
-    scheduler.cancel(first);
-    expect(scheduled).toHaveLength(0);
-    finish();
-    runNextTask();
-    expect(next).toHaveBeenCalledOnce();
-    expect(scheduler.isIdleForTests()).toBe(true);
-  });
-
-  it("두 Worker가 대기해도 같은 소유자와 세 번째 작업은 기존 차례가 끝나야 시작한다", () => {
-    const { scheduler, scheduled, runNextTask } = createHarness();
-    const a = owner("pane-a");
-    const b = owner("pane-b");
-    const order: string[] = [];
-    let finishA!: () => void;
-    let finishB!: () => void;
-    let finishMain!: () => void;
-    scheduler.request(a, (release, context) => {
-      order.push("A");
-      finishA = release;
-      context.waitForWorker?.();
-    });
-    scheduler.request(a, (release) => {
-      order.push("A2");
-      finishMain = release;
-    });
-    expect(scheduled).toHaveLength(0);
-    scheduler.request(b, (release, context) => {
-      expect(context.contended).toBe(true);
-      order.push("B");
-      finishB = release;
-      context.waitForWorker?.();
-    });
-    scheduler.request(owner("pane-c"), (release) => {
-      order.push("C");
-      release();
-    });
-    runNextTask();
-    expect(order).toEqual(["A", "B"]);
-    expect(scheduled).toHaveLength(0);
-    finishA();
-    runNextTask();
-    expect(order).toEqual(["A", "B", "A2"]);
-    finishB();
-    finishA();
-    expect(scheduled).toHaveLength(0);
-    finishMain();
-    runNextTask();
-    expect(order).toEqual(["A", "B", "A2", "C"]);
-    expect(scheduler.isIdleForTests()).toBe(true);
-  });
-
   it("uses a MessageChannel task for browser handoff without timer nesting", () => {
     vi.useFakeTimers();
     const posted: Array<() => void> = [];
@@ -274,27 +204,6 @@ describe("TerminalWriteFairScheduler", () => {
 
   const countOf = (served: string[], label: string) =>
     served.filter((entry) => entry === label).length;
-
-  it("느린 Worker 옆에서도 실행 가능한 세 클래스의 5·3·2 몫을 지킨다", () => {
-    const { scheduler, runNextTask } = createHarness();
-    const slow = owner("slow");
-    scheduler.request(slow, (_, context) => context.waitForWorker?.());
-    const served: string[] = [];
-    for (const priority of ["focused", "foreground", "background"] as const) {
-      const pane = owner(priority);
-      const turn = (release: () => void) => {
-        served.push(priority);
-        scheduler.request(pane, turn, () => priority);
-        release();
-      };
-      scheduler.request(pane, turn, () => priority);
-    }
-    for (let i = 0; i < CLASS_SHARE_CYCLE_TURNS; i += 1) runNextTask();
-    for (const [priority, share] of Object.entries(TERMINAL_WRITE_DEFAULT_CLASS_SHARE)) {
-      expect(countOf(served, priority)).toBe(share);
-    }
-    scheduler.resetForTests();
-  });
 
   it("splits one cycle between classes by their configured share", () => {
     const { scheduler, runNextTask } = createHarness();

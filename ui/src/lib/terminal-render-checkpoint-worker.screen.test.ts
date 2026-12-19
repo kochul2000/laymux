@@ -79,9 +79,10 @@ function createWorker(): CheckpointWorkerPort {
 }
 
 describe("built checkpoint Worker screen parity", () => {
-  it("다른 터미널의 응답이 늦어도 크기 변경 전후의 체크포인트 셀과 순서를 보존한다", async () => {
+  it("다른 터미널의 느린 Worker 뒤에 쌓인 크기 변경 전후의 셀을 순서대로 반영한다", async () => {
     const scheduler = new TerminalWriteFairScheduler();
-    const slow = new TerminalParserAdmission(scheduler, Symbol(), () => "background");
+    const slowOwner = Symbol();
+    const slow = new TerminalParserAdmission(scheduler, slowOwner, () => "background");
     const fast = new TerminalParserAdmission(scheduler, Symbol(), () => "foreground");
     const port = createWorker();
     const blocked = new TerminalRenderCheckpointWorker({
@@ -122,7 +123,10 @@ describe("built checkpoint Worker screen parity", () => {
         data: suffix,
         geometry: resized,
       });
-      await Promise.all([first, second]);
+      await Promise.resolve();
+      expect(scheduler.hasPendingOtherOwner(slowOwner)).toBe(true);
+      resume();
+      await Promise.all([waiting, first, second]);
       const result = await moving.capture({ generation: 11, seq, geometry: resized }, 4096);
       expect(result.seq).toBe(seq);
       const visible = new Terminal({
@@ -136,8 +140,6 @@ describe("built checkpoint Worker screen parity", () => {
       } finally {
         visible.dispose();
       }
-      resume();
-      await waiting;
       const original = await blocked.capture({ generation: 11, seq: data.length, geometry }, 4096);
       expect(original.data).toContain("FIRST");
       expect(original.data).not.toContain("SECOND");

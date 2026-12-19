@@ -180,7 +180,7 @@ export class TerminalRenderCheckpointWorker {
         }
         const run = (
           release: () => void,
-          { maxBytes, recordTiming, waitForWorker }: TerminalParserTurnContext,
+          { maxBytes, recordTiming }: Pick<TerminalParserTurnContext, "maxBytes" | "recordTiming">,
         ) => {
           if (settled) {
             release();
@@ -197,9 +197,7 @@ export class TerminalRenderCheckpointWorker {
             seqEnd: segment.seqStart + end,
           };
           const sentAt = recordTiming ? performance.now() : 0;
-          const response = this.request<void>({ op: "apply", segment: piece }, [data.buffer]);
-          waitForWorker?.();
-          void response.then(
+          void this.request<void>({ op: "apply", segment: piece }, [data.buffer]).then(
             () => {
               if (!settled) recordTiming?.("workerRoundTrip", performance.now() - sentAt);
               offset = end;
@@ -218,7 +216,7 @@ export class TerminalRenderCheckpointWorker {
           );
         };
         if (this.admission) this.admission.request("checkpoint", run, segment.data.length - offset);
-        else run(() => {}, { contended: false, maxBytes: TERMINAL_WRITE_BATCH_MAX_BYTES });
+        else run(() => {}, { maxBytes: TERMINAL_WRITE_BATCH_MAX_BYTES });
       };
       next();
     });

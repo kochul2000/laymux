@@ -47,7 +47,7 @@ async function attach(model: TerminalRenderCheckpointWorker, port: Port) {
 }
 describe("checkpoint Worker admission and ownership", () => {
   it.each(["실패", "폐기"])(
-    "다른 화면이 파싱하는 동안 Worker %s와 재연결이 겹쳐도 이전 응답을 격리한다",
+    "Worker %s와 크기 변경·재연결이 겹쳐도 이전 응답을 격리하고 다음 화면에 차례를 넘긴다",
     async (reason) => {
       const tasks: Array<() => void> = [];
       const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));
@@ -81,12 +81,13 @@ describe("checkpoint Worker admission and ownership", () => {
         scheduler.request(Symbol(), (release) => {
           finishMain = release;
         });
-        expect(tasks).toHaveLength(1);
-        tasks.shift()!();
+        expect(tasks).toHaveLength(0);
         expect(port.messages).toHaveLength(1);
         if (reason === "실패") port.onmessageerror?.(new MessageEvent("messageerror"));
         model.dispose();
         expect((await oldResults).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+        expect(tasks).toHaveLength(1);
+        tasks.shift()!();
         const first = replacement.apply({ ...segment, generation: 2 });
         await Promise.resolve();
         expect(nextPort.messages).toHaveLength(0);
