@@ -111,7 +111,8 @@ python scripts/bench/terminal_output_661.py \
   --no-screenshot --renderer-memory --cleanup
 ```
 
-- 같은 길이의 고유한 `--run-id`로 8칸과 16칸, 전경과 배경을 비교한다. 실행 ID는 출력 바이트 수에 영향을 준다. `--no-screenshot`은 캡처와 그 종료 대기를 생략하고 마지막 FINAL 관측까지 제어 입력을 250ms 간격으로 반복한다. 이 경우 `acceptance`에 캡처 판정이 없다. 기본 캡처 포함 벤치도 별도로 돌린다.
+- 같은 길이의 고유한 `--run-id`로 8칸과 16칸, 전경과 배경을 비교한다. 실행 ID는 출력 바이트 수에 영향을 준다. `--no-screenshot`은 캡처와 그 종료 대기를 생략한다. 첫 제어 입력은 시작 250ms 뒤에 보내고 이후에는 각 입력의 반영 확인이 끝나고 250ms 뒤에 다음 입력을 보낸다. 마지막 FINAL을 관측하면 새 입력을 보내지 않는다. 이 경우 `acceptance`에 캡처 판정이 없다. 기본 캡처 포함 벤치도 별도로 돌린다.
+- 캡처 포함 2칸 배경 벤치는 출력이 빨리 처리되어 캡처 시작 시 칸별 적체량이 64 KiB에 못 미칠 수 있다. 기본 실행의 실패 기록을 유지하고, 같은 15만 줄과 같은 길이의 실행 ID로 `--flush-every 4096`만 바꿔 별도 측정한다. 두 조건 모두 캡처 직전 백엔드와 캡처 시작 시 화면 파서의 칸별 적체량이 각각 64 KiB 이상이어야 한다.
 - JSON `summary`의 `longestBacklogServiceGapMs`는 약 100ms 간격으로 관측한 칸별 적체 중 ACK 정체 시간이다. `controlXtermEcho`의 p50·p95와 `aggregateLinesPerSecond`도 함께 비교한다. `--renderer-memory`는 Python `psutil`이 필요하며 `rendererPrivateBytes`에 해당 dev 앱의 WebView2 렌더러 전용 메모리 합계를 시작 직전과 파싱 완료 후에 기록한다.
 - `parserTimings`는 출력 칸의 화면·체크포인트 파싱 차례 대기와 Worker 왕복을 구분한다. 횟수와 누적 시간은 시작 전 값을 뺀 뒤 합산하고 평균은 호출 횟수로 가중한다. `sessionMaxMs`는 준비 단계도 포함한다. 계측값이 없는 항목은 `null`이다.
 

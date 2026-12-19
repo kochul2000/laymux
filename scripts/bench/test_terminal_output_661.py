@@ -6,6 +6,32 @@ import terminal_output_661 as benchmark
 
 
 class TerminalOutput661BenchmarkTests(unittest.TestCase):
+    @patch.object(benchmark.time, "sleep")
+    @patch.object(benchmark, "terminal_output")
+    def test_no_screenshot_stops_control_probe_as_soon_as_last_final_arrives(
+        self, output, sleep
+    ):
+        done = threading.Event()
+        output.side_effect = ["FINAL-a", "still writing", "FINAL-b"]
+        sleep.side_effect = lambda _: self.assertFalse(done.is_set())
+
+        completed = benchmark.wait_for_finals(
+            {"a": "FINAL-a", "b": "FINAL-b"}, benchmark.time.monotonic() + 5, done
+        )
+
+        self.assertEqual(set(completed), {"a", "b"})
+        self.assertTrue(done.is_set())
+        sleep.assert_called_once_with(0.1)
+
+    @patch.object(benchmark.time, "sleep")
+    @patch.object(benchmark, "terminal_output", return_value="FINAL-a")
+    def test_standard_capture_keeps_the_finite_control_probe_schedule(self, output, sleep):
+        completed = benchmark.wait_for_finals(
+            {"a": "FINAL-a"}, benchmark.time.monotonic() + 5, None
+        )
+        self.assertIn("a", completed)
+        sleep.assert_called_once_with(0.1)
+
     @patch.object(benchmark, "run", return_value={"acceptance": {"passed": True}})
     def test_screenshot_is_default_and_can_be_disabled_for_16_panes(self, run):
         argv = ["bench", "--expected-worktree", ".", "--output", "result", "--hot-panes", "16"]

@@ -647,6 +647,24 @@ def longest_backlog_service_gaps(
     return longest
 
 
+def wait_for_finals(
+    final_markers: dict[str, str], deadline: float, flood_done: threading.Event | None
+) -> dict[str, float]:
+    completed_at: dict[str, float] = {}
+    while len(completed_at) < len(final_markers) and time.monotonic() < deadline:
+        for terminal_id, marker in final_markers.items():
+            if terminal_id not in completed_at and marker in terminal_output(terminal_id):
+                completed_at[terminal_id] = time.monotonic()
+        if flood_done is not None and len(completed_at) == len(final_markers):
+            flood_done.set()
+            break
+        time.sleep(0.1)
+    if len(completed_at) != len(final_markers):
+        missing = sorted(set(final_markers) - set(completed_at))
+        raise BenchmarkError(f"flood timed out; missing FINAL for {missing}")
+    return completed_at
+
+
 def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, Any]:
     if os.name != "nt":
         raise BenchmarkError("issue #661 flood benchmark is Windows-only")
@@ -1038,7 +1056,6 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
         for name, target in worker_targets
     ]
     finite_workers = workers[2:]
-    completed_at: dict[str, float] = {}
     started_workers: list[threading.Thread] = []
     try:
         for worker in workers:
@@ -1046,18 +1063,9 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
             started_workers.append(worker)
         barrier.write_text("go", encoding="utf-8")
 
-        deadline = flood_started + args.timeout
-        while len(completed_at) < len(hot_terminals) and time.monotonic() < deadline:
-            for terminal_id, marker in final_markers.items():
-                if terminal_id not in completed_at and marker in terminal_output(terminal_id):
-                    completed_at[terminal_id] = time.monotonic()
-            time.sleep(0.1)
-        if len(completed_at) != len(hot_terminals):
-            missing = sorted(set(hot_terminals) - set(completed_at))
-            raise BenchmarkError(f"flood timed out; missing FINAL for {missing}")
-
-        if args.no_screenshot:
-            flood_done.set()
+        completed_at = wait_for_finals(
+            final_markers, flood_started + args.timeout, flood_done if args.no_screenshot else None
+        )
         unfinished_probes = wait_for_worker_completion(finite_workers, timeout=20.0)
         if unfinished_probes:
             raise BenchmarkError(
@@ -1280,7 +1288,7 @@ def main() -> int:
     parser.add_argument("--scenario", choices=["active", "background"], default="background")
     parser.add_argument("--hot-panes", type=int, choices=[2, 4, 7, 8, 16], required=True)
     parser.add_argument("--no-screenshot", action="store_true",
-                        help="skip capture and repeat the control probe every 250ms until FINAL")
+                        help="skip capture and wait 250ms after each control probe until FINAL")
     parser.add_argument("--renderer-memory", action="store_true",
                         help="record WebView2 renderer private bytes before/after (requires psutil)")
     parser.add_argument("--lines", type=int, default=150_000)
