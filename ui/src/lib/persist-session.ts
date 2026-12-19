@@ -14,7 +14,7 @@ import {
 import { interruptTerminalsOnExit } from "@/lib/interrupt-terminals-on-exit";
 import { isSettingsWriteBlocked } from "@/lib/settings-write-guard";
 import type { ProgressReporter } from "@/lib/lifecycle-progress";
-import { withCodexStatusCheckpoint } from "@/lib/codex-status-probe";
+import { withCodexStatusCheckpoint, type CodexProbeFailures } from "@/lib/codex-status-probe";
 import { captureSessionReceipt, commitSessionReceipt } from "./session-checkpoint-receipt";
 import { saveLocalSession } from "./local-session";
 import {
@@ -74,7 +74,7 @@ export interface SessionCheckpointOptions {
   requireConclusive?: boolean;
   terminalIds?: readonly string[];
   /** Present even for global probe failures without per-terminal details. */
-  failedProbeIds?: readonly string[];
+  failedProbes?: CodexProbeFailures;
 }
 
 export interface SessionCheckpointCommit {
@@ -163,7 +163,7 @@ function mergeCheckpointOptions(
       : [current.reason, next.reason].includes("update")
         ? "update"
         : (next.reason ?? current.reason),
-    failedProbeIds: next.failedProbeIds ?? current.failedProbeIds,
+    failedProbes: next.failedProbes ?? current.failedProbes,
     requireConclusive: currentCritical || nextCritical,
     terminalIds,
   };
@@ -181,7 +181,7 @@ async function collectStableCheckpoint(options: SessionCheckpointOptions): Promi
     first,
     second,
     options.terminalIds,
-    options.failedProbeIds,
+    options.failedProbes,
   );
   if (errors.length && options.reason !== "close" && options.reason !== "update") {
     throw new Error(errors.join("\n"));
@@ -211,7 +211,7 @@ async function persistSessionCore(
       .map((pane) => [pane.id, pane.view] as const),
   ]);
   const { checkpoint, errors } = await collectStableCheckpoint(options);
-  const partial = errors.length > 0 || !!options.failedProbeIds;
+  const partial = errors.length > 0 || !!options.failedProbes;
   if (configurationNeedsSave(checkpoint.settings)) {
     await saveSettings(checkpoint.settings);
     seedSessionConfiguration(checkpoint.settings);
@@ -418,8 +418,8 @@ export async function saveBeforeClose(
         await prepareTerminalExit(report, exit);
       },
       committed?.receiptToken,
-      async (failedProbeIds) => {
-        await flushSessionCheckpoint({ reason: "close", requireConclusive: true, failedProbeIds });
+      async (failedProbes) => {
+        await flushSessionCheckpoint({ reason: "close", requireConclusive: true, failedProbes });
       },
     );
   } catch (error) {

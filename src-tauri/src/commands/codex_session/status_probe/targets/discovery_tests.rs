@@ -45,29 +45,41 @@ fn wsl_failures_leave_verified_native_and_guest_processes_available() {
             _ => panic!("a rejected process must not be inspected"),
         }
     });
-    assert_eq!(result["native"], Ok(process(1)));
+    assert_eq!(result["native"].as_ref().unwrap(), &process(1));
     assert_eq!(result["ok"].as_ref().unwrap().started_at, 20);
-    assert!(result["ambiguous"]
-        .as_ref()
-        .unwrap_err()
-        .contains("Ambiguous"));
-    assert!(result["invalid-home"]
-        .as_ref()
-        .unwrap_err()
-        .contains("home"));
-    assert_eq!(result["gone"].as_ref().unwrap_err(), "exited");
+    let failure = |id: &str| result[id].as_ref().unwrap_err();
+    assert!(failure("ambiguous").reason.contains("Ambiguous"));
+    assert!(!failure("ambiguous").confirmed_codex);
+    assert!(failure("invalid-home").reason.contains("home"));
+    assert!(failure("invalid-home").confirmed_codex);
+    assert_eq!(failure("gone").reason, "exited");
+    assert!(failure("gone").confirmed_codex);
     for failed in ["failed", "missing"] {
-        assert!(result[failed]
-            .as_ref()
-            .unwrap_err()
-            .contains("Could not verify"));
+        assert!(failure(failed).reason.contains("Could not verify"));
+        assert!(!failure(failed).confirmed_codex);
     }
 }
 
 #[test]
 fn discovery_excludes_only_failed_or_changed_panes_before_any_input() {
     let state = AppState::new();
-    let mut candidates = HashMap::from([("native-failure".into(), Err("unreadable".into()))]);
+    let unclassified = || {
+        Err(DiscoveryFailure {
+            reason: "scan failed".into(),
+            confirmed_codex: false,
+        })
+    };
+    let mut candidates = HashMap::from([
+        (
+            "native-failure".into(),
+            Err(DiscoveryFailure {
+                reason: "unreadable".into(),
+                confirmed_codex: true,
+            }),
+        ),
+        ("unclassified".into(), unclassified()),
+        ("later-codex".into(), unclassified()),
+    ]);
     for (id, pid) in [
         ("keymap", 1),
         ("cwd", 2),
@@ -107,23 +119,33 @@ fn discovery_excludes_only_failed_or_changed_panes_before_any_input() {
             reused_pid.started_at += 1;
             Ok(HashMap::from([
                 ("replaced".into(), Ok(reused_pid)),
-                ("recheck-failed".into(), Err("unreadable again".into())),
+                ("recheck-failed".into(), unclassified()),
+                ("keymap".into(), unclassified()),
                 ("generation".into(), Ok(process(6))),
                 ("ok".into(), Ok(process(7))),
                 ("arrived".into(), Ok(process(8))),
+                ("later-codex".into(), Ok(process(9))),
+                ("late-failure".into(), unclassified()),
             ]))
         },
     )
     .unwrap();
     assert_eq!(targets.len(), 1);
     assert_eq!(targets["ok"].next_step, Some(CodexStatusStep::Clear));
-    assert_eq!(failures.len(), 8);
-    assert_eq!(failures["native-failure"], "unreadable");
-    assert_eq!(failures["keymap"], "unsupported keymap");
-    assert!(failures["cwd"].contains("directory"));
-    assert!(failures["missing"].contains("disappeared"));
-    assert_eq!(failures["recheck-failed"], "unreadable again");
+    assert_eq!(failures.len(), 11);
+    assert_eq!(failures["native-failure"].reason, "unreadable");
+    assert_eq!(failures["keymap"].reason, "unsupported keymap");
+    assert!(failures["cwd"].reason.contains("directory"));
+    assert!(failures["missing"].reason.contains("disappeared"));
+    assert_eq!(failures["recheck-failed"].reason, "scan failed");
     for changed in ["generation", "replaced", "arrived"] {
-        assert!(failures[changed].contains("changed"));
+        assert!(failures[changed].reason.contains("changed"));
+    }
+    for (id, failure) in &failures {
+        assert_eq!(
+            failure.confirmed_codex,
+            !matches!(id.as_str(), "unclassified" | "late-failure"),
+            "{id}"
+        );
     }
 }

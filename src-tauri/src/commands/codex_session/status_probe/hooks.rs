@@ -152,6 +152,7 @@ pub(crate) struct StatusFailure {
     // A target that vanished after discovery must still fail the close barrier.
     // Discovery itself may have failed before a generation was available.
     pub generation: Option<u64>,
+    pub confirmed_codex: bool,
     pub reason: String,
 }
 
@@ -193,12 +194,13 @@ fn verified_with_processes(
             return Ok(HashMap::new());
         }
         if checkpoint.sealed {
-            for (id, reason) in &checkpoint.discovery_failures {
+            for (id, failure) in &checkpoint.discovery_failures {
                 result.insert(
                     id.clone(),
                     Err(StatusFailure {
                         generation: None,
-                        reason: reason.clone(),
+                        reason: failure.reason.clone(),
+                        confirmed_codex: failure.confirmed_codex,
                     }),
                 );
             }
@@ -212,6 +214,7 @@ fn verified_with_processes(
                     id.clone(),
                     Err(StatusFailure {
                         generation: Some(target.generation),
+                        confirmed_codex: true,
                         reason: "Codex status verification did not finish".into(),
                     }),
                 );
@@ -247,6 +250,7 @@ fn verified_with_processes(
             terminal,
             verified.map_err(|reason| StatusFailure {
                 generation: Some(generation),
+                confirmed_codex: true,
                 reason,
             }),
         );

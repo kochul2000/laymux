@@ -1,16 +1,24 @@
 //! PTY별로 확인 결과를 보존한다. Codex TUI가 없는 pane만 결과에서 빠진다.
 use super::super::process_context;
+use super::codex_failure;
 use crate::commands::wsl_agent_session::{
     resolve_wsl_agent_processes, WslAgentProcessLookup, WslAgentProvider,
 };
-use crate::session_checkpoint::codex_status::CodexStatusProcess;
+use crate::session_checkpoint::codex_status::{CodexStatusProcess, DiscoveryFailure};
 use crate::state::AppState;
 use crate::wsl_probe::snapshot::GuestObservation;
 use std::collections::HashMap;
 #[cfg(windows)]
 use std::time::Duration;
 
-pub(super) type ObservedProcesses = HashMap<String, Result<CodexStatusProcess, String>>;
+pub(super) type ObservedProcesses = HashMap<String, Result<CodexStatusProcess, DiscoveryFailure>>;
+
+fn unclassified_failure(reason: String) -> DiscoveryFailure {
+    DiscoveryFailure {
+        reason,
+        confirmed_codex: false,
+    }
+}
 
 pub(super) fn inspect_processes(
     state: &AppState,
@@ -25,13 +33,13 @@ pub(super) fn inspect_processes(
                     if let Some((pid, "Codex")) =
                         crate::process_tree::match_interactive_app_process(&snapshot, root)
                     {
-                        result.insert(id, native_process(pid));
+                        result.insert(id, native_process(pid).map_err(codex_failure));
                     }
                 }
             }
             Err(error) => {
                 for (id, _) in domains.native_roots {
-                    result.insert(id, Err(error.clone()));
+                    result.insert(id, Err(unclassified_failure(error.clone())));
                 }
             }
         }
@@ -59,18 +67,24 @@ pub(super) fn add_wsl_processes(
 ) {
     for id in lookup.failed_terminal_ids {
         lookup.attributions.remove(&id);
-        result.insert(id, Err("Could not verify WSL Codex processes".into()));
+        result.insert(
+            id,
+            Err(unclassified_failure(
+                "Could not verify WSL Codex processes".into(),
+            )),
+        );
     }
     for (id, process) in lookup.attributions {
         let observed = process
-            .ok_or_else(|| "Ambiguous WSL Codex process".to_owned())
+            .ok_or_else(|| unclassified_failure("Ambiguous WSL Codex process".into()))
             .and_then(|process| {
                 let codex_home = process
                     .codex_home_dir()
-                    .ok_or("Could not resolve WSL Codex home")?;
+                    .ok_or_else(|| codex_failure("Could not resolve WSL Codex home".into()))?;
                 Ok(CodexStatusProcess {
                     pid: process.pid,
-                    started_at: started_at(process.pid, Some(&process.distro))?,
+                    started_at: started_at(process.pid, Some(&process.distro))
+                        .map_err(codex_failure)?,
                     distro: Some(process.distro),
                     sqlite_home: codex_home.clone(),
                     codex_home,

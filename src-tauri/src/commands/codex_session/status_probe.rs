@@ -22,7 +22,7 @@ mod wsl_tests;
 
 use crate::lock_ext::MutexExt;
 use crate::session_checkpoint::codex_status::{
-    CodexStatusCheckpoint, CodexStatusStep, CodexStatusTarget,
+    CodexStatusCheckpoint, CodexStatusStep, CodexStatusTarget, DiscoveryFailure,
 };
 use crate::state::AppState;
 use crate::terminal_output::{TerminalRenderCheckpoint, TerminalRenderCheckpointTarget};
@@ -43,7 +43,7 @@ const MAX_CLEAR_BATCHES: u16 = 32;
 pub struct CodexStatusCheckpointStart {
     token: String,
     targets: Vec<CodexStatusCheckpointTerminal>,
-    discovery_failures: HashMap<String, String>,
+    discovery_failures: HashMap<String, DiscoveryFailure>,
     reused_checkpoint: bool,
     allow_task_interrupt: bool,
 }

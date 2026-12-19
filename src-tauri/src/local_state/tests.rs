@@ -213,6 +213,25 @@ fn unresolved_agent_cannot_inherit_a_different_identity_or_a_conflicting_session
 }
 
 #[test]
+fn a_failed_codex_probe_never_restores_a_previous_claude_id() {
+    let (_temp, store, mut snapshot) = fixture();
+    let extra = &mut snapshot.workspaces[0].panes[0].content_views_mut()[0].extra;
+    extra.as_object_mut().unwrap().remove("lastCodexSession");
+    extra["lastClaudeSession"] = "prior-claude".into();
+    snapshot.coverage[0].provider = Some("claude".into());
+    snapshot.coverage[0].session_id = Some("prior-claude".into());
+    store.commit_session(&snapshot).unwrap();
+    snapshot.coverage[0].state = "unknown".into();
+    snapshot.coverage[0].provider = Some("codex".into());
+    snapshot.coverage[0].session_id = None;
+    let partial = store.commit_session(&snapshot).unwrap();
+    assert!(partial.needs_retry);
+    let view = partial.snapshot.workspaces[0].panes[0].content_views()[0].1;
+    assert!(view.extra.get("lastClaudeSession").is_none());
+    assert!(view.extra.get("lastCodexSession").is_none());
+}
+
+#[test]
 fn an_unresolved_agent_cannot_turn_conflicting_history_into_a_single_resume_id() {
     let (_temp, store, mut snapshot) = fixture();
     snapshot.workspaces[0].panes[0].content_views_mut()[0].extra["lastClaudeSession"] =

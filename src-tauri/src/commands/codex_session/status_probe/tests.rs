@@ -320,9 +320,13 @@ fn partial_save_keeps_verified_evidence_but_cannot_complete_or_send_more_input()
             let mut slot = state.session_checkpoint.codex_status.lock().unwrap();
             let checkpoint = slot.as_mut().unwrap();
             if failure == "discovery" {
-                checkpoint
-                    .discovery_failures
-                    .insert("bad".into(), "missing cwd".into());
+                checkpoint.discovery_failures.insert(
+                    "bad".into(),
+                    DiscoveryFailure {
+                        reason: "missing cwd".into(),
+                        confirmed_codex: true,
+                    },
+                );
             } else if failure == "input" {
                 let mut bad = checkpoint.targets["terminal-test"].clone();
                 bad.proof = None;

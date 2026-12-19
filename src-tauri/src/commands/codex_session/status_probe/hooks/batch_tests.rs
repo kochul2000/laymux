@@ -252,9 +252,13 @@ fn sealed_partial_batch_keeps_verified_siblings_of_discovery_input_and_revalidat
         checkpoint.sealed = true;
         checkpoint.partial = true;
         checkpoint.targets.remove("pane-0");
-        checkpoint
-            .discovery_failures
-            .insert("pane-0".into(), "missing directory".into());
+        checkpoint.discovery_failures.insert(
+            "pane-0".into(),
+            crate::session_checkpoint::codex_status::DiscoveryFailure {
+                reason: "missing directory".into(),
+                confirmed_codex: true,
+            },
+        );
         checkpoint.targets.get_mut("pane-1").unwrap().proof = None;
         checkpoint.targets.get_mut("pane-2").unwrap().next_step =
             Some(crate::session_checkpoint::codex_status::CodexStatusStep::Submit);
@@ -292,9 +296,13 @@ fn missing_sealed_proof_blocks_resume_and_stays_in_coverage_after_the_pty_disapp
         checkpoint
             .targets
             .retain(|id, _| id == "pane-1" || id == "pane-2");
-        checkpoint
-            .discovery_failures
-            .insert("pane-0".into(), "failed discovery".into());
+        checkpoint.discovery_failures.insert(
+            "pane-0".into(),
+            crate::session_checkpoint::codex_status::DiscoveryFailure {
+                reason: "failed discovery".into(),
+                confirmed_codex: false,
+            },
+        );
         for target in checkpoint.targets.values_mut() {
             target.proof = None;
         }
@@ -325,6 +333,7 @@ fn missing_sealed_proof_blocks_resume_and_stays_in_coverage_after_the_pty_disapp
     for i in 0..3 {
         let verdict = &result[&format!("pane-{i}")];
         assert_eq!(verdict.state, SessionAttributionState::Unknown);
+        assert_eq!(verdict.provider, (i != 0).then_some("codex"));
         assert_eq!(verdict.generation, 7);
         assert_eq!(verdict.session_id, None);
     }

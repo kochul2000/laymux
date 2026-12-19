@@ -1,6 +1,6 @@
 //! Close verification is authoritative per pane. Failed proofs cannot fall
 //! back to an ordinary provider claim, a shell verdict or a pending resume.
-use super::{AppState, GuestObservation, HashMap, ProviderSessionLookup};
+use super::{AppState, GuestObservation, HashMap, HashSet, ProviderSessionLookup};
 use crate::commands::codex_session::verified_status_sessions;
 
 pub(super) fn merge(
@@ -8,9 +8,10 @@ pub(super) fn merge(
     observation: GuestObservation,
     terminals: &mut HashMap<String, u64>,
     codex: &mut ProviderSessionLookup,
-) -> Result<(), String> {
+) -> Result<HashSet<String>, String> {
+    let mut unverified_codex = HashSet::new();
     for (id, verification) in verified_status_sessions(state, codex, observation)? {
-        let generation = match verification {
+        let (generation, confirmed_codex) = match verification {
             Ok((generation, session_id, fresh)) if terminals.get(&id) == Some(&generation) => {
                 codex
                     .attributions
@@ -23,10 +24,10 @@ pub(super) fn merge(
                 }
                 continue;
             }
-            Ok((generation, _, _)) => Some(generation),
+            Ok((generation, _, _)) => (Some(generation), true),
             Err(failure) => {
                 tracing::warn!(terminal_id = %id, error = %failure.reason, "Codex checkpoint verification failed");
-                failure.generation
+                (failure.generation, failure.confirmed_codex)
             }
         };
         // Keep vanished targets in the barrier and retain the original provider
@@ -34,7 +35,10 @@ pub(super) fn merge(
         if let Some(generation) = generation {
             terminals.entry(id.clone()).or_insert(generation);
         }
+        if confirmed_codex {
+            unverified_codex.insert(id.clone());
+        }
         codex.failed_terminal_ids.insert(id);
     }
-    Ok(())
+    Ok(unverified_codex)
 }

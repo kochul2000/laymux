@@ -7,7 +7,7 @@ use super::super::store::CodexSessionStore;
 use crate::commands::session_attribution::ProviderSessionLookup;
 use crate::lock_ext::MutexExt;
 use crate::session_checkpoint::codex_status::{
-    CodexStatusProcess, CodexStatusStep, CodexStatusTarget,
+    CodexStatusProcess, CodexStatusStep, CodexStatusTarget, DiscoveryFailure,
 };
 use crate::state::AppState;
 use crate::wsl_probe::snapshot::GuestObservation;
@@ -43,7 +43,17 @@ pub(super) fn require_current_process(
     Ok(())
 }
 
-type TargetBatch = (HashMap<String, CodexStatusTarget>, HashMap<String, String>);
+type TargetBatch = (
+    HashMap<String, CodexStatusTarget>,
+    HashMap<String, DiscoveryFailure>,
+);
+
+fn codex_failure(reason: String) -> DiscoveryFailure {
+    DiscoveryFailure {
+        reason,
+        confirmed_codex: true,
+    }
+}
 
 pub(super) fn collect_targets(state: &AppState) -> Result<TargetBatch, String> {
     // Discovery and its hook selection describe one moment; the recheck at the
@@ -144,12 +154,12 @@ fn collect_with(
     let mut targets = HashMap::new();
     let mut failures = HashMap::new();
     for (id, candidate) in candidates {
-        match candidate.and_then(|process| prepare(&id, process)) {
+        match candidate.and_then(|process| prepare(&id, process).map_err(codex_failure)) {
             Ok(target) => {
                 targets.insert(id, target);
             }
-            Err(reason) => {
-                failures.insert(id, reason);
+            Err(failure) => {
+                failures.insert(id, failure);
             }
         }
     }
@@ -167,18 +177,23 @@ fn collect_with(
                 {
                     return true
                 }
-                Some(Err(reason)) => reason,
+                Some(Err(failure)) => failure.reason,
                 _ => changed.to_owned(),
             };
-            failures.insert(id.clone(), reason);
+            // 첫 관측에서 이미 Codex를 확인했다. 재검사 실패가 그 사실을 지우지 않는다.
+            failures.insert(id.clone(), codex_failure(reason));
             false
         });
         // 키 설정 확인 뒤 등장한 프로세스에는 입력하지 않는다.
-        // 앞에서 제외한 pane이 다시 보이면 원래 실패 사유를 유지한다.
+        // 앞에서 제외한 pane은 원래 실패 사유와 양쪽 관측의 제공자 정보를 보존한다.
         for (id, observed) in current {
+            let failure = observed
+                .err()
+                .unwrap_or_else(|| codex_failure(changed.to_owned()));
             failures
                 .entry(id)
-                .or_insert_with(|| observed.err().unwrap_or_else(|| changed.to_owned()));
+                .and_modify(|first| first.confirmed_codex |= failure.confirmed_codex)
+                .or_insert(failure);
         }
     }
     Ok((targets, failures))

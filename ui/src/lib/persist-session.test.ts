@@ -523,7 +523,12 @@ describe("persistSession", () => {
           expect(await rejected, `${repeat}/${change}`).toBe(true);
           expect(saveLocalSession).toHaveBeenCalledOnce();
           expect(vi.mocked(saveLocalSession).mock.calls[0][1]).toContainEqual(
-            expect.objectContaining({ terminalId: id, state: "unknown" }),
+            expect.objectContaining({
+              terminalId: id,
+              state: ["provider", "unidentified"].includes(change)
+                ? "activeButUnidentified"
+                : "unknown",
+            }),
           );
           lookup.mockResolvedValue({ [id]: after });
           const retry = flushSessionCheckpoint({ reason: "update", requireConclusive: true });
@@ -2120,6 +2125,7 @@ describe("saveBeforeClose", () => {
     await expect(saveBeforeClose()).rejects.toThrow("changed");
     const [settings, coverage] = vi.mocked(saveLocalSession).mock.calls[0];
     expect(settings.workspaces[0].panes[0].view).not.toHaveProperty("lastAgentFresh");
+    expect(coverage.find((entry) => entry.terminalId === id)?.provider).toBe("codex");
     expect(coverage).toContainEqual(expect.objectContaining({ terminalId: id, state: "unknown" }));
     expect(coverage).toContainEqual({ ...known, terminalId: "terminal-b" });
   });
@@ -2142,7 +2148,10 @@ describe("saveBeforeClose", () => {
         if (failure === "begin") throw new Error("snapshots unavailable");
         return {
           token: "close-proof",
-          discoveryFailures: failure === "discovery" ? { [failed]: "missing cwd" } : {},
+          discoveryFailures:
+            failure === "discovery"
+              ? { [failed]: { reason: "missing cwd", confirmedCodex: true } }
+              : {},
           targets: failure === "input" ? [{ terminalId: failed, cols: 96, rows: 40 }] : [],
         };
       });
@@ -2159,6 +2168,7 @@ describe("saveBeforeClose", () => {
         expect(coverage).toContainEqual(
           expect.objectContaining({ terminalId: failed, state: "unknown" }),
         );
+        expect(coverage.find((entry) => entry.terminalId === failed)?.provider).toBe("codex");
         expect(invoke).toHaveBeenCalledWith("seal_codex_status_checkpoint", {
           token: "close-proof",
           partial: true,
@@ -2176,6 +2186,23 @@ describe("saveBeforeClose", () => {
       );
     },
   );
+
+  it("두 관측의 제공자가 충돌하면 이전 대화의 자동 복원을 막는다", async () => {
+    const id = "terminal-change";
+    vi.mocked(getTerminalSessionAttributions)
+      .mockResolvedValueOnce({
+        [id]: { generation: 2, state: "identified", provider: "claude", sessionId: "a" },
+      })
+      .mockResolvedValueOnce({
+        [id]: { generation: 2, state: "identified", provider: "codex", sessionId: "b" },
+      });
+    await expect(saveBeforeClose()).rejects.toThrow("changed");
+    expect(vi.mocked(saveLocalSession).mock.calls[0][1]).toContainEqual({
+      terminalId: id,
+      generation: 2,
+      state: "activeButUnidentified",
+    });
+  });
 
   it("blocks close by default when attribution remains inconclusive", async () => {
     vi.mocked(getTerminalSessionAttributions).mockResolvedValueOnce({

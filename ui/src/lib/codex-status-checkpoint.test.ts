@@ -94,7 +94,9 @@ describe("fenced Codex checkpoint", () => {
         const run = withCodexStatusCheckpoint(true, undefined, commit, undefined, partial);
         if (mixed) {
           await expect(run).rejects.toThrow("terminal-failed");
-          expect(partial).toHaveBeenCalledWith(["terminal-failed"]);
+          expect(partial).toHaveBeenCalledWith(
+            new Map([["terminal-failed", expect.objectContaining({ confirmedCodex: true })]]),
+          );
           expect(commit).not.toHaveBeenCalled();
           expect(calls.slice(-4)).toEqual([
             "read_codex_status_checkpoint",

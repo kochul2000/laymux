@@ -134,7 +134,8 @@ pub(super) fn preserve_unresolved(
         // 공급자 충돌(None)은 세션을 추정할 근거가 되지 않는다.
         let compatible = |provider: &str| {
             pending.is_none_or(|entry| {
-                entry.state == "unknown" || entry.provider.as_deref() == Some(provider)
+                (entry.state == "unknown" && entry.provider.is_none())
+                    || entry.provider.as_deref() == Some(provider)
             })
         };
         for (_, field) in SESSION_FIELDS {

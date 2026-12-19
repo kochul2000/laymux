@@ -358,19 +358,13 @@ async function collectSessionCheckpointInternal(
  * SQLite restores eligible fields from the previous commit (ADR-0396). */
 export function maskUnverifiedSessions(
   checkpoint: CollectedSessionCheckpoint,
-  ids: ReadonlySet<string>,
+  masked: ReadonlyMap<string, TerminalAttributionCoverage>,
 ) {
   const entries = new Map(checkpoint.coverage.map((entry) => [entry.terminalId, entry]));
-  for (const terminalId of ids) {
-    entries.set(terminalId, {
-      terminalId,
-      generation: entries.get(terminalId)?.generation,
-      state: "unknown",
-    });
-  }
+  for (const [terminalId, entry] of masked) entries.set(terminalId, entry);
   checkpoint.coverage = [...entries.values()];
   function mask(id: string | undefined, view: SavedTerminalView | undefined) {
-    if (!id || view?.type !== "TerminalView" || !ids.has(toTerminalId(id))) return;
+    if (!id || view?.type !== "TerminalView" || !masked.has(toTerminalId(id))) return;
     delete view.lastAgentFresh;
     delete view.lastClaudeSession;
     delete view.lastCodexSession;

@@ -407,9 +407,11 @@ pub(crate) fn get_terminal_session_attributions_scoped(
     })?;
     #[cfg(not(windows))]
     let (claude, mut codex, grok) = lookup()?;
-    if selected.is_none() {
-        status::merge(state, observation, &mut terminals, &mut codex)?;
-    }
+    let unverified_codex = if selected.is_none() {
+        status::merge(state, observation, &mut terminals, &mut codex)?
+    } else {
+        HashSet::new()
+    };
     codex.attributions =
         crate::process_tree::reject_duplicate_session_attributions(codex.attributions, "Codex");
     let observed_handles = state
@@ -463,6 +465,13 @@ pub(crate) fn get_terminal_session_attributions_scoped(
                 ),
                 None => attribution,
             };
+            let mut attribution = attribution;
+            if attribution.state == SessionAttributionState::Unknown
+                && unverified_codex.contains(&terminal_id)
+            {
+                // A failed Codex screen read must not resurrect a prior Claude or Grok session.
+                attribution.provider = Some("codex");
+            }
             (terminal_id, attribution)
         })
         .collect();
