@@ -52,6 +52,7 @@ import {
   PanelRight,
   PanelTop,
   Pencil,
+  PictureInPicture2,
   Pin,
   Plus,
   RadioTower,
@@ -63,6 +64,7 @@ import {
   Square,
   SquareTerminal,
   Star,
+  Terminal,
   Trash2,
   TriangleAlert,
   Type,
@@ -145,6 +147,10 @@ export function RocketIcon(props: IconProps) {
 
 export function TerminalIcon(props: IconProps) {
   return renderIcon(SquareTerminal, props);
+}
+
+export function TerminalPromptIcon(props: IconProps) {
+  return renderIcon(Terminal, props);
 }
 
 export function TypeIcon(props: IconProps) {
@@ -313,6 +319,10 @@ export function PanelTopIcon(props: IconProps) {
 
 export function PencilIcon(props: IconProps) {
   return renderIcon(Pencil, props);
+}
+
+export function PictureInPictureIcon(props: IconProps) {
+  return renderIcon(PictureInPicture2, props);
 }
 
 export function PinIcon(props: IconProps) {

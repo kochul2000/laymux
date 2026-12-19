@@ -1,7 +1,16 @@
 import { useEffect, useLayoutEffect, useState, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Terminal, Minus, Square, Copy, ChevronDown, PictureInPicture2 } from "lucide-react";
-import { CheckIcon, PinIcon, XIcon } from "@/components/ui/icons";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  MinusIcon,
+  PictureInPictureIcon,
+  PinIcon,
+  SquareIcon,
+  TerminalPromptIcon,
+  XIcon,
+} from "@/components/ui/icons";
 import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { matchesKeybinding, useResolvedKeybinding } from "@/lib/keybinding-registry";
@@ -34,7 +43,7 @@ export function QuickButton() {
           setAnchor(e.currentTarget);
         }}
       >
-        <PictureInPicture2 size={15} />
+        <PictureInPictureIcon size={15} />
         {session && !visible && <span className="quick-dot" />}
       </button>
       {anchor && (
@@ -262,12 +271,12 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => void copyId()}
         >
-          {copyState === "copied" ? <CheckIcon size={13} /> : <Terminal size={13} />}
+          {copyState === "copied" ? <CheckIcon size={13} /> : <TerminalPromptIcon size={13} />}
           {session.id.slice(6, 14)}
         </button>
         <label className="quick-profile">
           <span>{session.profile}</span>
-          <ChevronDown size={12} />
+          <ChevronDownIcon size={12} />
           <select
             aria-label={t("terminal.quickProfile")}
             value={session.profile}
@@ -295,10 +304,10 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
           <PinIcon size={14} />
         </button>
         <button className="quick-action" title={t("terminal.quickHide")} onClick={hide}>
-          <Minus size={14} />
+          <MinusIcon size={14} />
         </button>
         <button className="quick-action" title={maxLabel} onClick={toggleMax}>
-          {max ? <Copy size={13} /> : <Square size={12} />}
+          {max ? <CopyIcon size={13} /> : <SquareIcon size={12} />}
         </button>
         <button
           className="quick-action"
