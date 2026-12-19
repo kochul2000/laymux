@@ -46,6 +46,76 @@ async function attach(model: TerminalRenderCheckpointWorker, port: Port) {
   await result;
 }
 describe("checkpoint Worker admission and ownership", () => {
+  it.each(["실패", "폐기"])(
+    "다른 화면이 파싱하는 동안 Worker %s와 재연결이 겹쳐도 이전 응답을 격리한다",
+    async (reason) => {
+      const tasks: Array<() => void> = [];
+      const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));
+      const admission = new TerminalParserAdmission(scheduler, Symbol(), () => "background");
+      const port = new Port();
+      const model = new TerminalRenderCheckpointWorker({ admission, createWorker: () => port });
+      const nextPort = new Port();
+      const replacement = new TerminalRenderCheckpointWorker({
+        admission,
+        createWorker: () => nextPort,
+      });
+      const segment = {
+        generation: 1,
+        seqStart: 0,
+        seqEnd: 1,
+        data: new Uint8Array([65]),
+        geometry,
+      };
+      try {
+        const applied = model.apply(segment);
+        const resized = model.apply({
+          ...segment,
+          seqStart: 1,
+          seqEnd: 2,
+          geometry: { ...geometry, revision: 2, cols: 100 },
+        });
+        const oldResults = Promise.allSettled([applied, resized]);
+        await Promise.resolve();
+        const lateReply = port.onmessage;
+        let finishMain!: () => void;
+        scheduler.request(Symbol(), (release) => {
+          finishMain = release;
+        });
+        expect(tasks).toHaveLength(1);
+        tasks.shift()!();
+        expect(port.messages).toHaveLength(1);
+        if (reason === "실패") port.onmessageerror?.(new MessageEvent("messageerror"));
+        model.dispose();
+        expect((await oldResults).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+        const first = replacement.apply({ ...segment, generation: 2 });
+        await Promise.resolve();
+        expect(nextPort.messages).toHaveLength(0);
+        expect(tasks).toHaveLength(0);
+        finishMain();
+        tasks.shift()!();
+        expect(nextPort.messages[0]).toMatchObject({
+          op: "apply",
+          segment: { generation: 2, seqStart: 0 },
+        });
+        lateReply?.({ data: { id: 1, ok: true } } as MessageEvent<CheckpointWorkerResponse>);
+        const sibling = vi.fn((release: () => void) => release());
+        admission.request("visible", sibling);
+        expect(sibling).not.toHaveBeenCalled();
+        expect(tasks).toHaveLength(0);
+        nextPort.reply(1);
+        await first;
+        await vi.waitFor(() => expect(tasks).toHaveLength(1));
+        tasks.shift()!();
+        expect(sibling).toHaveBeenCalledOnce();
+        expect(scheduler.isIdleForTests()).toBe(true);
+      } finally {
+        model.dispose();
+        replacement.dispose();
+        admission.dispose();
+      }
+    },
+  );
+
   it("화면·체크포인트 승인 대기와 성공한 Worker 왕복을 따로 기록한다", async () => {
     const tasks: Array<() => void> = [];
     const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));

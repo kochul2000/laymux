@@ -1,6 +1,8 @@
 export interface TerminalWriteFairTurnContext {
-  /** Another effect owner is already queued behind this granted turn. */
+  /** Another effect owner is queued or parsing in a Worker. */
   contended: boolean;
+  /** 전송한 Worker의 응답까지 이 차례를 보유하면서 다른 owner의 진입을 허용한다. */
+  waitForWorker?: () => void;
 }
 
 export type TerminalWriteFairTurn = (
@@ -127,7 +129,7 @@ function createTerminalWriteMacrotaskScheduler(): ScheduleMacrotask {
 
 type ActiveTurn = {
   owner: TerminalWriteFairOwner;
-  released: boolean;
+  waitingForWorker: boolean;
 };
 
 type PendingTurn = {
@@ -139,9 +141,9 @@ type PendingTurn = {
  * App-wide two-tier admission for physical xterm writes.
  *
  * A TerminalView keeps ownership of its byte FIFO and parse completion. This
- * scheduler owns only the scarce main-thread admission turn: one pane submits
- * one bounded parser quantum, holds the turn through its parse callback(s),
- * then returns to the tail if it still has work. The next pane always starts
+ * scheduler admits one main-thread parser and at most two owners in total.
+ * A pane holds its bounded turn through its parse callback(s), even when a
+ * Worker lets a different pane make progress. The next pane always starts
  * in a fresh macrotask so input, paint, and control work can run between turns.
  *
  * Turns go first to a priority class by its configured share, then to the
@@ -154,7 +156,7 @@ export class TerminalWriteFairScheduler {
   private readonly classSkippedTurns = new Map<TerminalWritePriority, number>();
   private classShare: TerminalWriteClassShare = { ...TERMINAL_WRITE_DEFAULT_CLASS_SHARE };
   private pendingOwners: TerminalWriteFairOwner[] = [];
-  private activeTurn: ActiveTurn | undefined;
+  private readonly activeTurns = new Map<TerminalWriteFairOwner, ActiveTurn>();
   private macrotaskScheduled = false;
   private macrotaskGeneration = 0;
 
@@ -174,7 +176,7 @@ export class TerminalWriteFairScheduler {
     // Preserve the existing zero-backlog path: terminal.write admission itself
     // is cheap and xterm schedules parsing internally. Fairness is needed once a
     // pane already owns a parse or another pane is waiting.
-    if (this.activeTurn === undefined && !this.macrotaskScheduled) {
+    if (this.activeTurns.size === 0 && !this.macrotaskScheduled) {
       this.runNext();
       return;
     }
@@ -197,7 +199,7 @@ export class TerminalWriteFairScheduler {
   cancelPending(owner: TerminalWriteFairOwner): void {
     if (!this.pendingTurns.delete(owner)) return;
     this.pendingOwners = this.pendingOwners.filter((pending) => pending !== owner);
-    if (this.pendingTurns.size === 0 && this.activeTurn === undefined && this.macrotaskScheduled) {
+    if (this.pendingTurns.size === 0 && this.macrotaskScheduled) {
       // The host timer API does not expose a common cancellation handle. Make
       // its callback stale instead, so a later idle request need not wait for it.
       this.macrotaskScheduled = false;
@@ -214,7 +216,8 @@ export class TerminalWriteFairScheduler {
    */
   cancel(owner: TerminalWriteFairOwner): void {
     this.cancelPending(owner);
-    if (this.activeTurn?.owner === owner) this.release(this.activeTurn);
+    const active = this.activeTurns.get(owner);
+    if (active) this.release(active);
   }
 
   /** Test/diagnostic visibility of the shares currently in force. */
@@ -227,13 +230,16 @@ export class TerminalWriteFairScheduler {
     return (
       this.pendingTurns.size === 0 &&
       this.pendingOwners.length === 0 &&
-      this.activeTurn === undefined &&
+      this.activeTurns.size === 0 &&
       !this.macrotaskScheduled
     );
   }
 
-  /** Whether another pane owner is queued behind the current owner. */
+  /** 다른 터미널이 대기 또는 파싱 중이면 경쟁 시의 byte 상한을 적용한다. */
   hasPendingOtherOwner(owner: TerminalWriteFairOwner): boolean {
+    for (const activeOwner of this.activeTurns.keys()) {
+      if (activeOwner !== owner) return true;
+    }
     for (const pendingOwner of this.pendingTurns.keys()) {
       if (pendingOwner !== owner) return true;
     }
@@ -242,8 +248,7 @@ export class TerminalWriteFairScheduler {
 
   /** Test-only isolation for the app-global scheduler fixture. */
   resetForTests(): void {
-    if (this.activeTurn !== undefined) this.activeTurn.released = true;
-    this.activeTurn = undefined;
+    this.activeTurns.clear();
     this.pendingTurns.clear();
     this.classBalances.clear();
     this.classSkippedTurns.clear();
@@ -255,10 +260,18 @@ export class TerminalWriteFairScheduler {
     this.macrotaskGeneration += 1;
   }
 
-  private scheduleNext(): void {
-    if (this.activeTurn !== undefined || this.macrotaskScheduled || this.pendingTurns.size === 0) {
-      return;
+  private canStartTurn(): boolean {
+    if (this.pendingTurns.size === 0 || this.activeTurns.size >= 2) return false;
+    for (const active of this.activeTurns.values()) {
+      if (!active.waitingForWorker) return false;
+      // 같은 owner가 미리 등록한 다음 차례는 현재 응답과 겹칠 수 없다.
+      if (this.pendingTurns.size === 1 && this.pendingTurns.has(active.owner)) return false;
     }
+    return true;
+  }
+
+  private scheduleNext(): void {
+    if (this.macrotaskScheduled || !this.canStartTurn()) return;
     this.macrotaskScheduled = true;
     const generation = ++this.macrotaskGeneration;
     this.scheduleMacrotask(() => {
@@ -269,7 +282,7 @@ export class TerminalWriteFairScheduler {
   }
 
   private runNext(): void {
-    if (this.activeTurn !== undefined) return;
+    if (!this.canStartTurn()) return;
 
     const owner = this.selectNextOwner();
     if (owner === undefined) return;
@@ -279,11 +292,18 @@ export class TerminalWriteFairScheduler {
     this.pendingTurns.delete(owner);
     const ownerIndex = this.pendingOwners.indexOf(owner);
     if (ownerIndex >= 0) this.pendingOwners.splice(ownerIndex, 1);
-    const activeTurn: ActiveTurn = { owner, released: false };
-    this.activeTurn = activeTurn;
+    const activeTurn: ActiveTurn = { owner, waitingForWorker: false };
+    this.activeTurns.set(owner, activeTurn);
     const release = () => this.release(activeTurn);
     try {
-      pending.turn(release, { contended: this.pendingTurns.size > 0 });
+      pending.turn(release, {
+        contended: this.hasPendingOtherOwner(owner),
+        waitForWorker: () => {
+          if (this.activeTurns.get(owner) !== activeTurn) return;
+          activeTurn.waitingForWorker = true;
+          this.scheduleNext();
+        },
+      });
     } catch (error) {
       release();
       throw error;
@@ -296,6 +316,7 @@ export class TerminalWriteFairScheduler {
     // the cycle, so an idle class lends its share to the busy ones.
     const longestWaitingPerClass = new Map<TerminalWritePriority, TerminalWriteFairOwner>();
     for (const owner of this.pendingOwners) {
+      if (this.activeTurns.has(owner)) continue;
       const pending = this.pendingTurns.get(owner);
       if (!pending) continue;
       const priority = this.resolvePriority(pending);
@@ -381,13 +402,12 @@ export class TerminalWriteFairScheduler {
   }
 
   private release(turn: ActiveTurn): void {
-    if (turn.released) return;
-    turn.released = true;
-    if (this.activeTurn === turn) this.activeTurn = undefined;
+    if (this.activeTurns.get(turn.owner) !== turn) return;
+    this.activeTurns.delete(turn.owner);
     this.scheduleNext();
     // Class balances and skip counts only mean something while classes compete.
     // Once the app drains, a later burst starts from an even cycle.
-    if (this.activeTurn === undefined && this.pendingTurns.size === 0) {
+    if (this.activeTurns.size === 0 && this.pendingTurns.size === 0) {
       this.classBalances.clear();
       this.classSkippedTurns.clear();
     }
