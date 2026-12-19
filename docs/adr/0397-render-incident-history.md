@@ -1,6 +1,6 @@
 # 0397. 출력 중단과 WebView2 실패 시점의 진단 요약을 한정된 로컬 기록으로 남긴다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-19
 - Source: [#1355](https://github.com/kochul2000/laymux/issues/1355), [data-flow §8.8·§13.9](../architecture/data-flow.md), [api-contracts §12.1](../architecture/api-contracts.md)
 - 관계: [ADR-0080](0080-output-backlog-coalescing-and-out-of-band-frontend-vitals.md)의 상태 보고를 재사용하고 [ADR-0336](0336-webview2-process-failure-gui-restart.md)의 GUI 교체와 [ADR-0346](0346-preserve-daemon-session-on-output-reconnect.md)의 출력 세대 재연결 정책을 유지한다.

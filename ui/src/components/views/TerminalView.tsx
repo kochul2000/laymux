@@ -6421,6 +6421,9 @@ export function TerminalView({
     // cell size / DPR stay cached and render completely garbled (issue #232).
     let prevWasHidden = false;
     const renderObservation = observeTerminalRender();
+    // 캔버스 손실은 버블링하지 않는다. xterm의 3초 내 복구도 발생 즉시 센다.
+    const renderHost = containerRef.current;
+    renderHost?.addEventListener("webglcontextlost", recordWebglContextLoss, true);
     // Last visible integer dimensions we acted on. ResizeObserver fires a
     // fresh entry every time `contentBoxSize` shifts by sub-pixel amounts
     // (DPR rounding, scrollbar layout, hover bars), so without this guard
@@ -6483,10 +6486,7 @@ export function TerminalView({
             try {
               const webgl = new WebglAddon(true); // preserveDrawingBuffer for screenshots
               terminal.loadAddon(webgl);
-              webgl.onContextLoss(() => {
-                if (!cancelled) recordWebglContextLoss();
-                webgl.dispose();
-              });
+              webgl.onContextLoss(() => webgl.dispose());
             } catch {
               // WebGL not available — fall back to default renderer
             }
@@ -6637,6 +6637,7 @@ export function TerminalView({
       pendingRendererFitRequestRef.current = null;
       clearParkSettleTimer();
       resizeObserver.disconnect();
+      renderHost?.removeEventListener("webglcontextlost", recordWebglContextLoss, true);
       renderObservation.dispose();
       outerContainer?.removeEventListener("contextmenu", handleContextMenu);
       cancelPathLinkHoverDwell();

@@ -640,7 +640,9 @@ contract violation, receipt/grant/progress expiry, control orphan cap 또는 sur
 
 **복구 전 진단([ADR-0397](../adr/0397-render-incident-history.md)).** Rust GUI는 세대당 첫 fail-stop 알림을 보내기 전 그 세대의 delivery 관측값을 캡처한다. 미처리 바이트는 큐 정리 뒤에도 남는 `observed_seq - parsed_seq`이고, 마지막 파싱 진행 시각은 parsed ACK가 전진할 때만 바뀐다. 유휴·일시적 적체·정상 retire는 사건을 만들지 않는다. Windows에서는 §13.9의 메인 WebView2 무응답·종료 등 ProcessFailed도 종류별로 구분하며 특정 터미널 세대를 추정하지 않는다.
 
-공통 기록은 사건 시각과 사유 코드, 마지막 UI 보고 경과 시간·마운트된 TerminalView 수·그중 양쪽 크기가 양수인 수·보고 시점 최근 60초 WebGL 컨텍스트 손실 수를 담는다. 시각은 Unix ms이며 미관측은 `null`이다. 원문·명령·제목·경로·토큰·자유 텍스트를 저장하지 않는다. GUI의 단일 기록 스레드가 설정 캐시의 `render-incidents.json`을 임시 파일과 rename으로 교체한다. 오래된 순서의 JSON 배열에 최신 32건·8 KiB까지 남긴다. 큐 포화·파일 실패·기록 직전 종료로 누락될 수 있다. UI 응답이나 파일 쓰기를 기다리지 않으며 경고·복구·재시작 예산에 관여하지 않는다.
+공통 기록은 사건 시각과 사유 코드, 마지막 UI 보고 경과 시간·마운트된 TerminalView 수·그중 양쪽 크기가 양수인 수·보고 시점 최근 60초 WebGL 컨텍스트 손실 수를 담는다. TerminalView는 xterm 호스트의 캡처 단계에서 캔버스의 비버블링 `webglcontextlost`를 발생 즉시 한 번 센다. 3초 안에 복구된 손실도 포함하며 xterm의 지연된 `onContextLoss`는 기존 애드온 해제만 수행한다. 언마운트 시 캡처 리스너를 제거한다.
+
+시각은 Unix ms이며 미관측은 `null`이다. 원문·명령·제목·경로·토큰·자유 텍스트를 저장하지 않는다. GUI의 단일 기록 스레드가 설정 캐시의 `render-incidents.json`을 임시 파일과 rename으로 교체한다. 오래된 순서의 JSON 배열에 최신 32건·8 KiB까지 남긴다. 큐 포화·파일 실패·기록 직전 종료로 누락될 수 있다. UI 응답이나 파일 쓰기를 기다리지 않으며 경고·복구·재시작 예산에 관여하지 않는다.
 
 production v3 lease의 parsed ACK 검증 실패는 구 v2 prefix ACK로 보간하지 않고 identity fail-stop한다. v2-only backend처럼 v3 delivery worker가 시작되지 않은 compatibility lease만 legacy ring prefix ACK를 사용할 수 있다. receipt는 delivery ownership 수락 뒤 flow projection까지 하나의 terminal result를 가진다. 두 번째 projection이 실패하면 그 오류를 exact receipt identity에 보존하고 delivery를 fail-stop하며, 이후 같은 payload retry도 성공 duplicate가 아니라 최초와 같은 오류를 반환한다.
 
