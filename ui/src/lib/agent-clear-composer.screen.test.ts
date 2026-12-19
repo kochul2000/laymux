@@ -20,6 +20,75 @@ function dump(term: Terminal): TerminalBufferDump {
 }
 
 describe("실제 xterm 입력창 clear 판독", () => {
+  it.each([27, 34, 39, 40])(
+    "리모트 %i열에서 확인된 Claude와 Codex 입력창을 구분한다",
+    async (cols) => {
+      const surface = createScreenTerminal({ cols, rows: 12 });
+      const border = "─".repeat(cols);
+      const claude = (text: string) => [border, ">\u00a0" + text, border, "  ⏵⏵ auto mode on"];
+      const codex = (text: string) => [
+        "› " + text,
+        "",
+        "  gpt-5.4 medium · /mnt/d/PycharmProjects".slice(0, cols - 2) + "…",
+        "  ← for agents" + "⚠ 4 · f2".padStart(cols - 15),
+      ];
+      const render = async (lines: string[]) => {
+        await surface.write("\x1b[H\x1b[2J" + lines.join("\r\n"));
+        return dump(surface.terminal);
+      };
+      try {
+        for (const provider of ["Claude", "Codex"] as const) {
+          const frame = provider === "Claude" ? claude : codex;
+          const placeholder =
+            provider === "Claude" ? 'Try "refactor <filepath>"' : "Ask Codex to do anything";
+          expect(agentClearComposer(await render(frame(placeholder)), provider)).toBe("empty");
+          expect(agentClearComposer(await render(frame("미전송\r\n  초안")), provider)).toBe(
+            "draft",
+          );
+          expect(
+            agentClearComposer(await render([...frame(""), "  esc to cancel"]), provider),
+          ).toBe("unsupported");
+          expect(agentClearComposer(await render(frame("초안").slice(0, 2)), provider)).toBe(
+            "unsupported",
+          );
+        }
+      } finally {
+        surface.dispose();
+      }
+    },
+  );
+
+  it("좁은 리모트에서 잘린 경계선과 초안에 포함된 상태 문구만으로 지우지 않는다", async () => {
+    const surface = createScreenTerminal({ cols: 39, rows: 12 });
+    const border = "─".repeat(39);
+    try {
+      await surface.write(border + "\r\n> 초안\r\n" + border.slice(1));
+      expect(agentClearComposer(dump(surface.terminal), "Claude")).toBe("unsupported");
+      await surface.write("\x1b[H\x1b[2J›\r\n\r\n  Context in my draft");
+      expect(agentClearComposer(dump(surface.terminal), "Codex")).toBe("unsupported");
+      await surface.write(
+        "\x1b[H\x1b[2J›\r\n\r\n  GPT-6.3-Astra max · …\r\n  enter to\r\n  confirm",
+      );
+      expect(agentClearComposer(dump(surface.terminal), "Codex")).toBe("unsupported");
+    } finally {
+      surface.dispose();
+    }
+  });
+
+  it.each([
+    "›\r\n\r\n  GPT-5.4 medium\r\n  ↑↓ to move · Enter to confirm",
+    "›\r\n  GPT-5.4 실제 초안\r\n  다음 줄\r\n\r\n  long-branch-too-long-to-…",
+    "›\r\n\r\n  GPT-5.4 medium\r\n  남은 초안\r\n\r\n  long-branch-too-long-to-…",
+  ])("27열 Codex에서 메뉴나 초안 안에 있는 상태줄을 거부한다 (%#)", async (frame) => {
+    const surface = createScreenTerminal({ cols: 27, rows: 12 });
+    try {
+      await surface.write(frame);
+      expect(agentClearComposer(dump(surface.terminal), "Codex")).toBe("unsupported");
+    } finally {
+      surface.dispose();
+    }
+  });
+
   it("Codex 첫 실행의 context 없는 모델 상태줄에서도 입력창을 확인한다", async () => {
     const surface = createScreenTerminal({ cols: 51, rows: 36 });
     const frame = (text: string) =>

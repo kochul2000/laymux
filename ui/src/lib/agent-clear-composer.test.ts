@@ -86,6 +86,27 @@ it("PC 격자가 좁아도 현재 PTY 격자를 검사한 뒤 지운다", async 
   expect(submit).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  ["Codex", 26, ["›", "", "  gpt-5.4 medium"]],
+  ["Claude", 26, ["─".repeat(26), ">", "─".repeat(26)]],
+  ["Grok", 39, ["╭─────╮", "│ ❯   │", "╰─────╯"]],
+] as const)("%s %i열에서는 삭제와 제출을 모두 차단한다", async (provider, cols, rows) => {
+  registerTerminalPtyInspector("t", async () => ({
+    ...screen(""),
+    cols,
+    lines: rows.map((text, index) => ({ index, text, isWrapped: false })),
+    generation: 7,
+    seq: 10,
+  }));
+  const erase = vi.fn(async () => {});
+  const submit = vi.fn(async () => {});
+  await expect(
+    prepareAgentClear("t", provider, 7, erase, () => true, Date.now() + 3000, submit),
+  ).rejects.toThrow("supported idle text composer");
+  expect(erase).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
 it("PTY 화면이 없거나 다른 세대이면 PC의 빈 입력창으로 대체하지 않는다", async () => {
   registerTerminalInspector("t", () => screen(""));
   const erase = vi.fn(async () => {});
