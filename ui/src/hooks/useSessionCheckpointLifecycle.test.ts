@@ -1,6 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PartialCheckpointError } from "@/lib/session-checkpoint-stability";
+
 const unlisten = vi.fn();
 vi.mock("./useWindowGeometry", () => ({
   captureWindowGeometry: vi.fn().mockResolvedValue(undefined),
@@ -183,6 +185,22 @@ describe("useSessionCheckpointLifecycle", () => {
     expect(flushSessionCheckpoint).toHaveBeenCalledOnce();
     expect(cacheTerminalOutputs).not.toHaveBeenCalled();
     expect(setPreparingUpdate).toHaveBeenLastCalledWith(false);
+  });
+
+  it("일부만 저장된 업데이트는 출력 기록을 남기고 실패로 응답한다", async () => {
+    vi.mocked(flushSessionCheckpoint).mockRejectedValueOnce(
+      new PartialCheckpointError("미확인 pane"),
+    );
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    await vi.waitFor(() => expect(onSessionCheckpointRequested).toHaveBeenCalledTimes(1));
+    nativeListener?.({ requestId: 76, reason: "update", requireConclusive: true });
+    await vi.waitFor(() =>
+      expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(76, undefined, "미확인 pane"),
+    );
+    expect(cacheTerminalOutputs).toHaveBeenCalledOnce();
+    expect(vi.mocked(cacheTerminalOutputs).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(acknowledgeSessionCheckpoint).mock.invocationCallOrder[0],
+    );
   });
 
   it("does not recapture window geometry during update preparation", async () => {

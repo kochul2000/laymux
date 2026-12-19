@@ -35,6 +35,8 @@ settings와 DB를 아우르는 원자적 구성 transaction은 없다. 계층별
 
 ### Codex 종료 확인
 
+[ADR-0396](../adr/0396-partial-session-checkpoints.md)에 따라 `begin_codex_status_checkpoint`는 `discoveryFailures`(terminal ID별 `{reason,confirmedCodex}`)를 함께 반환한다. `seal_codex_status_checkpoint(token, partial?)`의 부분 봉인은 같은 입력 차단에서 확인한 pane만 저장에 사용하고 완료 IPC를 거부한다. 부분 저장 뒤에도 종료 오류와 업데이트 실패 ACK를 유지한다. `save_session_checkpoint`는 Unknown과 ActiveButUnidentified를 미확인으로 보고한다. 에이전트 종류가 확인된 Unknown과 ActiveButUnidentified는 같은 제공자의 직전 기록만 보존한다. 제공자 충돌은 복원하지 않는다.
+
 [ADR-0296](../adr/0296-committed-checkpoint-reuse-on-finalization.md)의 내부 IPC `capture_session_checkpoint_receipt`/`commit_session_checkpoint_receipt(token,coverage,checkpointRevision)`는 검증·저장 성공과 같은 runtime snapshot을 연결한다. `begin_codex_status_checkpoint(updateRequestId?,committedReceiptToken?)`는 fence/drain 후 변경 없는 receipt이면 입력 대상 없이 `reusedCheckpoint:true`를 반환한다. 명시적 종료의 frontend는 해당 성공 commit을 재사용하고 terminal 기록 정리를 계속한다. 업데이트는 ADR-0323에 따라 이 재사용 경로를 호출하지 않고 새 snapshot을 저장한다. 토큰·파일·입력·제목·catalog·frontend revision 변화는 기존 검증으로 fallback한다. Automation/Remote에 receipt 등록 API를 노출하지 않는다.
 
 공유 서버의 resume 직후 새 훅·TUI 진단이 없어도, 해당 PTY generation에 실제 전달한 검증된 resume ID와 현재 live OSC 제목·최상위 rollout이 일치하면 현재 대화를 확인한다. 일반 입력 이후에는 미소비 요청의 RestorePending 유예를 재사용하지 않고 이 세 증거를 요구한다. 제목 부재와 파일 검증 실패는 Unknown, 다른 대화 제목은 이전 resume 후보를 거부한다. 따라서 재기동 뒤 대화가 보이는데도 일반 저장이 복원 ID를 지우는 현상을 막는다.

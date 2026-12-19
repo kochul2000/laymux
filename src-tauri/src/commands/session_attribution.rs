@@ -10,6 +10,7 @@ use crate::state::AppState;
 use crate::wsl_probe::snapshot::GuestObservation;
 
 mod liveness;
+mod status;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -351,7 +352,7 @@ pub(crate) fn get_terminal_session_attributions_scoped(
     // Capture generations before provider I/O. A terminal can be closed and
     // recreated under the same id while those lookups run; the second catalog
     // snapshot below rejects any result that crossed that boundary.
-    let terminals: Vec<(String, u64)> = state
+    let mut terminals: HashMap<String, u64> = state
         .pty_handles
         .lock_or_err()?
         .iter()
@@ -393,7 +394,7 @@ pub(crate) fn get_terminal_session_attributions_scoped(
     };
     #[cfg(windows)]
     let (claude, mut codex, grok) = std::thread::scope(|scope| {
-        let ids = terminals.iter().map(|(id, _)| id.clone()).collect();
+        let ids = terminals.keys().cloned().collect();
         let guest = (selected.is_none() && !observation.is_reusable())
             .then(|| scope.spawn(move || crate::wsl_liveness::refresh_selected(state, &ids)));
         let result = lookup();
@@ -406,27 +407,11 @@ pub(crate) fn get_terminal_session_attributions_scoped(
     })?;
     #[cfg(not(windows))]
     let (claude, mut codex, grok) = lookup()?;
-    let status_sessions = if selected.is_none() {
-        super::codex_session::verified_status_sessions(state, &codex, observation)?
+    let unverified_codex = if selected.is_none() {
+        status::merge(state, observation, &mut terminals, &mut codex)?
     } else {
-        HashMap::new()
+        HashSet::new()
     };
-    for (id, (generation, session_id, fresh)) in status_sessions {
-        if terminals
-            .iter()
-            .any(|(terminal_id, current)| terminal_id == &id && *current == generation)
-        {
-            codex
-                .attributions
-                .insert(id.clone(), Some(session_id.clone()));
-            codex.failed_terminal_ids.remove(&id);
-            if fresh {
-                codex.fresh_sessions.insert(id, session_id);
-            } else {
-                codex.fresh_sessions.remove(&id);
-            }
-        }
-    }
     codex.attributions =
         crate::process_tree::reject_duplicate_session_attributions(codex.attributions, "Codex");
     let observed_handles = state
@@ -472,7 +457,7 @@ pub(crate) fn get_terminal_session_attributions_scoped(
                     .get(&terminal_id)
                     .map(|handle| handle.terminal_generation()),
             );
-            let attribution = match current_handles.get(&terminal_id) {
+            let mut attribution = match current_handles.get(&terminal_id) {
                 Some(handle) => apply_unconsumed_restore(
                     attribution,
                     handle,
@@ -480,6 +465,17 @@ pub(crate) fn get_terminal_session_attributions_scoped(
                 ),
                 None => attribution,
             };
+            if attribution.state == SessionAttributionState::Unknown
+                && unverified_codex.contains(&terminal_id)
+            {
+                status::constrain_failed_codex(
+                    &mut attribution,
+                    &terminal_id,
+                    liveness,
+                    &claude,
+                    &grok,
+                );
+            }
             (terminal_id, attribution)
         })
         .collect();

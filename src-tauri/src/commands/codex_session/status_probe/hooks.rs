@@ -3,8 +3,11 @@ use super::targets;
 use crate::agent_hooks::title::TitleBinding;
 use crate::commands::session_attribution::ProviderSessionLookup;
 use crate::lock_ext::MutexExt;
-use crate::session_checkpoint::codex_status::{CodexHookBinding, CodexStatusProcess};
+use crate::session_checkpoint::codex_status::{
+    CodexHookBinding, CodexStatusProcess, CodexStatusTarget,
+};
 use crate::state::AppState;
+use crate::wsl_probe::snapshot::GuestObservation;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -144,13 +147,24 @@ pub(super) fn resolve(
     Ok(Some((candidate.binding, candidate.id, fresh)))
 }
 
+#[derive(Debug)]
+pub(crate) struct StatusFailure {
+    // A target that vanished after discovery must still fail the close barrier.
+    // Discovery itself may have failed before a generation was available.
+    pub generation: Option<u64>,
+    pub confirmed_codex: bool,
+    pub reason: String,
+}
+
+type StatusSessions = HashMap<String, Result<(u64, String, bool), StatusFailure>>;
+
 /// `observation` is the attribution command's own: inside a checkpoint the
 /// process snapshot here is the guest scan its provider lookups just read.
 pub(crate) fn verified_status_sessions(
     state: &AppState,
     lookup: &ProviderSessionLookup,
-    observation: crate::wsl_probe::snapshot::GuestObservation,
-) -> Result<HashMap<String, (u64, String, bool)>, String> {
+    observation: GuestObservation,
+) -> Result<StatusSessions, String> {
     verified_with_processes(state, lookup, observation, || {
         targets::processes(state, observation)
     })
@@ -159,9 +173,10 @@ pub(crate) fn verified_status_sessions(
 fn verified_with_processes(
     state: &AppState,
     lookup: &ProviderSessionLookup,
-    observation: crate::wsl_probe::snapshot::GuestObservation,
+    observation: GuestObservation,
     processes: impl FnOnce() -> Result<HashMap<String, CodexStatusProcess>, String>,
-) -> Result<HashMap<String, (u64, String, bool)>, String> {
+) -> Result<StatusSessions, String> {
+    let mut result = StatusSessions::new();
     let (token, targets): (_, Vec<_>) = {
         let slot = state.session_checkpoint.codex_status.lock_or_err()?;
         let Some(checkpoint) = slot.as_ref() else {
@@ -178,103 +193,138 @@ fn verified_with_processes(
         {
             return Ok(HashMap::new());
         }
-        let targets = checkpoint
-            .targets
-            .iter()
-            .filter(|(_, target)| target.proof.is_some())
-            .map(|(id, target)| (id.clone(), target.clone()))
-            .collect();
+        if checkpoint.sealed {
+            for (id, failure) in &checkpoint.discovery_failures {
+                result.insert(
+                    id.clone(),
+                    Err(StatusFailure {
+                        generation: None,
+                        reason: failure.reason.clone(),
+                        confirmed_codex: failure.confirmed_codex,
+                    }),
+                );
+            }
+        }
+        let mut targets = Vec::new();
+        for (id, target) in &checkpoint.targets {
+            if target.proof.is_some() && target.next_step.is_none() {
+                targets.push((id.clone(), target.clone()));
+            } else if checkpoint.sealed {
+                result.insert(
+                    id.clone(),
+                    Err(StatusFailure {
+                        generation: Some(target.generation),
+                        confirmed_codex: true,
+                        reason: "Codex status verification did not finish".into(),
+                    }),
+                );
+            }
+        }
         (checkpoint.token.clone(), targets)
     };
     if targets.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(result);
     }
-    let mut result = HashMap::new();
     // One current process snapshot for the whole checkpoint, not one global
     // discovery for each pane followed by another for each hook resolver.
-    let processes = processes()?;
+    let processes = processes();
     let handles = state.pty_handles.lock_or_err()?.clone();
     for (terminal, target) in targets {
-        if processes.get(&terminal) != Some(&target.process)
-            || handles
-                .get(&terminal)
-                .is_none_or(|h| h.terminal_generation() != target.generation)
-        {
-            return Err(format!(
-                "[{terminal}] Codex process or terminal generation changed during checkpoint"
-            ));
-        }
-        if let Some(expected_binding) = &target.hook_binding {
-            let current = resolve(
-                state,
-                &terminal,
-                target.generation,
-                &target.process,
-                verified_selection(lookup, &terminal),
-                Some(expected_binding),
-            )?;
-            if !current.is_some_and(|(binding, id, _)| {
-                &binding == expected_binding
-                    && target
-                        .proof
-                        .as_ref()
-                        .is_some_and(|(expected, _)| expected == &id)
-            }) {
-                return Err(format!(
-                    "[{terminal}] Codex hook conversation changed during checkpoint"
-                ));
-            }
-        }
-        if let Some((id, _)) = target.proof {
-            if lookup
-                .attributions
-                .get(&terminal)
-                .and_then(Option::as_deref)
-                .is_some_and(|current| current != id)
-            {
-                return Err(format!(
-                    "[{terminal}] Codex conversation changed after status verification"
-                ));
-            }
-            let fresh = if target.hook_binding.is_some() {
-                lookup.fresh_sessions.get(&terminal) == Some(&id)
-            } else {
-                if super::status_title(state, &terminal, &id)? != target.status_title {
-                    return Err(format!(
-                        "[{terminal}] Codex title changed after status verification"
-                    ));
+        let generation = target.generation;
+        let verified = processes
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|processes| {
+                if processes.get(&terminal) != Some(&target.process)
+                    || handles
+                        .get(&terminal)
+                        .is_none_or(|h| h.terminal_generation() != generation)
+                {
+                    return Err(
+                        "Codex process or terminal generation changed during checkpoint".into(),
+                    );
                 }
-                let fresh = targets::verify_session(&target.process, &id)?;
-                if super::status_title(state, &terminal, &id)? != target.status_title {
-                    return Err(format!(
-                        "[{terminal}] Codex title changed during proof revalidation"
-                    ));
-                }
-                fresh
-            };
-            // Hook display polling may reuse a guest view taken before this
-            // capture. Only a boundary-bound lookup may update its receipt.
-            if !fresh && target.hook_binding.is_none() && !observation.is_reusable() {
-                targets::remember_checkpoint_file(
-                    state,
-                    &terminal,
-                    target.generation,
-                    &target.process,
-                    &id,
-                );
-            }
-            result.insert(terminal, (target.generation, id, fresh));
-        }
+                verify_target(state, lookup, observation, &terminal, target)
+            });
+        result.insert(
+            terminal,
+            verified.map_err(|reason| StatusFailure {
+                generation: Some(generation),
+                confirmed_codex: true,
+                reason,
+            }),
+        );
     }
     let slot = state.session_checkpoint.codex_status.lock_or_err()?;
     let checkpoint = slot
         .as_ref()
         .ok_or("Codex status checkpoint was cancelled")?;
     checkpoint.check(&token)?;
-    if !state.session_checkpoint.is_finalizing() {
+    if !state.session_checkpoint.is_finalizing()
+        || checkpoint.update_request_id.is_some_and(|id| {
+            !state
+                .session_checkpoint
+                .owns_update_checkpoint(id)
+                .unwrap_or(false)
+        })
+    {
         return Err("Codex checkpoint lost its input fence during verification".into());
     }
     Ok(result)
+}
+
+fn verify_target(
+    state: &AppState,
+    lookup: &ProviderSessionLookup,
+    observation: GuestObservation,
+    terminal: &str,
+    target: CodexStatusTarget,
+) -> Result<(u64, String, bool), String> {
+    let (id, _) = target.proof.ok_or("Missing Codex proof")?;
+    if lookup
+        .attributions
+        .get(terminal)
+        .and_then(Option::as_deref)
+        .is_some_and(|current| current != id)
+    {
+        return Err("Codex conversation changed after status verification".into());
+    }
+    let fresh = if let Some(expected_binding) = &target.hook_binding {
+        let current = resolve(
+            state,
+            terminal,
+            target.generation,
+            &target.process,
+            verified_selection(lookup, terminal),
+            Some(expected_binding),
+        )?;
+        if !current
+            .is_some_and(|(binding, current, _)| &binding == expected_binding && current == id)
+        {
+            return Err("Codex hook conversation changed during checkpoint".into());
+        }
+        lookup.fresh_sessions.get(terminal) == Some(&id)
+    } else {
+        if super::status_title(state, terminal, &id)? != target.status_title {
+            return Err("Codex title changed after status verification".into());
+        }
+        let fresh = targets::verify_session(&target.process, &id)?;
+        if super::status_title(state, terminal, &id)? != target.status_title {
+            return Err("Codex title changed during proof revalidation".into());
+        }
+        // Only a boundary-bound lookup may update the checkpoint receipt.
+        if !fresh && !observation.is_reusable() {
+            targets::remember_checkpoint_file(
+                state,
+                terminal,
+                target.generation,
+                &target.process,
+                &id,
+            );
+        }
+        fresh
+    };
+    Ok((target.generation, id, fresh))
 }
 
 pub(super) fn verified_selection<'a>(

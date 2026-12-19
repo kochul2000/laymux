@@ -27,6 +27,13 @@ pub struct AttributionCoverage {
     pub provider: Option<String>,
     pub session_id: Option<String>,
 }
+
+impl AttributionCoverage {
+    pub(super) fn unresolved(&self) -> bool {
+        matches!(self.state.as_str(), "unknown" | "activeButUnidentified")
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSessionSnapshot {

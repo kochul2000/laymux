@@ -227,49 +227,77 @@ async function probeTerminal(
   );
 }
 
+interface ProbeFailure {
+  reason: string;
+  confirmedCodex: boolean;
+}
+
+export type CodexProbeFailures = ReadonlyMap<string, ProbeFailure>;
+
 /** Lifecycle token remains separate from merged background checkpoint reasons. */
 export async function withCodexStatusCheckpoint<T>(
   enabled: boolean,
   updateRequestId: number | undefined,
   checkpoint: (reusedCheckpoint?: boolean) => Promise<T>,
   committedReceiptToken?: string,
+  savePartial?: (failures: CodexProbeFailures) => Promise<void>,
 ): Promise<T> {
   if (!enabled) return checkpoint(false);
-  const { token, targets, reusedCheckpoint, allowTaskInterrupt } = await invoke<{
+  async function fail(cause: unknown, failures: CodexProbeFailures): Promise<never> {
+    const error = formatCodexCheckpointError(cause);
+    try {
+      await savePartial?.(failures);
+    } catch (saveError) {
+      throw new Error([error.message, String(saveError)].join("\n"), { cause: saveError });
+    }
+    throw error;
+  }
+  const {
+    token,
+    targets,
+    reusedCheckpoint,
+    allowTaskInterrupt,
+    discoveryFailures = {},
+  } = await invoke<{
     token: string;
     targets: (CheckpointGeometry & { terminalId: string })[];
+    discoveryFailures?: Record<string, ProbeFailure>;
     reusedCheckpoint?: boolean;
     allowTaskInterrupt?: boolean;
   }>("begin_codex_status_checkpoint", {
     updateRequestId,
     ...(committedReceiptToken ? { committedReceiptToken } : {}),
-  }).catch((error: unknown) => {
-    throw formatCodexCheckpointError(error);
-  });
+  }).catch((error: unknown) => fail(error, new Map()));
   const releases: (() => void)[] = [];
   try {
     // Drain every started query before releasing the token, including failures.
     const results = await Promise.allSettled(
-      targets.map(async (target) => {
-        try {
-          await probeTerminal(token, target, releases, allowTaskInterrupt === true);
-        } catch (error) {
-          throw new Error(
-            `[${target.terminalId}] ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          );
-        }
-      }),
+      targets.map((target) => probeTerminal(token, target, releases, allowTaskInterrupt === true)),
     );
-    const failures = results.flatMap((result) =>
-      result.status === "rejected"
-        ? [result.reason instanceof Error ? result.reason.message : String(result.reason)]
-        : [],
-    );
-    if (failures.length) throw formatCodexCheckpointError(failures.join("\n"));
-    // Once acquisition succeeded, keep its evidence under the same fence
-    // through saving and exit cleanup, even if they outlast acquisition's TTL.
-    await invoke("seal_codex_status_checkpoint", { token });
+    const failures = new Map(Object.entries(discoveryFailures));
+    results.forEach((result, index) => {
+      if (result.status === "rejected") {
+        const reason = result.reason;
+        failures.set(targets[index].terminalId, {
+          reason: reason instanceof Error ? reason.message : String(reason),
+          confirmedCodex: true,
+        });
+      }
+    });
+    const diagnostics = [...failures].map(([id, { reason }]) => `[${id}] ${reason}`);
+    // Finish reading every screen before sealing. Partial seals retain the
+    // good proofs under the fence but can never authorize exit (ADR-0396).
+    if (!failures.size || savePartial) {
+      try {
+        await invoke("seal_codex_status_checkpoint", {
+          token,
+          ...(failures.size ? { partial: true } : {}),
+        });
+      } catch (error) {
+        diagnostics.push(String(error));
+      }
+    }
+    if (diagnostics.length) return await fail(diagnostics.join("\n"), failures);
     const result = await checkpoint(Boolean(reusedCheckpoint));
     // Completion still requires the same token and native input fence.
     await invoke("complete_codex_status_checkpoint", { token });

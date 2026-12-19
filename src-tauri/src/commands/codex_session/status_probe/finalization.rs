@@ -8,17 +8,18 @@ use tauri::State;
 #[tauri::command]
 pub fn seal_codex_status_checkpoint(
     token: String,
+    partial: Option<bool>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    seal_inner(&state, &token)
+    seal_inner(&state, &token, partial.unwrap_or(false))
 }
 
-pub(super) fn seal_inner(state: &AppState, token: &str) -> Result<(), String> {
+pub(super) fn seal_inner(state: &AppState, token: &str, partial: bool) -> Result<(), String> {
     let mut slot = state.session_checkpoint.codex_status.lock_or_err()?;
     let checkpoint = slot
         .as_mut()
         .ok_or("Codex status checkpoint was cancelled")?;
-    checkpoint.check(token)?;
+    checkpoint.check_acquisition(token)?;
     if !state.session_checkpoint.is_finalizing()
         || checkpoint.update_request_id.is_some_and(|id| {
             !state
@@ -26,15 +27,19 @@ pub(super) fn seal_inner(state: &AppState, token: &str) -> Result<(), String> {
                 .owns_update_checkpoint(id)
                 .unwrap_or(false)
         })
-        || checkpoint
-            .targets
-            .values()
-            .any(|target| target.proof.is_none() || target.next_step.is_some())
+        || (partial && !checkpoint.owns_fence)
+        || (!partial
+            && (!checkpoint.discovery_failures.is_empty()
+                || checkpoint
+                    .targets
+                    .values()
+                    .any(|target| target.proof.is_none() || target.next_step.is_some())))
     {
         return Err(
             "Codex status checkpoint cannot seal without every proof and its input fence".into(),
         );
     }
+    checkpoint.partial = partial;
     checkpoint.sealed = true;
     Ok(())
 }
@@ -54,6 +59,8 @@ pub(super) fn complete_inner(state: &AppState, token: &str) -> Result<(), String
         .ok_or("Codex status checkpoint was cancelled")?;
     checkpoint.check(token)?;
     if !checkpoint.sealed
+        || checkpoint.partial
+        || !checkpoint.discovery_failures.is_empty()
         || !state.session_checkpoint.is_finalizing()
         || checkpoint.update_request_id.is_some_and(|id| {
             !state

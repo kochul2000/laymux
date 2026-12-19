@@ -39,6 +39,8 @@ fn install_probe(state: &AppState, owns_fence: bool, expired: bool) {
         owns_fence,
         allow_task_interrupt: false,
         sealed: false,
+        partial: false,
+        discovery_failures: HashMap::new(),
         completed: false,
         update_request_id: None,
         targets: HashMap::from([("terminal-test".into(), target)]),
@@ -209,7 +211,7 @@ fn successful_close_keeps_input_fenced_until_window_destruction() {
     let state = AppState::new();
     install_probe(&state, true, false);
     assert!(!state.session_checkpoint.close_cleanup_allowed());
-    seal_inner(&state, "test-token").unwrap();
+    seal_inner(&state, "test-token", false).unwrap();
     complete_inner(&state, "test-token").unwrap();
     finish_inner(&state, "test-token").unwrap();
     assert!(state.session_checkpoint.ensure_mutations_allowed().is_err());
@@ -222,7 +224,7 @@ fn successful_close_keeps_input_fenced_until_window_destruction() {
 fn verified_empty_conversation_survives_a_slow_save_but_cannot_receive_late_input() {
     let state = AppState::new();
     install_probe(&state, true, false);
-    seal_inner(&state, "test-token").unwrap();
+    seal_inner(&state, "test-token", false).unwrap();
     state
         .session_checkpoint
         .codex_status
@@ -288,7 +290,8 @@ fn incomplete_or_expired_acquisition_cannot_be_sealed() {
                     "older-token"
                 } else {
                     "test-token"
-                }
+                },
+                false
             )
             .is_err(),
             "{failure}"
@@ -309,6 +312,46 @@ fn incomplete_or_expired_acquisition_cannot_be_sealed() {
 }
 
 #[test]
+fn partial_save_keeps_verified_evidence_but_cannot_complete_or_send_more_input() {
+    for failure in ["discovery", "input", "reported"] {
+        let state = AppState::new();
+        install_probe(&state, true, false);
+        {
+            let mut slot = state.session_checkpoint.codex_status.lock().unwrap();
+            let checkpoint = slot.as_mut().unwrap();
+            if failure == "discovery" {
+                checkpoint.discovery_failures.insert(
+                    "bad".into(),
+                    DiscoveryFailure {
+                        reason: "missing cwd".into(),
+                        confirmed_codex: true,
+                    },
+                );
+            } else if failure == "input" {
+                let mut bad = checkpoint.targets["terminal-test"].clone();
+                bad.proof = None;
+                bad.next_step = Some(CodexStatusStep::Submit);
+                checkpoint.targets.insert("bad".into(), bad);
+            }
+        }
+        if failure != "reported" {
+            assert!(seal_inner(&state, "test-token", false).is_err());
+        }
+        assert!(seal_inner(&state, "wrong-token", true).is_err());
+        seal_inner(&state, "test-token", true).unwrap();
+        assert!(seal_inner(&state, "test-token", false).is_err());
+        assert!(target_for(&state, "test-token", "terminal-test").is_err());
+        assert!(complete_inner(&state, "test-token").is_err());
+        assert!(state.session_checkpoint.ensure_mutations_allowed().is_err());
+        finish_inner(&state, "test-token").unwrap();
+        assert!(state.session_checkpoint.ensure_mutations_allowed().is_ok());
+    }
+    let state = AppState::new();
+    install_probe(&state, true, true);
+    assert!(seal_inner(&state, "test-token", true).is_err());
+}
+
+#[test]
 fn failed_save_after_sealing_releases_only_its_own_fence() {
     let state = AppState::new();
     install_probe(&state, true, false);
@@ -316,7 +359,7 @@ fn failed_save_after_sealing_releases_only_its_own_fence() {
         complete_inner(&state, "test-token").is_err(),
         "unsealed proofs cannot commit"
     );
-    seal_inner(&state, "test-token").unwrap();
+    seal_inner(&state, "test-token", false).unwrap();
     finish_inner(&state, "older-token").unwrap();
     assert!(state.session_checkpoint.ensure_mutations_allowed().is_err());
     finish_inner(&state, "test-token").unwrap();

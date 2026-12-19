@@ -1,8 +1,13 @@
+#[cfg(test)]
+mod discovery_tests;
+mod inspection;
+
+use self::inspection::{inspect_processes, ObservedProcesses};
 use super::super::store::CodexSessionStore;
-use crate::commands::wsl_agent_session::{resolve_wsl_agent_processes, WslAgentProvider};
+use crate::commands::session_attribution::ProviderSessionLookup;
 use crate::lock_ext::MutexExt;
 use crate::session_checkpoint::codex_status::{
-    CodexStatusProcess, CodexStatusStep, CodexStatusTarget,
+    CodexStatusProcess, CodexStatusStep, CodexStatusTarget, DiscoveryFailure,
 };
 use crate::state::AppState;
 use crate::wsl_probe::snapshot::GuestObservation;
@@ -19,72 +24,12 @@ pub(super) fn processes(
     state: &AppState,
     observation: GuestObservation,
 ) -> Result<HashMap<String, CodexStatusProcess>, String> {
-    let domains = crate::commands::session_attribution::provider_terminal_domains(state)?;
-    let snapshot = crate::process_tree::try_snapshot_processes()?;
-    let mut result = HashMap::new();
-    for (id, root) in domains.native_roots {
-        if let Some((pid, "Codex")) =
-            crate::process_tree::match_interactive_app_process(&snapshot, root)
-        {
-            let context =
-                super::process_context::read(pid).map_err(|error| format!("[{id}] {error}"))?;
-            result.insert(
-                id.clone(),
-                CodexStatusProcess {
-                    pid,
-                    started_at: process_start(pid, None)
-                        .map_err(|error| format!("[{id}] {error}"))?,
-                    distro: None,
-                    codex_home: context.codex_home,
-                    sqlite_home: context.sqlite_home,
-                },
-            );
-        }
-    }
-    let wsl = resolve_wsl_agent_processes(state, WslAgentProvider::Codex, observation)?;
-    if !wsl.failed_terminal_ids.is_empty() {
-        let mut ids: Vec<_> = wsl
-            .failed_terminal_ids
-            .iter()
-            .map(|id| format!("[{id}]"))
-            .collect();
-        ids.sort();
-        return Err(format!(
-            "Could not verify WSL Codex processes {}",
-            ids.join(" ")
-        ));
-    }
-    let mut ambiguous: Vec<_> = wsl
-        .attributions
-        .iter()
-        .filter(|(_, process)| process.is_none())
-        .map(|(id, _)| format!("[{id}]"))
-        .collect();
-    ambiguous.sort();
-    if !ambiguous.is_empty() {
-        return Err(format!(
-            "Ambiguous WSL Codex process {}",
-            ambiguous.join(" ")
-        ));
-    }
-    for (id, process) in wsl.attributions {
-        let process = process.ok_or_else(|| format!("Ambiguous WSL Codex process [{id}]"))?;
-        let codex_home = process
-            .codex_home_dir()
-            .ok_or_else(|| format!("[{id}] Could not resolve WSL Codex home"))?;
-        result.insert(
-            id.clone(),
-            CodexStatusProcess {
-                pid: process.pid,
-                started_at: process_start(process.pid, Some(&process.distro))
-                    .map_err(|error| format!("[{id}] {error}"))?,
-                distro: Some(process.distro),
-                sqlite_home: codex_home.clone(),
-                codex_home,
-            },
-        );
-    }
-    Ok(result)
+    // 입력과 증거 재검사 모두 현재 프로세스와 정확히 일치해야 한다.
+    // 확인에 실패한 ID만 제외하면 그 pane의 검증만 실패한다.
+    Ok(inspect_processes(state, observation)?
+        .into_iter()
+        .filter_map(|(id, result)| result.ok().map(|process| (id, process)))
+        .collect())
 }
 
 pub(super) fn require_current_process(
@@ -98,13 +43,23 @@ pub(super) fn require_current_process(
     Ok(())
 }
 
-pub(super) fn collect_targets(
-    state: &AppState,
-) -> Result<HashMap<String, CodexStatusTarget>, String> {
+type TargetBatch = (
+    HashMap<String, CodexStatusTarget>,
+    HashMap<String, DiscoveryFailure>,
+);
+
+fn codex_failure(reason: String) -> DiscoveryFailure {
+    DiscoveryFailure {
+        reason,
+        confirmed_codex: true,
+    }
+}
+
+pub(super) fn collect_targets(state: &AppState) -> Result<TargetBatch, String> {
     // Discovery and its hook selection describe one moment; the recheck at the
     // end needs a later observation of its own.
     let discovery = GuestObservation::starting_now();
-    let candidates = processes(state, discovery)?;
+    let candidates = inspect_processes(state, discovery)?;
     let prefer_hooks = crate::settings::load_settings().codex.state_detection
         == crate::settings::AgentStateDetection::Hooks;
     let selections = if prefer_hooks {
@@ -114,6 +69,22 @@ pub(super) fn collect_targets(
     } else {
         None
     };
+    collect_with(
+        state,
+        candidates,
+        selections.as_ref(),
+        require_default_editor_config,
+        || inspect_processes(state, GuestObservation::starting_now()),
+    )
+}
+
+fn collect_with(
+    state: &AppState,
+    candidates: ObservedProcesses,
+    selections: Option<&ProviderSessionLookup>,
+    check_editor: impl Fn(&CodexStatusProcess, &Path) -> Result<(), String>,
+    recheck: impl FnOnce() -> Result<ObservedProcesses, String>,
+) -> Result<TargetBatch, String> {
     let terminals: HashMap<_, _> = state
         .terminals
         .lock_or_err()?
@@ -130,33 +101,22 @@ pub(super) fn collect_targets(
         })
         .collect();
     let handles = state.pty_handles.lock_or_err()?.clone();
-    let mut targets = HashMap::new();
-    for (id, process) in candidates {
-        let terminal = terminals
-            .get(&id)
-            .ok_or_else(|| format!("[{id}] Codex terminal disappeared"))?;
-        let handle = handles
-            .get(&id)
-            .ok_or_else(|| format!("[{id}] Codex terminal disappeared"))?;
-        let hook = if prefer_hooks {
-            super::hooks::resolve(
-                state,
-                &id,
-                handle.terminal_generation(),
-                &process,
-                selections
-                    .as_ref()
-                    .and_then(|s| super::hooks::verified_selection(s, &id)),
-                None,
-            )?
-        } else {
-            None
-        };
+    let prepare = |id: &str, process: CodexStatusProcess| -> Result<_, String> {
+        let terminal = terminals.get(id).ok_or("Codex terminal disappeared")?;
+        let handle = handles.get(id).ok_or("Codex terminal disappeared")?;
+        let hook = super::hooks::resolve(
+            state,
+            id,
+            handle.terminal_generation(),
+            &process,
+            selections.and_then(|s| super::hooks::verified_selection(s, id)),
+            None,
+        )?;
         if hook.is_none() {
             let cwd = terminal
                 .0
                 .as_deref()
-                .ok_or_else(|| format!("[{id}] Codex working directory is unknown"))?;
+                .ok_or("Codex working directory is unknown")?;
             let cwd = if let Some(distro) = &process.distro {
                 PathBuf::from(crate::path_utils::resolve_path_for_windows(
                     cwd,
@@ -165,47 +125,78 @@ pub(super) fn collect_targets(
             } else {
                 PathBuf::from(cwd)
             };
-            require_default_editor_config(&process, &cwd)
-                .map_err(|error| format!("[{id}] {error}"))?;
+            check_editor(&process, &cwd)?;
         }
         let (hook_binding, proof) = match hook {
             Some((title, id, fresh)) => (Some(title), Some((id, fresh))),
             None => (None, None),
         };
-        targets.insert(
-            id,
-            CodexStatusTarget {
-                io: std::sync::Arc::new(std::sync::Mutex::new(())),
-                generation: handle.terminal_generation(),
-                process,
-                original_cols: terminal.1,
-                original_rows: terminal.2,
-                resized: false,
-                escape_sent: false,
-                clear_batches: 0,
-                next_step: if proof.is_some() {
-                    None
-                } else {
-                    Some(CodexStatusStep::Clear)
-                },
-                output_start: None,
-                proof,
-                hook_binding,
-                status_title: None,
+        Ok(CodexStatusTarget {
+            io: std::sync::Arc::new(std::sync::Mutex::new(())),
+            generation: handle.terminal_generation(),
+            process,
+            original_cols: terminal.1,
+            original_rows: terminal.2,
+            resized: false,
+            escape_sent: false,
+            clear_batches: 0,
+            next_step: if proof.is_some() {
+                None
+            } else {
+                Some(CodexStatusStep::Clear)
             },
-        );
-    }
-    if !targets.is_empty() {
-        let current = processes(state, GuestObservation::starting_now())?;
-        for (id, target) in &targets {
-            if current.get(id) != Some(&target.process) {
-                return Err(format!(
-                    "[{id}] Codex process changed during target discovery"
-                ));
+            output_start: None,
+            proof,
+            hook_binding,
+            status_title: None,
+        })
+    };
+    let mut targets = HashMap::new();
+    let mut failures = HashMap::new();
+    for (id, candidate) in candidates {
+        match candidate.and_then(|process| prepare(&id, process).map_err(codex_failure)) {
+            Ok(target) => {
+                targets.insert(id, target);
+            }
+            Err(failure) => {
+                failures.insert(id, failure);
             }
         }
     }
-    Ok(targets)
+    if !targets.is_empty() {
+        let mut current = recheck()?;
+        let handles = state.pty_handles.lock_or_err()?;
+        let changed = "Codex process or terminal generation changed during target discovery";
+        targets.retain(|id, target| {
+            let reason = match current.remove(id) {
+                Some(Ok(process))
+                    if process == target.process
+                        && handles
+                            .get(id)
+                            .is_some_and(|h| h.terminal_generation() == target.generation) =>
+                {
+                    return true
+                }
+                Some(Err(failure)) => failure.reason,
+                _ => changed.to_owned(),
+            };
+            // 첫 관측에서 이미 Codex를 확인했다. 재검사 실패가 그 사실을 지우지 않는다.
+            failures.insert(id.clone(), codex_failure(reason));
+            false
+        });
+        // 키 설정 확인 뒤 등장한 프로세스에는 입력하지 않는다.
+        // 앞에서 제외한 pane은 원래 실패 사유와 양쪽 관측의 제공자 정보를 보존한다.
+        for (id, observed) in current {
+            let failure = observed
+                .err()
+                .unwrap_or_else(|| codex_failure(changed.to_owned()));
+            failures
+                .entry(id)
+                .and_modify(|first| first.confirmed_codex |= failure.confirmed_codex)
+                .or_insert(failure);
+        }
+    }
+    Ok((targets, failures))
 }
 
 pub(super) fn verify_session(process: &CodexStatusProcess, id: &str) -> Result<bool, String> {
@@ -398,61 +389,6 @@ fn process_arguments(process: &CodexStatusProcess) -> Result<Vec<String>, String
         }
     }
     Ok(super::process_context::read(process.pid)?.arguments)
-}
-
-fn process_start(pid: u32, distro: Option<&str>) -> Result<u64, String> {
-    #[cfg(windows)]
-    if distro.is_none() {
-        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
-        use windows_sys::Win32::System::Threading::{
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // A kernel creation timestamp distinguishes PID reuse during the probe.
-        unsafe {
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if process.is_null() {
-                return Err("Could not verify Codex process creation time".into());
-            }
-            let mut creation: FILETIME = std::mem::zeroed();
-            let mut exit: FILETIME = std::mem::zeroed();
-            let mut kernel: FILETIME = std::mem::zeroed();
-            let mut user: FILETIME = std::mem::zeroed();
-            let ok = GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user);
-            CloseHandle(process);
-            if ok == 0 {
-                return Err("Could not verify Codex process creation time".into());
-            }
-            return Ok(
-                (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime)
-            );
-        }
-    }
-    #[cfg(windows)]
-    let stat = {
-        let mut command = crate::process::headless_wsl_command();
-        command.args([
-            "-d",
-            distro.ok_or("Missing WSL distro")?,
-            "--exec",
-            "cat",
-            &format!("/proc/{pid}/stat"),
-        ]);
-        let output = crate::process::output_with_timeout(&mut command, Duration::from_secs(3))
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err("Could not verify WSL Codex process creation time".into());
-        }
-        String::from_utf8(output.stdout).map_err(|e| e.to_string())?
-    };
-    #[cfg(not(windows))]
-    let stat = {
-        let _ = distro;
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|e| e.to_string())?
-    };
-    stat.rsplit_once(')')
-        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| "Invalid Codex process creation time".into())
 }
 
 #[cfg(test)]
