@@ -192,6 +192,7 @@ pub fn fail_stop_terminal_output_surface(
     generation: u64,
     token: String,
     reason: String,
+    surface_disposed: Option<bool>,
     state: State<Arc<AppState>>,
 ) -> Result<bool, String> {
     terminal_output::fail_stop_desktop_terminal_output_surface(
@@ -200,6 +201,7 @@ pub fn fail_stop_terminal_output_surface(
         generation,
         &token,
         &reason,
+        surface_disposed.unwrap_or_default(),
     )
 }
 

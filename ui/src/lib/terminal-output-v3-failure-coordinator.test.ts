@@ -24,6 +24,15 @@ describe("TerminalOutputV3FailureCoordinator", () => {
     );
   });
 
+  it("정상 정리는 먼저 발생한 실제 실패를 덮지 않는다", () => {
+    const coordinator = new TerminalOutputV3FailureCoordinator("term-1", report);
+    coordinator.reportLocal("parser_failure");
+    coordinator.disposeSurface();
+    coordinator.bindIdentity(7, "lease-7");
+    expect(report).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledWith("term-1", 7, "lease-7", "surface_unavailable");
+  });
+
   it("publishes one pending local failure after identity binding", async () => {
     report.mockRejectedValueOnce(new Error("bridge down"));
     const coordinator = new TerminalOutputV3FailureCoordinator("term-1", report);

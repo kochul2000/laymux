@@ -13174,7 +13174,7 @@ describe("TerminalView desktop input composer", () => {
       terminalId,
       7,
       "lease-v3",
-      "surface_unavailable",
+      "surface_disposed",
     );
     expect(allTerminalOutputV3Diagnostics()[terminalId]).toBeUndefined();
     resolveHold(true);

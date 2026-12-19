@@ -18,11 +18,15 @@ pub(super) fn start_production_terminal_output_delivery(
     session.start_desktop_output_delivery_with_notifier(
         emitter,
         Arc::new(move |notice| {
-            let progress = weak
-                .upgrade()
-                .map(|session| session.render_progress())
-                .unwrap_or_default();
-            incidents.output(notice.generation, &notice.reason, progress);
+            if let Some(session) = weak.upgrade() {
+                // 화면 정리도 ADR-0095의 fail-stop을 전달하되 최초 종료 사유로만 기록을 분류한다.
+                if !matches!(
+                    session.delivery_failure(),
+                    Some(terminal_output::TerminalOutputDeliveryCloseReason::SurfaceDisposed)
+                ) {
+                    incidents.output(notice.generation, &notice.reason, session.render_progress());
+                }
+            }
             notifier(notice);
         }),
     )
@@ -42,6 +46,62 @@ mod tests {
         TERMINAL_OUTPUT_ENVELOPE_MAX_BYTES, TERMINAL_OUTPUT_ENVELOPE_MAX_DELTAS,
         TERMINAL_OUTPUT_ENVELOPE_MAX_WIRE_BYTES,
     };
+
+    #[test]
+    fn disposal_keeps_the_fail_stop_notice_but_only_the_first_actual_failure_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder =
+            crate::render_incidents::Recorder::start(Some(dir.path().into()), Arc::default());
+        let protocol = terminal_output::SharedTerminalProtocolStates::default();
+        let buffers = Arc::new(Mutex::new(HashMap::new()));
+        for (id, disposed) in [("closed", true), ("failed", false)] {
+            let registration =
+                terminal_output::register_terminal_output_session(&protocol, &buffers, id).unwrap();
+            let (tx, rx) = mpsc::channel();
+            start_production_terminal_output_delivery(
+                &registration.session(),
+                recorder.clone(),
+                Arc::new(|_, _| Ok(())),
+                Arc::new(move |notice| tx.send(notice.reason.clone()).unwrap()),
+            )
+            .unwrap();
+            let session = registration.commit().unwrap();
+            let token = terminal_output::attach_desktop_terminal_output(&protocol, id, 32, 4)
+                .unwrap()
+                .flow_control
+                .token;
+            for cleanup in [disposed, !disposed] {
+                assert!(terminal_output::fail_stop_desktop_terminal_output_surface(
+                    &protocol,
+                    id,
+                    session.generation(),
+                    &token,
+                    "surface_unavailable",
+                    cleanup
+                )
+                .unwrap());
+            }
+            assert_eq!(rx.try_recv().unwrap(), "surface_unavailable");
+            assert!(rx.try_recv().is_err());
+            let diagnostics = session.desktop_output_diagnostics().unwrap();
+            assert_eq!(diagnostics.desktop_output_state, "failStopped");
+            assert_eq!(diagnostics.reason.as_deref(), Some("surface_unavailable"));
+            terminal_output::retire_terminal_output_session(&protocol, &buffers, id, &session)
+                .unwrap();
+        }
+        let path = dir.path().join("render-incidents.json");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let history = loop {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                break serde_json::from_str::<Vec<serde_json::Value>>(&text).unwrap();
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["event"]["generation"], 2);
+        assert_eq!(history[0]["event"]["reason"], "surface_unavailable");
+    }
 
     #[test]
     fn incident_only_on_first_stop_not_idle_or_transient_backpressure() {

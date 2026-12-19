@@ -28,10 +28,11 @@ pub fn fail_stop_desktop_terminal_output_surface(
     generation: u64,
     token: &str,
     reason: &str,
+    surface_disposed: bool,
 ) -> Result<bool, String> {
     terminal_output_session_for(protocol_states, terminal_id)?
         .ok_or_else(|| format!("Session '{terminal_id}' not found"))?
-        .fail_stop_desktop_surface(generation, token, reason)
+        .fail_stop_surface(generation, token, reason, surface_disposed)
 }
 
 pub fn hold_desktop_terminal_output_continuation(

@@ -204,6 +204,18 @@ describe("terminal output v3 Tauri API", () => {
     });
   });
 
+  it("정상 정리도 기존 종료 코드를 유지하고 내부 표시만 추가한다", async () => {
+    mockInvoke.mockResolvedValue(true);
+    await failStopTerminalOutputSurface("term-7", 9, "lease-9", "surface_disposed");
+    expect(mockInvoke).toHaveBeenCalledWith("fail_stop_terminal_output_surface", {
+      id: "term-7",
+      generation: 9,
+      token: "lease-9",
+      reason: "surface_unavailable",
+      surfaceDisposed: true,
+    });
+  });
+
   it("listens for backend surface fail-stop payloads on the shared event", async () => {
     mockListen.mockResolvedValue(vi.fn());
     const callback = vi.fn();

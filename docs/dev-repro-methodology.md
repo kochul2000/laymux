@@ -139,7 +139,7 @@ WebView2 실패 복구([ADR-0336](adr/0336-webview2-process-failure-gui-restart.
 
 검증용 GUI에만 임시 `APPDATA`, `LOCALAPPDATA`, `WEBVIEW2_USER_DATA_FOLDER`를 설정한다. Windows에서는 `LOCALAPPDATA`가 길면 데몬 소켓이 `SUN_LEN`을 넘어 로컬 PTY로 대체될 수 있다. 짧은 디렉터리를 사용하고 `GET /api/v1/pty-sessions`에서 테스트할 pane의 `childPid`와 `attachEpoch`를 먼저 확인한다.
 
-1. dev(19281)의 `GET /api/v1/diagnostics/frontend`에서 활성 터미널의 `terminalId`, `generation`, `parsedAck`를 확인한다. 정상 유휴 중에는 `%APPDATA%\laymux-dev\cache\render-incidents.json`에 사건이 추가되지 않는다.
+1. dev(19281)의 `GET /api/v1/diagnostics/frontend`에서 활성 터미널의 `terminalId`, `generation`, `parsedAck`를 확인한다. 정상 유휴 중에는 `%APPDATA%\laymux-dev\cache\render-incidents.json`에 사건이 추가되지 않는다. 테스트용 pane을 하나 더 만들고 건강한 상태에서 `DELETE /api/v1/panes/{index}`로 닫아도 파일이 바뀌지 않아야 한다.
 2. `POST /api/v1/dev/terminal-output/{id}/fail-stop` 후 자동 재연결을 확인한다. 이미 자동 시도를 소진한 경우 같은 경로 끝을 `/reconnect`로 바꿔 수동 재연결한다. 새 세대가 healthy가 되고 동일한 `childPid`의 `attachEpoch`가 증가해도 파일의 `event.type=output` 행에는 **이전** `generation`, `reason=surface_unavailable`, `unparsedBytes`, `lastParsedAtMs`가 남는다.
 3. §4.8의 무응답 또는 종료를 재현하면 `event.type=webView2` 행의 `kind`가 각각 `RenderProcessUnresponsive`, `RenderProcessExited` 또는 `BrowserProcessExited`다. 공통 `atMs`와 `ui.lastReportAgeMs`를 함께 읽는다. `ui` 수치는 마지막 보고 시점 기준이며 미관측은 `null`이다. 이 파일은 재시작 예산에 영향을 주지 않는다.
 

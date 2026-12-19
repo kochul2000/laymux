@@ -513,7 +513,8 @@ pub(super) fn delivery_reason_code(reason: &TerminalOutputDeliveryCloseReason) -
             "desktop_snapshot_incomplete"
         }
         TerminalOutputDeliveryCloseReason::IdentityConflict => "identity_conflict",
-        TerminalOutputDeliveryCloseReason::SurfaceUnavailable => "surface_unavailable",
+        TerminalOutputDeliveryCloseReason::SurfaceUnavailable
+        | TerminalOutputDeliveryCloseReason::SurfaceDisposed => "surface_unavailable",
         TerminalOutputDeliveryCloseReason::ControlOrphanCap => "control_orphan_cap",
         TerminalOutputDeliveryCloseReason::ContractViolation(_) => "identity_conflict",
         TerminalOutputDeliveryCloseReason::WorkerPanicked => "surface_unavailable",
