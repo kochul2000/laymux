@@ -5801,6 +5801,11 @@ export function TerminalView({
         },
       );
     };
+    // v2의 취소 콜백도 재생 클로저의 snapshot을 공유하지 않게 한다.
+    const startLegacyOutputPullWatchdog = () => {
+      const timer = setInterval(pollOutput, TERMINAL_OUTPUT_PULL_WATCHDOG_PERIOD_MS);
+      return () => clearInterval(timer);
+    };
     const startOutputAttach = async (reconnecting = false) => {
       if (cancelled || outputIsFailStopped() || !terminalSessionReady || outputAttachInFlight) {
         return;
@@ -5920,8 +5925,7 @@ export function TerminalView({
               outputPullWatchdogCadence,
             );
           } else {
-            const timer = setInterval(pollOutput, TERMINAL_OUTPUT_PULL_WATCHDOG_PERIOD_MS);
-            stopOutputPullWatchdog = () => clearInterval(timer);
+            stopOutputPullWatchdog = startLegacyOutputPullWatchdog();
           }
         }
         if (supportsV3) {

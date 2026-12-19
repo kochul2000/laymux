@@ -174,7 +174,7 @@ Worker는 화면과 공유하는 입력에서 승인된 조각만 복사해 tran
 
 #### 최초 attach 사본 수명
 
-`ui`에서 `npm test -- TerminalView.test.tsx -t "v3 후속 ACK" --execArgv=--expose-gc`를 실행한다. 실제 `TerminalView`를 마운트하고 IPC와 xterm을 대역으로 교체한다. 262,113B snapshot을 재생해 v3 활성화와 첫 ACK를 확인한 뒤 대역의 호출 이력을 비우고 GC한다. 수정 전에는 ACK 송신자와 재생 콜백이 공유하는 스코프가 `attachment.snapshot`을 계속 참조했다. 수정 후에는 송신자를 별도 함수에서 만들어 같은 버퍼의 `WeakRef`가 비고, 4B 추가 출력에도 같은 generation·token으로 순번 262,117까지 ACK한다. 실제 절감 대상은 처음 받은 snapshot의 크기다. 빈 snapshot에서는 절감량이 0이다. 현재 데스크톱 snapshot 상한은 `TERMINAL_ATTACH_SNAPSHOT_MAX_BYTES`(512 + 1,024 + 2 × 4 = 1,544KiB)다.
+`ui`에서 `npm test -- TerminalView.test.tsx -t "후속 ACK" --execArgv=--expose-gc`를 실행한다. 실제 `TerminalView`를 마운트하고 IPC와 xterm을 대역으로 교체한다. v3와 호환용 v2 각각에서 262,113B snapshot을 재생해 첫 ACK를 확인한 뒤 대역의 호출 이력을 비우고 GC한다. 수정 전에는 ACK 송신자와 재생 콜백이 공유하는 스코프가 `attachment.snapshot`을 계속 참조했다. v2에서는 폴링 타이머 취소 콜백도 같은 스코프를 참조했다. 수정 후에는 두 콜백을 재생 함수 밖에서 만들어 같은 버퍼의 `WeakRef`가 비고, 4B 추가 출력에도 같은 generation·token으로 순번 262,117까지 ACK한다. 실제 절감 대상은 처음 받은 snapshot의 크기다. 빈 snapshot에서는 절감량이 0이다. 현재 데스크톱 snapshot 상한은 `TERMINAL_ATTACH_SNAPSHOT_MAX_BYTES`(512 + 1,024 + 2 × 4 = 1,544KiB)다.
 
 Node 24.14.0의 별도 V8 힙 진단에서도 숫자 배열 262,113개를 정규화한 뒤 v3 활성화와 ACK를 확인하고 대역 이력을 지운 다음 80ms 후 덤프를 수집했다. 동일한 입력으로 3회씩 비교했다. 수정 전에는 3회 모두 `TerminalOutputFlowAcknowledger.send → Context → attachment.snapshot` 경로로 262,113B의 ArrayBuffer가 남았고, 수정 후에는 3회 모두 이 버퍼가 회수됐다. 이 수치는 해당 사본의 크기다. 로컬 세션 복원 문자열은 별도 경로인 `cacheRestorePromise`에도 남아 있어 이번 변경에서 제외했다.
 
