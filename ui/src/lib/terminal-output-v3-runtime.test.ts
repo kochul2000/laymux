@@ -274,6 +274,42 @@ describe("TerminalOutputV3Runtime exact repair", () => {
     expect(unknown.failStops).toEqual(["repair:already_receipted_unknown"]);
   });
 
+  it.each([2, 3])(
+    "비동기 복구보다 직접 출력 %i건의 수신이 앞서도 한 번씩만 처리한다",
+    async (count) => {
+      const response = deferred<TerminalOutputV3RepairResponse>();
+      const repair = vi.fn(() => response.promise);
+      const h = harness(repair);
+      const polling = h.runtime.pollExactRepair(0, async () => false);
+      await Promise.resolve();
+      expect(repair).toHaveBeenCalledOnce();
+      const expected = ["A", "B", "C"].slice(0, count);
+      for (const [index, text] of expected.entries()) {
+        await h.runtime.receive(payload(index + 1, index, text), index + 1);
+      }
+      response.resolve({ status: "receiptAdvanced", envelope: null });
+      expect(await polling).toBeUndefined();
+      expect(h.visible).toEqual(expected);
+      expect(h.checkpoints).toEqual(expected);
+      expect(h.failStops).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["receiptAdvanced", 0, "receipt_advanced_unknown"],
+    ["receiptAdvanced", 1, "receipt_advanced_unknown"],
+    ["stale", 2, "stale"],
+    ["mismatch", 2, "mismatch"],
+  ] as const)("%s 응답과 직접 출력 증거 %i건에서 %s로 중단한다", async (status, count, reason) => {
+    const response = deferred<TerminalOutputV3RepairResponse>();
+    const h = harness(() => response.promise);
+    const polling = h.runtime.pollExactRepair(0, async () => false);
+    await Promise.resolve();
+    for (let i = 0; i < count; i++) await h.runtime.receive(payload(i + 1, i, "X"), i + 1);
+    response.resolve({ status, envelope: null });
+    expect(await polling).toEqual({ kind: "fail-stop", reason: `repair:${reason}` });
+  });
+
   it("keeps a single in-flight watchdog pull and treats idle as a no-op", async () => {
     const response = deferred<TerminalOutputV3RepairResponse>();
     const repair = vi.fn(() => response.promise);

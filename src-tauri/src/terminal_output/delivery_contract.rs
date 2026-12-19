@@ -78,6 +78,7 @@ pub enum TerminalOutputEnvelopeRepairStatus {
     Idle,
     Stale,
     AlreadyReceipted,
+    ReceiptAdvanced,
     Mismatch,
     Exhausted,
 }

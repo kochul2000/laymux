@@ -5806,7 +5806,10 @@ export function TerminalView({
           outputTransportMode = supportsV3 ? "v3" : "v2";
           stopOutputPullWatchdog?.();
           if (supportsV3) {
-            stopOutputPullWatchdog = terminalOutputV3Watchdog.subscribe(pollOutput);
+            stopOutputPullWatchdog = terminalOutputV3Watchdog.subscribe(
+              pollOutput,
+              outputPullWatchdogCadence,
+            );
           } else {
             const timer = setInterval(pollOutput, TERMINAL_OUTPUT_PULL_WATCHDOG_PERIOD_MS);
             stopOutputPullWatchdog = () => clearInterval(timer);
@@ -6239,10 +6242,8 @@ export function TerminalView({
     function pollOutput(probe?: TerminalOutputIdleProbe) {
       if (cancelled) return;
       const now = monotonicNow();
-      // A moderate host-task stall can queue this timer beside the output edge
-      // it is meant to recover. Give the direct event one full watchdog period
-      // after the stall; long stalls still poll within the hard window.
-      if (!outputPullWatchdogCadence.shouldPoll(now)) return;
+      // v3는 묶음 타이머가 개별 유예 만료까지 예약하며 같은 틱을 두 번 판정하지 않는다.
+      if (!probe && !outputPullWatchdogCadence.shouldPoll(now)) return;
       if (outputTransportMode === "v3") {
         const runtime = outputV3Runtime;
         if (!runtime || outputV3FailStoppedReason !== null) return;

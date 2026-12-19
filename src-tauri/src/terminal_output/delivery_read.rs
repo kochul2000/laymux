@@ -54,15 +54,26 @@ impl DesktopOutputDelivery {
                 None,
             ));
         }
-        if state
-            .last_receipt
-            .as_ref()
-            .is_some_and(|last| last.identity == *identity)
-        {
-            return Ok(repair_response(
-                TerminalOutputEnvelopeRepairStatus::AlreadyReceipted,
-                None,
-            ));
+        if let Some(last) = state.last_receipt.as_ref() {
+            if last.identity == *identity {
+                return Ok(repair_response(
+                    TerminalOutputEnvelopeRepairStatus::AlreadyReceipted,
+                    None,
+                ));
+            }
+            // 비동기 복구가 제어 게이트에 들어오기 전에 후속 receipt까지 끝날 수 있다.
+            // 진행 사실만 알린다. 이전 봉투 원본과 후속 처리는 요청자가 검증한다.
+            if last.terminal_error.is_none()
+                && last.identity.generation == identity.generation
+                && last.identity.lease_token == identity.lease_token
+                && last.identity.envelope_id > identity.envelope_id
+                && last.seq_end > expected_seq_start
+            {
+                return Ok(repair_response(
+                    TerminalOutputEnvelopeRepairStatus::ReceiptAdvanced,
+                    None,
+                ));
+            }
         }
         let Some(in_flight) = state.in_flight.as_mut() else {
             let expected_next =

@@ -330,6 +330,20 @@ export class TerminalOutputV3Runtime {
       this.options.onRepairEventPending();
       return;
     }
+    if (response.status === "receiptAdvanced") {
+      // 서버에는 직전 receipt만 남는다. 요청 당시 직접 수신한 원본과 그 뒤의
+      // 연속된 진행을 모두 확인해야 뒤늦은 복구 응답을 안전하게 무시할 수 있다.
+      const witness = this.repairState.witness(request);
+      const ingress = this.ingress.snapshot();
+      if (
+        !witness ||
+        ingress.expectedEnvelopeId <= request.envelopeId + 1 ||
+        ingress.admittedSeq <= witness.seqEnd
+      ) {
+        this.failRepair("receipt_advanced_unknown");
+      }
+      return;
+    }
     if (response.status === "alreadyReceipted") {
       const witness = this.repairState.witness(request);
       if (witness) return;
@@ -428,7 +442,8 @@ export class TerminalOutputV3Runtime {
 
 function isRepairResponse(value: unknown): value is TerminalOutputV3RepairResponse {
   if (typeof value !== "object" || value === null || !("status" in value)) return false;
-  if (value.status === "eventPending") return "envelope" in value && value.envelope === null;
+  if (value.status === "eventPending" || value.status === "receiptAdvanced")
+    return "envelope" in value && value.envelope === null;
   return (
     value.status === "idle" ||
     value.status === "exact" ||

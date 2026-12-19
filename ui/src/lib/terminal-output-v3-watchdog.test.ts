@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TerminalOutputV3Watchdog } from "./terminal-output-v3-watchdog";
+import { TerminalOutputPullWatchdogCadence } from "./terminal-output-pull-watchdog";
 import { probeTerminalOutputEnvelopes } from "./tauri-api";
 
 vi.mock("./tauri-api", () => ({ probeTerminalOutputEnvelopes: vi.fn() }));
@@ -19,6 +20,48 @@ describe("데스크톱 v3 묶음 확인", () => {
     invoke.mockReset().mockImplementation(async (requests) => requests.map(() => "idle"));
   });
   afterEach(() => vi.useRealTimers());
+
+  it.each([
+    [3_120, 4_000, 4_010],
+    [2_620, 3_000, 3_620],
+  ])("지연된 %i ms 틱 뒤 정규 틱과 유예 만료를 구분한다", async (delayed, regular, deadline) => {
+    const watchdog = new TerminalOutputV3Watchdog();
+    const first = new TerminalOutputPullWatchdogCadence(0);
+    const second = new TerminalOutputPullWatchdogCadence(0);
+    const polls: number[][] = [[], []];
+    const timerNow = performance.now.bind(performance);
+    let lag = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => timerNow() + lag);
+    try {
+      const stops = [first, second].map((cadence, id) =>
+        watchdog.subscribe((probe) => {
+          polls[id].push(performance.now());
+          void probe(request(id));
+        }, cadence),
+      );
+      // 첫 콜백은 10ms 늦고 두 번째는 메인 스레드가 막혔다가 복귀한다.
+      lag = 10;
+      await vi.advanceTimersByTimeAsync(1_000);
+      second.requireNextPoll();
+      lag = delayed - 1_990;
+      await vi.advanceTimersByTimeAsync(990);
+      await vi.advanceTimersByTimeAsync(regular - delayed);
+      await vi.advanceTimersByTimeAsync(deadline - regular - 1);
+      expect(polls).toEqual([[1_010], [1_010, delayed, regular]]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(polls).toEqual([
+        [1_010, deadline],
+        [1_010, delayed, regular],
+      ]);
+      expect(invoke).toHaveBeenLastCalledWith([request(0)]);
+      await vi.advanceTimersByTimeAsync(regular + 1_000 - deadline);
+      expect(invoke).toHaveBeenLastCalledWith([request(0), request(1)]);
+      stops.forEach((stop) => stop());
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it.each([1, 8, 40])("터미널 %i개를 60초 동안 1초마다 최대 16개씩 분산한다", async (count) => {
     const watchdog = new TerminalOutputV3Watchdog();
