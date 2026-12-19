@@ -3,8 +3,12 @@ import { getTerminalPtyInspector, type TerminalBufferDump } from "./terminal-ser
 type Provider = "Claude" | "Codex" | "Grok";
 const POLL_MS = 60;
 const MAX_ROUNDS = 32;
+// 리모트 27열에서 Codex와 Claude의 한 줄 안내 문구 전체를 확인했다.
+const MIN_COMPOSER_COLS = 27;
+const REGULAR_COLS = 40;
 const CODEX_STATUS_ROW = /^\s{2,}(?:.* · )?(?:gpt-\d\S*(?:\s|$)|(?:Context )?\d+% left\b)/i;
 const CODEX_SHORTCUT_HINT = /^\s{2,}(?:← for agents\s*·\s*)?\? for shortcuts(?:\s+⚠.*)?$/i;
+const CODEX_WARNING_HINT = /^\s{2,}(?:← for agents\s+)?⚠ \d+(?: warnings?)? · f2(?: to view)?$/i;
 const pending = new Set<string>();
 
 /** Only the current viewport may authorize a destructive slash command. */
@@ -12,13 +16,16 @@ export function agentClearComposer(
   screen: TerminalBufferDump,
   provider: Provider,
 ): "empty" | "draft" | "unsupported" {
-  if (screen.cols < 40) return "unsupported";
-  const lines = screen.lines.filter((l) => l.index >= screen.baseY).map((l) => l.text.trimEnd());
-  const unsupportedChrome = (chrome: string[]) =>
-    chrome.some((l) =>
-      /esc to interrupt|ctrl\+c\s*:\s*cancel|Reconnecting|Task is still running|\[Image\s|Vim:|-- (?:NORMAL|INSERT|REPLACE) --|enter.*(?:confirm|select)|esc.*(?:cancel|back)/i.test(
-        l,
-      ),
+  const narrow = screen.cols < REGULAR_COLS;
+  if (screen.cols < MIN_COMPOSER_COLS || (narrow && provider === "Grok")) return "unsupported";
+  const viewport = screen.lines.filter((l) => l.index >= screen.baseY);
+  const lines = viewport.map((l) => l.text.trimEnd());
+  const unsupportedChrome = (start: number) =>
+    /esc to interrupt|ctrl\+c\s*:\s*cancel|Reconnecting|Task is still running|\[Image\s|Vim:|-- (?:NORMAL|INSERT|REPLACE) --|enter.*(?:confirm|select)|esc.*(?:cancel|back)/i.test(
+      viewport
+        .slice(start)
+        .map((row) => (row.isWrapped ? "" : " ") + row.text)
+        .join(""),
     );
   if (provider === "Grok") {
     const bottom = lines.reduce(
@@ -29,8 +36,7 @@ export function agentClearComposer(
       (last, line, index) => (index < bottom && /^\s*╭─+╮\s*$/.test(line) ? index : last),
       -1,
     );
-    if (top < 0 || bottom <= top + 1 || unsupportedChrome(lines.slice(bottom + 1)))
-      return "unsupported";
+    if (top < 0 || bottom <= top + 1 || unsupportedChrome(bottom + 1)) return "unsupported";
     const input = lines.slice(top + 1, bottom).map((l) => /^\s*│(.*)│\s*$/.exec(l)?.[1]);
     if (input.some((l) => l === undefined) || !/^\s*[❯›>](?:\s|$)/.test(input[0] ?? ""))
       return "unsupported";
@@ -47,7 +53,10 @@ export function agentClearComposer(
         // A fresh session has no context usage yet. Custom status lines can
         // therefore contain only the model/effort (and be width-truncated).
         index > prompt &&
-        (CODEX_STATUS_ROW.test(line) || /^\s{2,}.*(?:Context|% left|shortcuts)/i.test(line))
+        (CODEX_STATUS_ROW.test(line) ||
+          (narrow
+            ? CODEX_SHORTCUT_HINT.test(line)
+            : /^\s{2,}.*(?:Context|% left|shortcuts)/i.test(line)))
           ? index
           : last,
       -1,
@@ -62,7 +71,18 @@ export function agentClearComposer(
     ) {
       footerStart--;
     }
-    if (unsupportedChrome(lines.slice(footerStart))) return "unsupported";
+    if (narrow) {
+      // 폭에 따라 상태줄의 모델명이 잘리면 초안 속 모델명을 상태줄로 오인할 수 있다.
+      // 안내·경고가 상태줄과 떨어져 있으면 그 사이의 빈 행이 실제 입력창의 끝일 수 있다.
+      const hint = lines[footerStart + 1];
+      if (
+        lines[footerStart - 1] !== "" ||
+        (hint && !CODEX_WARNING_HINT.test(hint) && !CODEX_SHORTCUT_HINT.test(hint)) ||
+        lines.slice(footerStart + 2).some(Boolean)
+      )
+        return "unsupported";
+    }
+    if (unsupportedChrome(footerStart)) return "unsupported";
     return /^(?:›\s*|› Ask Codex to do anything)$/.test(lines[prompt]) &&
       lines.slice(prompt + 1, footerStart).every((l) => !l.trim())
       ? "empty"
@@ -75,7 +95,8 @@ export function agentClearComposer(
     top === undefined ||
     bottom === undefined ||
     bottom <= top + 1 ||
-    unsupportedChrome(lines.slice(bottom + 1))
+    (narrow && (lines[top] !== "─".repeat(screen.cols) || lines[bottom] !== lines[top])) ||
+    unsupportedChrome(bottom + 1)
   )
     return "unsupported";
   const input = lines.slice(top + 1, bottom);
