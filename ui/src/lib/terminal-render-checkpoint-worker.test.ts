@@ -117,6 +117,51 @@ describe("checkpoint Worker admission and ownership", () => {
     },
   );
 
+  it("승인과 Worker 왕복 계측이 모두 실패해도 파싱을 완료하고 다음 터미널에 차례를 넘긴다", async () => {
+    const tasks: Array<() => void> = [];
+    const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));
+    const measured: string[] = [];
+    const admission = new TerminalParserAdmission(
+      scheduler,
+      Symbol(),
+      () => "foreground",
+      undefined,
+      (stage) => {
+        measured.push(stage);
+        throw new Error("진단 실패");
+      },
+    );
+    const port = new Port();
+    const model = new TerminalRenderCheckpointWorker({ admission, createWorker: () => port });
+    const visible = vi.fn((release: () => void) => release());
+    const other = vi.fn((release: () => void) => release());
+    try {
+      admission.request("visible", visible);
+      expect(visible).toHaveBeenCalledOnce();
+      const applying = model.apply({
+        generation: 1,
+        seqStart: 0,
+        seqEnd: 1,
+        data: new Uint8Array([65]),
+        geometry,
+      });
+      await Promise.resolve();
+      scheduler.request(Symbol(), other);
+      expect(other).not.toHaveBeenCalled();
+      expect(tasks).toHaveLength(0);
+      port.reply(port.messages[0].id);
+      await expect(applying).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(tasks).toHaveLength(1));
+      tasks.shift()!();
+      expect(measured).toEqual(["visibleWait", "checkpointWait", "workerRoundTrip"]);
+      expect(other).toHaveBeenCalledOnce();
+      expect(scheduler.isIdleForTests()).toBe(true);
+    } finally {
+      model.dispose();
+      admission.dispose();
+    }
+  });
+
   it("화면·체크포인트 승인 대기와 성공한 Worker 왕복을 따로 기록한다", async () => {
     const tasks: Array<() => void> = [];
     const scheduler = new TerminalWriteFairScheduler((task) => tasks.push(task));

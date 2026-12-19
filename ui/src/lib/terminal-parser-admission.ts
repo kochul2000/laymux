@@ -74,14 +74,25 @@ export class TerminalParserAdmission {
   private cancelCheckpointRelease: CancelScheduledMacrotask | undefined;
   private lastGranted: TerminalParserLane | undefined;
   private disposed = false;
+  private readonly recordTiming?: TerminalParserTurnContext["recordTiming"];
 
   constructor(
     private readonly scheduler: TerminalWriteFairScheduler,
     private readonly owner: TerminalWriteFairOwner,
     private readonly resolvePriority: TerminalWritePriorityResolver,
     private readonly scheduleMacrotask: ScheduleCancelableMacrotask = scheduleCancelableMacrotask,
-    private readonly recordTiming?: TerminalParserTurnContext["recordTiming"],
-  ) {}
+    recordTiming?: TerminalParserTurnContext["recordTiming"],
+  ) {
+    if (recordTiming) {
+      this.recordTiming = (stage, ms) => {
+        try {
+          recordTiming(stage, ms);
+        } catch {
+          // ADR-0080. 진단 실패가 파싱 승인이나 Worker 응답 후 차례 반환을 막지 않는다.
+        }
+      };
+    }
+  }
 
   request(lane: TerminalParserLane, turn: TerminalParserTurn, requestedBytes?: number): void {
     if (this.disposed || this.pending.has(lane)) return;
