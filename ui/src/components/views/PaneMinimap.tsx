@@ -1,3 +1,8 @@
+import { memo } from "react";
+
+const DEFAULT_WIDTH = 18;
+const DEFAULT_HEIGHT = 12;
+
 interface PaneRect {
   x: number;
   y: number;
@@ -12,7 +17,31 @@ interface PaneMinimapProps {
   height?: number;
 }
 
-export function PaneMinimap({ panes, highlightIndex, width = 18, height = 12 }: PaneMinimapProps) {
+function sameMinimap(prev: PaneMinimapProps, next: PaneMinimapProps) {
+  if (
+    prev.highlightIndex !== next.highlightIndex ||
+    (prev.width ?? DEFAULT_WIDTH) !== (next.width ?? DEFAULT_WIDTH) ||
+    (prev.height ?? DEFAULT_HEIGHT) !== (next.height ?? DEFAULT_HEIGHT)
+  )
+    return false;
+  // 평소에는 모든 행이 같은 슬롯 배열을 공유한다. 레이어 변경 등으로
+  // 배열만 교체됐을 때도 슬롯 순서와 도형이 같으면 SVG를 재사용한다.
+  if (prev.panes === next.panes) return true;
+  return (
+    prev.panes.length === next.panes.length &&
+    prev.panes.every(({ x, y, w, h }, i) => {
+      const pane = next.panes[i];
+      return x === pane.x && y === pane.y && w === pane.w && h === pane.h;
+    })
+  );
+}
+
+export const PaneMinimap = memo(function PaneMinimap({
+  panes,
+  highlightIndex,
+  width = DEFAULT_WIDTH,
+  height = DEFAULT_HEIGHT,
+}: PaneMinimapProps) {
   return (
     <svg
       data-testid="pane-minimap"
@@ -54,4 +83,4 @@ export function PaneMinimap({ panes, highlightIndex, width = 18, height = 12 }: 
       />
     </svg>
   );
-}
+}, sameMinimap);

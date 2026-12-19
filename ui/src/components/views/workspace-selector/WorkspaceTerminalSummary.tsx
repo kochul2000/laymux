@@ -65,7 +65,7 @@ export function WorkspaceTerminalSummary({
           data-testid={`pane-minimap-${ts.id}`}
           style={{ opacity: isFocusedPane ? 1 : 0.5 }}
         >
-          <PaneMinimap panes={minimapPanes} highlightIndex={paneIndex} width={18} height={12} />
+          <PaneMinimap panes={minimapPanes} highlightIndex={paneIndex} />
         </span>
       )}
       <div
