@@ -312,6 +312,8 @@ atlas 는 이 pane 만의 것이 아니다 — 같은 render config 의 터미�
 
 해제 시 xterm이 DOM 렌더러로 교체하고 공유 atlas 소유권을 반납한다. 기존 캔버스 분리 후에만 `WEBGL_lose_context`를 호출하므로 의도한 반환은 호스트의 손실 진단에 들어가지 않는다. 초기화 오류와 xterm의 3초 복구 실패는 해당 xterm 수명 동안 DOM으로 남긴다. 숨김으로 회수한 경우 같은 xterm에 새 애드온을 붙인다. 렌더러 교체는 xterm의 선택 갱신과 전체 다시 그리기를 사용하며 fit·PTY resize·atlas clear를 별도로 요청하지 않는다. 숨김 복귀의 기존 reflow와 §8.20 공유 무효화는 계속 적용한다.
 
+WebGL은 셀 폭을 장치 픽셀 단위로 내림하고 DOM은 소수 폭을 사용한다. 회수 후 WebGL 재할당을 기다릴 때 호스트가 직전 양의 크기와 같고 마지막 WebGL fit의 행·열이 유지되면 임시 DOM의 격자 제안 차이만으로 재조정하지 않는다. 미완료 resize와 보류된 reflow, checkpoint와 원격 제어 변경에는 이 예외를 적용하지 않는다. 복귀 시 다시 그리기와 공유 atlas 처리는 동일하다.
+
 #### Reflow 허용 조건
 
 `fit()` + `clearTextureAtlas()` + `refresh()` 조합은 비용이 크고 WebGL renderer 내부 atlas를 재생성한다. 이 경로는 다음 경우에만 호출한다.

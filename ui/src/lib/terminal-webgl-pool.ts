@@ -54,6 +54,9 @@ export class TerminalWebglPool {
     this.waiting.add(entry);
     this.schedule();
     return {
+      get state() {
+        return entry.retired ? "retired" : entry.addon ? "active" : "waiting";
+      },
       setVisible: (visible: boolean) => {
         if (entry.retired || visible === (entry.hiddenSince === undefined)) return;
         entry.hiddenSince = visible ? undefined : monotonicNow();

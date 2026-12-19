@@ -4062,6 +4062,8 @@ export function TerminalView({
     let releaseTerminalWriteTurn: (() => void) | undefined;
     let lastTerminalOutputAt = 0;
     let deferredTerminalFit: TerminalFitRequest | undefined;
+    let webgl: ReturnType<typeof terminalWebglPool.register> | undefined;
+    let lastWebglFit: { cols: number; rows: number } | undefined;
     let deferredResizeRequestedAt = 0;
     let deferredResizeQuietTimer: ReturnType<typeof setTimeout> | undefined;
     let remoteResizeSyncInFlight = false;
@@ -4216,6 +4218,10 @@ export function TerminalView({
       try {
         if (checkpointGeometry) terminal.resize(checkpointGeometry.cols, checkpointGeometry.rows);
         else fitAddon.fit();
+        lastWebglFit =
+          !checkpointGeometry && webgl?.state === "active"
+            ? { cols: terminal.cols, rows: terminal.rows }
+            : undefined;
       } finally {
         suppressBackendResizeDuringFit = false;
       }
@@ -6430,7 +6436,6 @@ export function TerminalView({
     // resize round-trips — for changes the user never perceives.
     let prevW = 0;
     let prevH = 0;
-    let webgl: ReturnType<typeof terminalWebglPool.register> | undefined;
     // Trailing-debounce handle for container-size reflow (see RESIZE_FIT_DEBOUNCE_MS).
     let resizeFitTimer: ReturnType<typeof setTimeout> | undefined;
     const resizeObserver = new ResizeObserver((entries) => {
@@ -6459,6 +6464,7 @@ export function TerminalView({
         resizeFitTimer = undefined;
       }
       if (isNowHidden) {
+        if (deferredTerminalFit || pendingRendererFitRequestRef.current) lastWebglFit = undefined;
         if (deferredTerminalFit?.rebuildAtlas) reflowDirtyRef.current = true;
         if (deferredTerminalFit?.syncBackendResize) {
           remoteReturnResizeDirtyRef.current = true;
@@ -6502,6 +6508,8 @@ export function TerminalView({
         const consumeDirty = reflowDirtyRef.current;
         const w = Math.round(width);
         const h = Math.round(height);
+        // 크기가 달라지면 debounce 도중 다시 숨더라도 이전 fit은 더 이상 유효하지 않다.
+        if (w !== prevW || h !== prevH) lastWebglFit = undefined;
         // Skip identical-size callbacks unless we are returning from a
         // display:none hide or a deferred reflow is pending (either still
         // needs an atlas rebuild even if dimensions match the pre-hide
@@ -6523,6 +6531,16 @@ export function TerminalView({
             resizeFitTimer = undefined;
           }
           const proposedDimensions = fitAddon.proposeDimensions();
+          // WebGL은 셀 폭을 장치 픽셀로 내림하지만 임시 DOM은 소수 폭을 쓴다.
+          // 회수 뒤 같은 크기·격자로 복귀할 때 이 차이만으로 PTY를 줄이지 않는다.
+          const restoringWebglGrid =
+            webgl?.state === "waiting" &&
+            lastWebglFit?.cols === terminal.cols &&
+            lastWebglFit.rows === terminal.rows &&
+            !checkpointGeometry &&
+            !pendingRendererFitRequestRef.current &&
+            !deferredTerminalFit &&
+            localTerminalControlAllowed();
           const terminalGridChanged =
             !proposedDimensions ||
             proposedDimensions.cols !== terminal.cols ||
@@ -6530,7 +6548,7 @@ export function TerminalView({
           if (
             recoveringFromHidden &&
             !consumeDirty &&
-            !terminalGridChanged &&
+            (!terminalGridChanged || restoringWebglGrid) &&
             !remoteReturnResizeDirtyRef.current
           ) {
             rebuildTerminalRenderer();

@@ -16,7 +16,8 @@ vi.mock("@/lib/agent-resume-link", async (importOriginal) => {
 import { acquireCheckpointGeometry } from "@/lib/terminal-checkpoint-geometry";
 import { setTerminalOutputV3RuntimeLoaderForTest } from "@/lib/terminal-output-v3-runtime-loader";
 import { shouldEnableTerminalWebgl, isTerminalScrolledUp } from "@/lib/terminal-view-runtime";
-import { terminalWebglPool } from "@/lib/terminal-webgl-pool";
+import { TerminalWebglPool, terminalWebglPool } from "@/lib/terminal-webgl-pool";
+import type { Terminal as XtermTerminal } from "@xterm/xterm";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { terminalRenderMetrics } from "@/lib/terminal-render-metrics";
 import { useTerminalStore } from "@/stores/terminal-store";
@@ -11555,8 +11556,7 @@ describe("TerminalView", () => {
   });
 
   describe("WebGL stagger", () => {
-    it("초기화 대기 중 0축으로 숨었다 복귀하면 기존 xterm에만 WebGL을 할당한다", async () => {
-      vi.useFakeTimers();
+    function controlResize() {
       const resize: Array<(width: number) => void> = [];
       const original = globalThis.ResizeObserver;
       globalThis.ResizeObserver = class {
@@ -11572,18 +11572,29 @@ describe("TerminalView", () => {
         disconnect() {}
         unobserve() {}
       };
+      return {
+        width: (width: number) => resize[0](width),
+        restore: () => {
+          globalThis.ResizeObserver = original;
+        },
+      };
+    }
+
+    it("초기화 대기 중 0축으로 숨었다 복귀하면 기존 xterm에만 WebGL을 할당한다", async () => {
+      vi.useFakeTimers();
+      const resize = controlResize();
       try {
         render(<TerminalView instanceId="t-hide-wait" profile="PowerShell" syncGroup="g" />);
         await act(async () => {
-          resize[0](800);
-          resize[0](0);
+          resize.width(800);
+          resize.width(0);
           vi.advanceTimersByTime(500);
         });
-        const opened = createdTerminals[0];
+        const opened = createdTerminals[0] as unknown as XtermTerminal;
         expect(WebglAddon).not.toHaveBeenCalled();
         expect(opened.dispose).not.toHaveBeenCalled();
         await act(async () => {
-          resize[0](800);
+          resize.width(800);
           vi.advanceTimersByTime(1);
         });
         expect(WebglAddon).toHaveBeenCalledTimes(1);
@@ -11591,7 +11602,84 @@ describe("TerminalView", () => {
         expect(opened.dispose).not.toHaveBeenCalled();
         expect(mockCreateTerminalSession).toHaveBeenCalledTimes(1);
       } finally {
-        globalThis.ResizeObserver = original;
+        resize.restore();
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["같은 크기", false],
+      ["다른 폭", true],
+      ["미완료 resize", true],
+      ["숨은 동안 글꼴 변경", true],
+      ["원격 제어 반환", true],
+      ["다른 격자", true],
+    ] as const)("WebGL 회수 후 복귀 시 %s의 격자 조정을 구분한다", async (scenario, refit) => {
+      vi.useFakeTimers();
+      const resize = controlResize();
+      const pool = new TerminalWebglPool(1);
+      const register = vi
+        .spyOn(terminalWebglPool, "register")
+        .mockImplementation(pool.register.bind(pool));
+      const paneId = "pane-reclaimed-fit";
+      try {
+        render(
+          <TerminalView
+            instanceId="t-reclaimed-fit"
+            paneId={paneId}
+            profile="PowerShell"
+            syncGroup="g"
+          />,
+        );
+        await act(async () => {
+          resize.width(700);
+          vi.advanceTimersByTime(10);
+        });
+        const terminal = createdTerminals[0] as unknown as XtermTerminal;
+        const addon = vi.mocked(WebglAddon).mock.results[0].value as WebglAddon;
+        // gutter를 뺀 800px에서 WebGL은 8px, DOM은 8.2px의 셀 폭을 사용한다.
+        mockProposeDimensions.mockReturnValue({ cols: 100, rows: 24 });
+        mockFit.mockImplementation(() => {
+          const { cols, rows } = mockProposeDimensions();
+          terminal.resize(cols, rows);
+        });
+        await act(async () => {
+          resize.width(814);
+          vi.advanceTimersByTime(300);
+        });
+        expect(terminal.cols).toBe(100);
+        const width = scenario === "미완료 resize" ? 815 : 814;
+        await act(async () => {
+          if (scenario === "미완료 resize") resize.width(width);
+          resize.width(0);
+          pool.register({ loadAddon: vi.fn() } as unknown as XtermTerminal, () => true);
+          vi.advanceTimersByTime(1_001);
+        });
+        expect(addon.dispose).toHaveBeenCalledTimes(1);
+        if (scenario === "숨은 동안 글꼴 변경") {
+          act(() => useOverridesStore.getState().setViewOverride(paneId, { fontSize: 22 }));
+        }
+        if (scenario === "원격 제어 반환") {
+          act(() => capturedRemoteControlChanged?.({ active: true }));
+          act(() => capturedRemoteControlChanged?.({ active: false }));
+        }
+        if (scenario === "다른 격자") terminal.resize(99, 24);
+        mockProposeDimensions.mockReturnValue({ cols: 97, rows: 24 });
+        mockResizeTerminal.mockClear();
+        mockClearTextureAtlas.mockClear();
+        mockFit.mockClear();
+        await act(async () => {
+          resize.width(scenario === "다른 폭" ? 810 : width);
+          vi.advanceTimersByTime(300);
+        });
+        expect(mockClearTextureAtlas).toHaveBeenCalled();
+        expect(terminal.cols).toBe(refit ? 97 : 100);
+        expect(mockFit).toHaveBeenCalledTimes(refit ? 1 : 0);
+        if (!refit) expect(mockResizeTerminal).not.toHaveBeenCalled();
+      } finally {
+        mockFit.mockReset();
+        register.mockRestore();
+        resize.restore();
         vi.useRealTimers();
       }
     });
