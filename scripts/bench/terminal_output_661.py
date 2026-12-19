@@ -454,6 +454,10 @@ def screenshot_samples_succeeded(samples: list[dict[str, Any]]) -> bool:
     )
 
 
+def screenshot_acceptance(samples: list[dict[str, Any]], enabled: bool) -> dict[str, bool]:
+    return {"screenshotSucceeded": screenshot_samples_succeeded(samples)} if enabled else {}
+
+
 def control_latency_summary(samples: list[dict[str, Any]], key: str) -> dict[str, Any]:
     return latency_summary(
         [
@@ -572,6 +576,48 @@ def pipeline_counters_unchanged(
     )
 
 
+def renderer_private_bytes(app) -> int:
+    total = sum(
+        process.memory_info().private
+        for process in app.children(recursive=True)
+        if process.name().lower() == "msedgewebview2.exe"
+        and "--type=renderer" in process.cmdline()
+    )
+    if not total:
+        raise BenchmarkError("dev WebView2 renderer not found")
+    return total
+
+
+def parser_timings(
+    initial: dict[str, dict[str, Any]],
+    final: dict[str, dict[str, Any]],
+    hot_terminals: list[str],
+) -> dict[str, Any]:
+    def timing(lane: str) -> dict[str, Any] | None:
+        count = 0
+        total_ms = maximum_ms = 0.0
+        for terminal_id in hot_terminals:
+            try:
+                start, end = initial[terminal_id], final[terminal_id]
+                calls = end[lane + "Count"] - start[lane + "Count"]
+                elapsed = end[lane + "TotalMs"] - start[lane + "TotalMs"]
+                maximum_ms = max(maximum_ms, end[lane + "MaxMs"])
+            except KeyError:
+                return None  # Older dev builds do not report these timings.
+            if calls <= 0 or elapsed < 0:
+                return None
+            count += calls
+            total_ms += elapsed
+        return {
+            "count": count,
+            "totalMs": round(total_ms, 3),
+            "meanMs": round(total_ms / count, 3),
+            "sessionMaxMs": round(maximum_ms, 3),
+        }
+
+    return {lane: timing(lane) for lane in ("visibleWait", "checkpointWait", "workerRoundTrip")}
+
+
 def longest_backlog_service_gaps(
     samples: list[dict[str, Any]], terminal_ids: list[str]
 ) -> dict[str, float]:
@@ -607,6 +653,13 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
     expected_worktree = Path(args.expected_worktree).resolve()
     identity = assert_dev_identity(expected_worktree)
     harness = harness_identity()
+    app = None
+    if args.renderer_memory:
+        try:
+            import psutil
+        except ImportError as error:
+            raise BenchmarkError("--renderer-memory requires psutil") from error
+        app = psutil.Process(identity["pid"])
     runtime_profile = runtime_profile_facts()
     resources.failure_context = {
         "appIdentity": identity,
@@ -701,6 +754,7 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
     }
 
     stop = threading.Event()
+    flood_done = threading.Event()
     frontier_probe_finished = threading.Event()
     diagnostics_samples: list[dict[str, Any]] = []
     bridge_samples: list[dict[str, Any]] = []
@@ -742,13 +796,15 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
             stop.wait(0.2)
 
     def control_probe() -> None:
-        for probe_index in range(5):
-            stop.wait(0.5 if probe_index == 0 else 0.75)
-            if stop.is_set():
+        probe_index = 0
+        while args.no_screenshot or probe_index < 5:
+            delay = 0.25 if args.no_screenshot else (0.5 if probe_index == 0 else 0.75)
+            if flood_done.wait(delay) or stop.is_set():
                 return
             write_sample = None
             try:
                 marker = f"CONTROL-{run_id}-{probe_index}"
+                probe_index += 1
                 started = time.monotonic()
                 write_sample = timed_request(
                     "POST",
@@ -960,14 +1016,18 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
         finally:
             frontier_probe_finished.set()
 
+    memory = {"armed": renderer_private_bytes(app)} if app is not None else None
+    if args.no_screenshot:
+        final_barrier.write_text("go", encoding="utf-8")
     flood_started = time.monotonic()
     worker_targets = [
         ("diagnostics", diagnostics_loop),
         ("bridge", bridge_loop),
         ("control", control_probe),
-        ("screenshot", screenshot_probe),
         ("checkpoint-catchup", frontier_catchup_probe),
     ]
+    if not args.no_screenshot:
+        worker_targets.append(("screenshot", screenshot_probe))
     workers = [
         threading.Thread(
             name=f"bench-661-{name}",
@@ -996,6 +1056,8 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
             missing = sorted(set(hot_terminals) - set(completed_at))
             raise BenchmarkError(f"flood timed out; missing FINAL for {missing}")
 
+        if args.no_screenshot:
+            flood_done.set()
         unfinished_probes = wait_for_worker_completion(finite_workers, timeout=20.0)
         if unfinished_probes:
             raise BenchmarkError(
@@ -1008,6 +1070,8 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
             timeout=30.0,
         )
         frontiers_settled_at = time.monotonic()
+        if memory is not None:
+            memory["settled"] = renderer_private_bytes(app)
         final_buffer_text = {
             terminal_id: buffer_logical_text(terminal_id) for terminal_id in hot_terminals
         }
@@ -1022,6 +1086,7 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
         }
     finally:
         stop.set()
+        flood_done.set()
         for worker in started_workers:
             worker.join(timeout=8.0)
         resources.failure_context["workersAliveAfterJoin"] = [
@@ -1072,7 +1137,7 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
         )
         and bridge_timeout_delta == 0,
         "diagnosticsHadNoErrors": request_samples_succeeded(diagnostics_samples),
-        "screenshotSucceeded": screenshot_samples_succeeded(screenshot_samples),
+        **screenshot_acceptance(screenshot_samples, enabled=not args.no_screenshot),
         "automationControlEchoSucceeded": control_ok,
         "frontendReportAgeUnder5s": max_frontend_report_age_ms is not None
         and max_frontend_report_age_ms < MAX_INTERACTIVE_LATENCY_MS,
@@ -1105,14 +1170,17 @@ def run(args: argparse.Namespace, resources: BenchmarkResources) -> dict[str, An
         "harnessIdentity": harness,
         "scenario": args.scenario,
         "hotPanes": args.hot_panes,
+        "rendererPrivateBytes": memory,
+        "parserTimings": parser_timings(initial_pipeline, pipeline, hot_terminals),
         "controlTerminal": control_terminal,
         "linesPerHotPane": args.lines,
         "flushEvery": args.flush_every,
         "catchupMinBacklogBytes": args.catchup_min_backlog_bytes,
         "probeSchedule": {
             "checkpointCatchupStartsAfterMs": 500,
-            "screenshotStartsAfter": "checkpoint-catchup",
-            "screenshotRequiresActiveFlood": {
+            "screenshotEnabled": not args.no_screenshot,
+            "screenshotStartsAfter": None if args.no_screenshot else "checkpoint-catchup",
+            "screenshotRequiresActiveFlood": None if args.no_screenshot else {
                 "minimumBackendAndCaptureParserBacklogBytesPerHotPane": (
                     args.catchup_min_backlog_bytes
                 ),
@@ -1210,7 +1278,11 @@ def main() -> int:
     parser.add_argument("--expected-worktree", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--scenario", choices=["active", "background"], default="background")
-    parser.add_argument("--hot-panes", type=int, choices=[2, 4, 7, 8], required=True)
+    parser.add_argument("--hot-panes", type=int, choices=[2, 4, 7, 8, 16], required=True)
+    parser.add_argument("--no-screenshot", action="store_true",
+                        help="skip capture and repeat the control probe every 250ms until FINAL")
+    parser.add_argument("--renderer-memory", action="store_true",
+                        help="record WebView2 renderer private bytes before/after (requires psutil)")
     parser.add_argument("--lines", type=int, default=150_000)
     parser.add_argument("--flush-every", type=int, default=256)
     parser.add_argument(

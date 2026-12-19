@@ -95,10 +95,25 @@ python scripts/bench/terminal_output_661.py \
   --hot-panes 4 --scenario background --lines 150000 --flush-every 256 --cleanup
 ```
 
-- `terminal_output_661.py` — Automation API 로 workspace/pane 을 세우고 플러드를 구동한 뒤 catch-up·인터랙티브 입력 지연·스크린샷 지연을 JSON 으로 뽑는다. `--hot-panes` 는 2/4/7/8, `--scenario` 는 `active|background`.
+- `terminal_output_661.py` — Automation API 로 workspace/pane 을 세우고 플러드를 구동한 뒤 catch-up·인터랙티브 입력 지연·스크린샷 지연을 JSON 으로 뽑는다. `--hot-panes` 는 2/4/7/8/16, `--scenario` 는 `active|background`.
 - `terminal-output-flood.ps1` — 실제 부하 생성기. `ARMED-` 를 찍고 barrier 파일을 기다렸다가 결정적 라인(`L%06d-runId-termId-…`)을 쏟는다. **barrier 로 pane 시작을 정렬**하기 때문에 동시성이 재현된다.
 - `test_terminal_output_661.py` — 하네스 자체의 유닛 테스트. 하네스를 고치면 여기부터 돌린다.
 - 포트는 dev(19281) 고정이며 discovery 파일의 실사용 경로를 건드리지 않는다(§1 · [`AGENTS.md`](../AGENTS.md) 포트 규칙). 계약은 [ADR-0097](adr/0097-transport-lossless-presentation-lossy-ownership.md).
+
+### 파서 대기 비교 (#1359)
+
+Windows dev에서 §4.7처럼 StrictMode를 끄고 실행한다. 앱과 하네스 모두 소스 변경이 없는 커밋을 사용한다. 결과는 작업 트리 밖이나 무시된 경로에 쓴다.
+
+```bash
+python scripts/bench/terminal_output_661.py \
+  --expected-worktree . --output .tmp/active16.json --run-id a00000001 \
+  --hot-panes 16 --scenario active --lines 60000 --flush-every 256 \
+  --no-screenshot --renderer-memory --cleanup
+```
+
+- 같은 길이의 고유한 `--run-id`로 8칸과 16칸, 전경과 배경을 비교한다. 실행 ID는 출력 바이트 수에 영향을 준다. `--no-screenshot`은 캡처와 그 종료 대기를 생략하고 마지막 FINAL 관측까지 제어 입력을 250ms 간격으로 반복한다. 이 경우 `acceptance`에 캡처 판정이 없다. 기본 캡처 포함 벤치도 별도로 돌린다.
+- JSON `summary`의 `longestBacklogServiceGapMs`는 약 100ms 간격으로 관측한 칸별 적체 중 ACK 정체 시간이다. `controlXtermEcho`의 p50·p95와 `aggregateLinesPerSecond`도 함께 비교한다. `--renderer-memory`는 Python `psutil`이 필요하며 `rendererPrivateBytes`에 해당 dev 앱의 WebView2 렌더러 전용 메모리 합계를 시작 직전과 파싱 완료 후에 기록한다.
+- `parserTimings`는 출력 칸의 화면·체크포인트 파싱 차례 대기와 Worker 왕복을 구분한다. 횟수와 누적 시간은 시작 전 값을 뺀 뒤 합산하고 평균은 호출 횟수로 가중한다. `sessionMaxMs`는 준비 단계도 포함한다. 계측값이 없는 항목은 `null`이다.
 
 ## 4.7. PTY 수명은 StrictMode 없이 잰다
 
