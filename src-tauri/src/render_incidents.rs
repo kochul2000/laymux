@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::frontend_health::{epoch_millis, FrontendHealthState, RenderSummary};
+#[cfg(any(windows, test))]
 use crate::webview_recovery::{FailureKind, FailureReason};
 
 const FILE_NAME: &str = "render-incidents.json";
@@ -38,6 +39,7 @@ enum Event {
         unparsed_bytes: Option<u64>,
         last_parsed_at_ms: Option<u64>,
     },
+    #[cfg(any(windows, test))]
     WebView2 {
         kind: FailureKind,
         reason: Option<FailureReason>,
