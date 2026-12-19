@@ -22,6 +22,7 @@ import {
   isTerminalScrolledUp,
 } from "@/lib/terminal-view-runtime";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { terminalRenderMetrics } from "@/lib/terminal-render-metrics";
 import { useTerminalStore } from "@/stores/terminal-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useOverridesStore } from "@/stores/overrides-store";
@@ -523,7 +524,7 @@ vi.mock("@/lib/indented-link-provider", async () => ({
 }));
 
 vi.mock("@xterm/addon-webgl", () => {
-  const WebglAddon = vi.fn().mockImplementation(() => {
+  const WebglAddon = vi.fn().mockImplementation(function () {
     webglInitTimes.push(Date.now());
     return {
       dispose: vi.fn(),
@@ -11558,6 +11559,35 @@ describe("TerminalView", () => {
   });
 
   describe("WebGL stagger", () => {
+    it("버블링하지 않는 캔버스 손실을 즉시 세며 복구·지연 알림·언마운트는 제외한다", async () => {
+      const before = terminalRenderMetrics().webglLosses60s;
+      const { unmount } = render(
+        <TerminalView instanceId="t-loss" profile="PowerShell" syncGroup="g" />,
+      );
+      await act(async () => {
+        await vi.waitFor(() => expect(WebglAddon).toHaveBeenCalledTimes(1));
+      });
+      const addon = vi.mocked(WebglAddon).mock.results[0].value as WebglAddon;
+      const host = screen.getByTestId("terminal-xterm-host-t-loss");
+      const canvas = host.appendChild(document.createElement("canvas"));
+      const loseContext = () => canvas.dispatchEvent(new Event("webglcontextlost"));
+
+      loseContext();
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(terminalRenderMetrics().webglLosses60s).toBe(before + 1);
+      expect(addon.dispose).not.toHaveBeenCalled();
+
+      loseContext();
+      vi.mocked(addon.onContextLoss).mock.calls[0][0]();
+      expect(addon.dispose).toHaveBeenCalledTimes(1);
+      expect(terminalRenderMetrics().webglLosses60s).toBe(before + 2);
+
+      unmount();
+      host.appendChild(canvas);
+      loseContext();
+      expect(terminalRenderMetrics().webglLosses60s).toBe(before + 2);
+    });
+
     it("reserves later reveal waves after the last scheduled slot", () => {
       _resetWebglStagger();
       expect(_reserveWebglInitDelay(0)).toBe(0);
@@ -11658,8 +11688,9 @@ describe("TerminalView", () => {
       });
 
       expect(WebglAddon).toHaveBeenCalledTimes(5);
-      const gaps = webglInitTimes.slice(1).map((time, i) => time - webglInitTimes[i]);
-      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(150);
+      // 가짜 시계는 ResizeObserver 안의 첫 0ms 타이머를 다음 tick(1ms)에 실행한다.
+      // 나머지 예약은 0ms를 기준으로 150ms 간격을 유지해야 한다.
+      expect(webglInitTimes).toEqual([1, 150, 300, 450, 600]);
 
       vi.useRealTimers();
     });
@@ -13143,7 +13174,7 @@ describe("TerminalView desktop input composer", () => {
       terminalId,
       7,
       "lease-v3",
-      "surface_unavailable",
+      "surface_disposed",
     );
     expect(allTerminalOutputV3Diagnostics()[terminalId]).toBeUndefined();
     resolveHold(true);

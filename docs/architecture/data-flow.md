@@ -638,6 +638,12 @@ receipt·hold·close는 모두 `(terminal id,generation,lease token,envelope id,
 
 contract violation, receipt/grant/progress expiry, control orphan cap 또는 surface unavailable은 `healthy | backpressured | failStopped` backend 상태와 reason, generation/token, ring/delivery/parsed bounds로 남고 pane readiness를 false로 만든다. mount-local lifecycle owner가 `unavailable`을 확정하면 current generation/token과 허용 reason만 `fail_stop_terminal_output_surface`로 backend SoT에 게시한다. stale identity는 상태를 바꾸지 않고 `false`, 잘못된 reason은 오류다. backend가 receipt/grant/progress/identity 실패를 먼저 확정한 경우에도 같은 delivery close owner가 `terminal-output-fail-stopped`를 camelCase `{terminalId,generation,leaseToken,reason}`로 정확히 한 번 emit한다. UI는 pane 상단의 지속 경고 바로 명시적인 “output stopped” 상태와 typed reason을 표시하며 자동 screen reset, snapshot replay, replacement attach로 숨기지 않는다. 출력 실패 세대 안에서는 reset/replay를 하지 않는다. 데몬 PTY에는 아래의 새 출력 세대 재연결을 허용한다([ADR-0346](../adr/0346-preserve-daemon-session-on-output-reconnect.md)). 빨간색 재시작 버튼은 기존 fresh-terminal 경로로 현재 CWD를 우선 보존해 새 자식을 만들고, 실행 중인 작업과 터미널 내용이 보존되지 않음을 경고한다. 이 fail-stop은 transport/credit 경계이고 authoritative protocol/ring 기록 자체가 실패한 경우에는 ADR-0088의 generation teardown을 따른다.
 
+**복구 전 진단([ADR-0397](../adr/0397-render-incident-history.md)).** Rust GUI는 세대당 첫 fail-stop 알림을 보내기 전 그 세대의 delivery 관측값을 캡처한다. 미처리 바이트는 큐 정리 뒤에도 남는 `observed_seq - parsed_seq`이고, 마지막 파싱 진행 시각은 parsed ACK가 전진할 때만 바뀐다. 유휴·일시적 적체·정상 retire는 사건을 만들지 않는다. 화면 해제가 최초 원인이면 내부 IPC의 `surfaceDisposed: true` 표시로 해당 종료를 구분해 로컬 기록만 생략한다. 기존 fail-stop·`surface_unavailable` 알림은 유지하며 앞서 발생한 실제 실패를 해제 사유로 덮지 않는다. Windows에서는 §13.9의 메인 WebView2 무응답·종료 등 ProcessFailed도 종류별로 구분하며 특정 터미널 세대를 추정하지 않는다.
+
+공통 기록은 사건 시각과 사유 코드, 마지막 UI 보고 경과 시간·마운트된 TerminalView 수·그중 양쪽 크기가 양수인 수·보고 시점 최근 60초 WebGL 컨텍스트 손실 수를 담는다. TerminalView는 xterm 호스트의 캡처 단계에서 캔버스의 비버블링 `webglcontextlost`를 발생 즉시 한 번 센다. 3초 안에 복구된 손실도 포함하며 xterm의 지연된 `onContextLoss`는 기존 애드온 해제만 수행한다. 언마운트 시 캡처 리스너를 제거한다.
+
+시각은 Unix ms이며 미관측은 `null`이다. 원문·명령·제목·경로·토큰·자유 텍스트를 저장하지 않는다. GUI의 단일 기록 스레드가 설정 캐시의 `render-incidents.json`을 임시 파일과 rename으로 교체한다. 오래된 순서의 JSON 배열에 최신 32건·8 KiB까지 남긴다. 큐 포화·파일 실패·기록 직전 종료로 누락될 수 있다. UI 응답이나 파일 쓰기를 기다리지 않으며 경고·복구·재시작 예산에 관여하지 않는다.
+
 production v3 lease의 parsed ACK 검증 실패는 구 v2 prefix ACK로 보간하지 않고 identity fail-stop한다. v2-only backend처럼 v3 delivery worker가 시작되지 않은 compatibility lease만 legacy ring prefix ACK를 사용할 수 있다. receipt는 delivery ownership 수락 뒤 flow projection까지 하나의 terminal result를 가진다. 두 번째 projection이 실패하면 그 오류를 exact receipt identity에 보존하고 delivery를 fail-stop하며, 이후 같은 payload retry도 성공 duplicate가 아니라 최초와 같은 오류를 반환한다.
 
 파이프라인 비용은 `terminal-output-pipeline-metrics.ts`의 terminal별 카운터로 센다(`deltaEvents`·`deltaBytes`·`segmentsIn`·`writeRequests`·`xtermWrites`·`xtermWriteBytes`·`writeQueueMaxDepth`·`writeQueueMaxBytes`·`writeBatchMaxParts`·`writeBackpressure`·`writeCallback*Failures`·`writeSubmitMaxMs`·`xtermParseMaxMs`·`checkpointApplies`·`fits`·`fitDeferredMaxMs`·`atlasRebuilds`·`attaches`·`attachReplayBytes`). callback failure 묶음은 전체와 source(`live`/`replay`), stage(`metrics`/`monitor`/`consumer`/`refresh`/`drain`/`unknown`)를 각각 센다. 이 값은 진단 전용이고 수명은 백엔드 세션 하나다. 읽는 곳은 `GET /api/v1/diagnostics/frontend`이며, 그 경로는 프론트를 경유하지 않으므로 **메인 스레드가 멈춰 있는 동안에도 답한다**([api-contracts.md §12](api-contracts.md)). `writeRequests / xtermWrites`와 `writeBatchMaxParts`가 visible batching 효과, queue depth/bytes와 submit/parse max가 stall 위치, `writeBackpressure`가 미수락 batch 재시도, `writeCallback*Failures`가 accepted byte 뒤 embedder 완료 실패, `attachReplayBytes`/`attaches`가 "레이아웃 변경이 snapshot replay를 유발하는가"의 직접 반증, `fitDeferredMaxMs`가 정확성 gate 뒤에서 fit이 기다린 시간이다.
@@ -1975,6 +1981,7 @@ WebView가 UI 전체이므로, WebView2 browser나 main frame renderer가 죽으
 [ProcessFailed, UI 스레드] args(kind·Reason·ExitCode·ProcessDescription·FailureSourceModulePath) 읽기
     │  frontend 침묵 = now − 마지막 health report 도착(없으면 구독 시작) (ADR-0080 report 시각)
     │  assess(kind, 침묵) → Record | Wait | Recover | Ignore,  tracing 기록
+    │  Ignore 이외의 사건은 §8.8 로컬 진단에 제출 (복구 결정과 독립)
     ▼ Recover (세션 로그오프·종료 중이면 중단)
 [worker] claim_restart(cache/webview-recovery.json)
     ├─ Granted(기록 완료) → 인계(인계 표시 → title 선택 → terminate_child_processes → title 저장)

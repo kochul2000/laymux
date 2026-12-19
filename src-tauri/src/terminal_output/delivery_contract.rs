@@ -46,6 +46,7 @@ pub enum TerminalOutputDeliveryCloseReason {
     DesktopSnapshotIncomplete,
     IdentityConflict,
     SurfaceUnavailable,
+    SurfaceDisposed,
     ControlOrphanCap,
     ContractViolation(String),
     WorkerPanicked,

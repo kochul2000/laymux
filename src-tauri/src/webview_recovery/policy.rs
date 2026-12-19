@@ -9,7 +9,7 @@ use crate::constants::{
 
 /// `COREWEBVIEW2_PROCESS_FAILED_KIND`, mirrored so the policy needs no Windows
 /// bindings. The Windows subscription checks the values against the SDK.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FailureKind {
     BrowserProcessExited,
     RenderProcessExited,
@@ -53,7 +53,7 @@ impl FailureKind {
 
 /// `COREWEBVIEW2_PROCESS_FAILED_REASON`. Logged and shown; the policy does not
 /// branch on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FailureReason {
     Unexpected,
     Unresponsive,

@@ -36,6 +36,16 @@ impl TerminalOutputSession {
         self.generation
     }
 
+    /// close에서 비운 pending 큐 대신 같은 세대의 수신·파싱 경계를 읽는다.
+    pub(crate) fn render_progress(&self) -> (Option<u64>, Option<u64>) {
+        self.desktop_delivery
+            .inner
+            .closed_progress
+            .get()
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn protocol_gate(&self) -> TerminalProtocolGate {
         Arc::clone(&self.protocol)
     }

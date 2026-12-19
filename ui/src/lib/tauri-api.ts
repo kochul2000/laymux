@@ -326,7 +326,8 @@ export async function closeTerminalOutputContinuation(
   });
 }
 
-export type TerminalOutputSurfaceFailStopReason = "surface_unavailable" | "control_orphan_cap";
+export type TerminalOutputSurfaceFailStopReason =
+  "surface_unavailable" | "control_orphan_cap" | "surface_disposed";
 
 export interface TerminalOutputSurfaceFailStoppedPayload {
   terminalId: string;
@@ -344,6 +345,15 @@ export async function failStopTerminalOutputSurface(
   token: string,
   reason: TerminalOutputSurfaceFailStopReason,
 ): Promise<boolean> {
+  if (reason === "surface_disposed") {
+    return invoke("fail_stop_terminal_output_surface", {
+      id,
+      generation,
+      token,
+      reason: "surface_unavailable",
+      surfaceDisposed: true,
+    });
+  }
   return invoke("fail_stop_terminal_output_surface", { id, generation, token, reason });
 }
 

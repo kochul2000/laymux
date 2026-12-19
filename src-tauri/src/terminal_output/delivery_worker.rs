@@ -386,6 +386,13 @@ pub(super) fn publish_close(inner: &DeliveryInner, reason: TerminalOutputDeliver
             return;
         }
         state.closed = true;
+        // 대기열 정리나 늦게 도착한 ACK가 최초 실패 직전의 관측값을 지우지 않게 한다.
+        if !inner.state.is_poisoned() {
+            let _ = inner.closed_progress.set((
+                state.observed_seq.checked_sub(state.parsed_seq),
+                state.last_parsed_at_ms,
+            ));
+        }
         state.close_reason = Some(reason.clone());
         state.pending.clear();
         state.pending_bytes = 0;

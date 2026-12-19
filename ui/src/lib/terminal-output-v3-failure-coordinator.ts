@@ -58,7 +58,8 @@ export class TerminalOutputV3FailureCoordinator {
     if (this.reportStarted) return;
     const identity = this.identity;
     if (!identity) {
-      this.pendingLocalReason = reason;
+      // 뒤늦은 화면 정리가 먼저 발생한 실제 실패를 덮지 않도록 한다.
+      this.pendingLocalReason ??= reason;
       return;
     }
     this.reportStarted = true;
@@ -100,6 +101,7 @@ export class TerminalOutputV3FailureCoordinator {
 export function normalizeTerminalOutputSurfaceFailStopReason(
   reason: string,
 ): TerminalOutputSurfaceFailStopReason {
+  if (reason === "surface_disposed") return reason;
   return reason === "control_orphan_cap" || reason.endsWith(":control_orphan_cap")
     ? "control_orphan_cap"
     : "surface_unavailable";

@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::delivery_contract::*;
@@ -29,6 +29,7 @@ pub(super) struct DeliveryState {
     pub(super) next_envelope_id: u64,
     pub(super) observed_seq: u64,
     pub(super) parsed_seq: u64,
+    pub(super) last_parsed_at_ms: Option<u64>,
     pub(super) pending: VecDeque<(TerminalOutputDelta, Instant)>,
     pub(super) pending_bytes: usize,
     pub(super) in_flight: Option<InFlightEnvelope>,
@@ -42,6 +43,8 @@ pub(super) struct DeliveryInner {
     pub(super) terminal_id: String,
     pub(super) generation: u64,
     pub(super) state: Mutex<DeliveryState>,
+    /// ADR-0397. 첫 close 시점의 미처리 바이트와 마지막 파싱 진행 시각.
+    pub(super) closed_progress: OnceLock<(Option<u64>, Option<u64>)>,
     pub(super) changed: Condvar,
     pub(super) receipt_timeout: Duration,
     pub(super) continuation_timeout: Duration,
@@ -80,6 +83,7 @@ impl DesktopOutputDelivery {
                 terminal_id,
                 generation,
                 state: Mutex::new(DeliveryState::default()),
+                closed_progress: OnceLock::new(),
                 changed: Condvar::new(),
                 receipt_timeout,
                 continuation_timeout,
@@ -360,6 +364,7 @@ impl DesktopOutputDelivery {
         }
         if seq > state.parsed_seq {
             state.parsed_seq = seq;
+            state.last_parsed_at_ms = Some(crate::frontend_health::epoch_millis());
             if let Some(lease) = state.lease.as_mut() {
                 if lease.grant_id.is_some() {
                     lease.grant_expires_at = Some(Instant::now() + self.inner.continuation_timeout);

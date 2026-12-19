@@ -42,6 +42,36 @@ fn identity(envelope: &TerminalOutputDeltaEnvelopeV3) -> TerminalOutputEnvelopeI
 }
 
 #[test]
+fn output_incident_keeps_unparsed_bytes_and_only_real_ack_progress_after_close() {
+    let (session, _rx) = live_session();
+    session.record_desktop_output(b"boot").unwrap();
+    let attached = session.attach_desktop(32, 32).unwrap();
+    let token = attached.flow_control.token;
+    assert_eq!(session.render_progress(), (None, None));
+    assert!(session.acknowledge_desktop_output(1, &token, 3).unwrap());
+    let before = session
+        .desktop_delivery
+        .inner
+        .state
+        .lock()
+        .unwrap()
+        .last_parsed_at_ms;
+    assert!(before.is_some());
+    std::thread::sleep(Duration::from_millis(5));
+    for seq in [3, 2] {
+        assert!(session.acknowledge_desktop_output(1, &token, seq).unwrap());
+    }
+    session.record_desktop_output(b"tail").unwrap();
+    session
+        .fail_stop_desktop_surface(1, &token, "surface_unavailable")
+        .unwrap();
+    assert_eq!(session.render_progress(), (Some(5), before));
+    let _ = session.acknowledge_desktop_output(1, &token, 8);
+    assert_eq!(session.render_progress(), (Some(5), before));
+    session.retire(false).unwrap();
+}
+
+#[test]
 fn session_attach_and_controls_project_closing_envelope_to_the_opener_grant() {
     let (session, rx) = live_session();
     session.record_desktop_output(b"boot").unwrap();

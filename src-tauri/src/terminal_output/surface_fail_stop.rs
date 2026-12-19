@@ -10,7 +10,17 @@ impl TerminalOutputSession {
         token: &str,
         reason: &str,
     ) -> Result<bool, String> {
-        let close_reason = parse_surface_fail_stop_reason(reason)?;
+        self.fail_stop_surface(generation, token, reason, false)
+    }
+
+    pub(super) fn fail_stop_surface(
+        &self,
+        generation: u64,
+        token: &str,
+        reason: &str,
+        surface_disposed: bool,
+    ) -> Result<bool, String> {
+        let close_reason = parse_surface_fail_stop_reason(reason, surface_disposed)?;
         if generation != self.generation {
             return Ok(false);
         }
@@ -24,8 +34,12 @@ impl TerminalOutputSession {
 }
 fn parse_surface_fail_stop_reason(
     reason: &str,
+    surface_disposed: bool,
 ) -> Result<TerminalOutputDeliveryCloseReason, String> {
     match reason {
+        "surface_unavailable" if surface_disposed => {
+            Ok(TerminalOutputDeliveryCloseReason::SurfaceDisposed)
+        }
         "surface_unavailable" => Ok(TerminalOutputDeliveryCloseReason::SurfaceUnavailable),
         "control_orphan_cap" => Ok(TerminalOutputDeliveryCloseReason::ControlOrphanCap),
         _ => Err("invalid terminal output surface fail-stop reason".into()),

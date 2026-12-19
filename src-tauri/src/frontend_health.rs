@@ -55,8 +55,25 @@ pub struct FrontendHealthState {
     request_timeouts: AtomicU64,
     /// Requests where the oneshot was dropped without a response.
     request_disconnects: AtomicU64,
-    /// The last report pushed by the frontend, verbatim, plus when it landed.
-    last_report: Mutex<Option<(u64, serde_json::Value)>>,
+    last_report: Mutex<Option<LastReport>>,
+}
+
+#[derive(Debug)]
+struct LastReport {
+    at_ms: u64,
+    report: serde_json::Value,
+    render: RenderSummary,
+}
+
+/// ADR-0397. 사건 기록에는 자유 텍스트나 식별자를 받을 수 없다.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RenderSummary {
+    last_report_age_ms: Option<u64>,
+    terminals: Option<u64>,
+    visible_terminals: Option<u64>,
+    #[serde(rename = "webglLosses60s")]
+    webgl_losses_60s: Option<u64>,
 }
 
 impl FrontendHealthState {
@@ -86,24 +103,54 @@ impl FrontendHealthState {
     ///
     /// A poisoned lock is surfaced to the command caller instead of making a
     /// failed write look like a healthy-but-stalled frontend.
-    pub fn store_report(&self, report: serde_json::Value) -> Result<(), AppError> {
+    pub fn store_report(&self, mut report: serde_json::Value) -> Result<(), AppError> {
+        let counts = report
+            .as_object_mut()
+            .and_then(|fields| fields.remove("render"))
+            .unwrap_or_default();
+        let render = RenderSummary {
+            terminals: counts["terminals"].as_u64(),
+            visible_terminals: counts["visibleTerminals"].as_u64(),
+            webgl_losses_60s: counts["webglLosses60s"].as_u64(),
+            last_report_age_ms: None,
+        };
         let mut slot = self.last_report.lock_or_err()?;
-        *slot = Some((epoch_millis(), report));
+        *slot = Some(LastReport {
+            at_ms: epoch_millis(),
+            report,
+            render,
+        });
         Ok(())
+    }
+
+    /// 진단만을 위한 비차단 읽기. 경합·poison은 미관측이며 복구 판단에 사용하지 않는다.
+    pub(crate) fn render_summary(&self, now_ms: u64) -> RenderSummary {
+        let Ok(slot) = self.last_report.try_lock() else {
+            return RenderSummary::default();
+        };
+        slot.as_ref()
+            .map_or_else(RenderSummary::default, |last| RenderSummary {
+                last_report_age_ms: Some(now_ms.saturating_sub(last.at_ms)),
+                ..last.render
+            })
     }
 
     /// When the last report landed (wall clock), `None` before the first.
     /// The WebView hang recovery reads it as how long the frontend's main
     /// thread has been stuck (ADR-0336).
     pub fn last_report_at_ms(&self) -> Result<Option<u64>, AppError> {
-        Ok(self.last_report.lock_or_err()?.as_ref().map(|(at, _)| *at))
+        Ok(self
+            .last_report
+            .lock_or_err()?
+            .as_ref()
+            .map(|last| last.at_ms))
     }
 
     pub fn snapshot(&self) -> Result<serde_json::Value, AppError> {
         let now = epoch_millis();
         let slot = self.last_report.lock_or_err()?;
         let (received_at_ms, report) = match slot.as_ref() {
-            Some((at, value)) => (Some(*at), Some(value.clone())),
+            Some(last) => (Some(last.at_ms), Some(last.report.clone())),
             None => (None, None),
         };
         Ok(serde_json::json!({
@@ -128,6 +175,36 @@ impl FrontendHealthState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incident_summary_is_private_and_keeps_missing_or_stale_values_distinct() {
+        let state = FrontendHealthState::default();
+        assert_eq!(state.render_summary(17), RenderSummary::default());
+        state
+            .store_report(serde_json::json!({
+                "render": { "terminals": 42, "visibleTerminals": 0, "webglLosses60s": "secret" },
+                "bridge": {"responsesSent": 1}
+            }))
+            .unwrap();
+        let at = state.last_report_at_ms().unwrap().unwrap();
+        assert_eq!(
+            state.render_summary(at + 123_456),
+            RenderSummary {
+                last_report_age_ms: Some(123_456),
+                terminals: Some(42),
+                visible_terminals: Some(0),
+                webgl_losses_60s: None,
+            }
+        );
+        assert_eq!(
+            state.snapshot().unwrap()["frontend"],
+            serde_json::json!({
+                "bridge": {"responsesSent": 1}
+            })
+        );
+        let _busy = state.last_report.lock().unwrap();
+        assert_eq!(state.render_summary(at), RenderSummary::default());
+    }
 
     #[test]
     fn snapshot_reports_no_frontend_before_the_first_report() {

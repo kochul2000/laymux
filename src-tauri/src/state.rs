@@ -226,6 +226,8 @@ pub struct AppState {
     /// own `Mutex`/atomics participate in no ordering with the locks above
     /// because nothing reads it while holding another AppState lock.
     pub frontend_health: Arc<crate::frontend_health::FrontendHealthState>,
+    /// ADR-0397. GUI setup에서만 활성화하고 테스트 상태는 디스크에 쓰지 않는다.
+    pub(crate) render_incidents: crate::render_incidents::Recorder,
     /// Claude usage probes. Owns headless `claude` PTYs that are deliberately
     /// absent from `terminals`, keyed by `CLAUDE_CONFIG_DIR` (ADR-0102).
     pub usage_probe: Arc<crate::usage_probe::UsageProbe>,
@@ -443,6 +445,7 @@ impl AppState {
             terminal_teardown_dispatcher: TerminalTeardownDispatcher::new(),
             settings_update_lock: tokio::sync::Mutex::new(()),
             frontend_health: Arc::new(crate::frontend_health::FrontendHealthState::default()),
+            render_incidents: Default::default(),
             usage_probe: Arc::new(crate::usage_probe::UsageProbe::new()),
             grok_usage_probe: Arc::new(crate::grok_usage_probe::GrokUsageProbe::new()),
             sleep_inhibitor: Arc::new(crate::power::SleepInhibitor::new()),
