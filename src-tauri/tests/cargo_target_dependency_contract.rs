@@ -37,7 +37,7 @@ fn rfd_backends_are_target_scoped_and_lockfile_resolves() {
     );
     for dependency in &rfd {
         assert_eq!(dependency.kind, DependencyKind::Normal);
-        assert_eq!(dependency.req.to_string(), "^0.15");
+        assert_eq!(dependency.req.to_string(), "^0.18");
         assert!(
             !dependency.uses_default_features,
             "rfd defaults must stay disabled so Linux backend changes are explicit"

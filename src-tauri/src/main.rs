@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(all(test, windows))]
+mod desktop_runtime_lifetime;
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
