@@ -73,14 +73,12 @@ export function agentClearComposer(
     }
     if (narrow) {
       // 폭에 따라 상태줄의 모델명이 잘리면 초안 속 모델명을 상태줄로 오인할 수 있다.
-      // 빈 구분 행과 화면 끝까지의 안내·경고 행을 함께 확인한다.
-      const tail = lines.slice(footerStart + 1).filter(Boolean);
+      // 안내·경고가 상태줄과 떨어져 있으면 그 사이의 빈 행이 실제 입력창의 끝일 수 있다.
+      const hint = lines[footerStart + 1];
       if (
         lines[footerStart - 1] !== "" ||
-        tail.length > 1 ||
-        (tail.length === 1 &&
-          !CODEX_WARNING_HINT.test(tail[0]) &&
-          !CODEX_SHORTCUT_HINT.test(tail[0]))
+        (hint && !CODEX_WARNING_HINT.test(hint) && !CODEX_SHORTCUT_HINT.test(hint)) ||
+        lines.slice(footerStart + 2).some(Boolean)
       )
         return "unsupported";
     }

@@ -79,6 +79,7 @@ describe("실제 xterm 입력창 clear 판독", () => {
     "›\r\n\r\n  GPT-5.4 medium\r\n  ↑↓ to move · Enter to confirm",
     "›\r\n  GPT-5.4 실제 초안\r\n  다음 줄\r\n\r\n  long-branch-too-long-to-…",
     "›\r\n\r\n  GPT-5.4 medium\r\n  남은 초안\r\n\r\n  long-branch-too-long-to-…",
+    "›\r\n\r\n  gpt-5.4 actually a draft\r\n\r\n  ⚠ 2 · f2",
   ])("27열 Codex에서 메뉴나 초안 안에 있는 상태줄을 거부한다 (%#)", async (frame) => {
     const surface = createScreenTerminal({ cols: 27, rows: 12 });
     try {
