@@ -41,7 +41,6 @@ import { resolveDesktopPaneLink, focusDesktopPaneLink } from "@/lib/pane-link-na
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { createCodexTranscriptWheelHandler } from "@/lib/codex-transcript-wheel";
 import {
-  _reserveWebglInitDelay,
   isLinuxHost,
   isTerminalScrolledUp,
   monotonicNow,
@@ -79,7 +78,7 @@ import {
 } from "@/lib/path-link-lines";
 import { readCellRangeText, readLineCells } from "@/lib/terminal-cell-map";
 import { useFileViewerStore } from "@/stores/file-viewer-store";
-import { WebglAddon } from "@xterm/addon-webgl";
+import { terminalWebglPool } from "@/lib/terminal-webgl-pool";
 import {
   SESSION_ATTRIBUTION_STARTUP_GRACE_MS,
   useTerminalStore,
@@ -6431,7 +6430,7 @@ export function TerminalView({
     // resize round-trips — for changes the user never perceives.
     let prevW = 0;
     let prevH = 0;
-    let webglTimer: ReturnType<typeof setTimeout> | undefined;
+    let webgl: ReturnType<typeof terminalWebglPool.register> | undefined;
     // Trailing-debounce handle for container-size reflow (see RESIZE_FIT_DEBOUNCE_MS).
     let resizeFitTimer: ReturnType<typeof setTimeout> | undefined;
     const resizeObserver = new ResizeObserver((entries) => {
@@ -6444,6 +6443,7 @@ export function TerminalView({
       const isNowHidden = width === 0 || height === 0;
       renderObservation.setVisible(!isNowHidden);
       isContainerHiddenRef.current = isNowHidden;
+      webgl?.setVisible(!isNowHidden);
       if (isNowHidden) outputReconnect?.leave();
       else if (prevWasHidden) {
         outputReconnect?.enter();
@@ -6476,21 +6476,8 @@ export function TerminalView({
           terminal.open(containerRef.current);
         }
         bindHelperTextareaEvents();
-        // WebGL renderer required for custom glyph drawing (box-drawing, block
-        // elements). xterm.js v6 built-in renderer does not support customGlyphs.
-        // Stagger creation to prevent simultaneous GPU context init crash.
-        if (shouldUseWebgl) {
-          const delay = _reserveWebglInitDelay();
-          webglTimer = setTimeout(() => {
-            if (cancelled) return;
-            try {
-              const webgl = new WebglAddon(true); // preserveDrawingBuffer for screenshots
-              terminal.loadAddon(webgl);
-              webgl.onContextLoss(() => webgl.dispose());
-            } catch {
-              // WebGL not available — fall back to default renderer
-            }
-          }, delay);
+        if (shouldUseWebgl && !cancelled) {
+          webgl = terminalWebglPool.register(terminal, () => isFocusedRef.current);
         }
         // Rebuild hook for a foreign atlas clear (issue #571). Registered under
         // the instance id only — a second registration under paneId would
@@ -6626,7 +6613,7 @@ export function TerminalView({
       remoteResizeSyncTarget = undefined;
       clearRemoteResizeSyncTimeout();
       clearRemoteResizeSyncRetry();
-      if (webglTimer !== undefined) clearTimeout(webglTimer);
+      webgl?.dispose();
       if (resizeFitTimer !== undefined) clearTimeout(resizeFitTimer);
       if (sessionLimitTimer !== undefined) clearTimeout(sessionLimitTimer);
       if (sessionLimitSubmitTimer !== undefined) clearTimeout(sessionLimitSubmitTimer);

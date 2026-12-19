@@ -421,6 +421,7 @@ ADR 이 필요한 대표 기준:
 | [0395](0395-quick-terminal-mcp-id.md) | 퀵 터미널은 셸 수명에 묶인 ID로 복사하고 MCP에서 연다 | Accepted |
 | [0396](0396-partial-session-checkpoints.md) | 종료 확인이 실패해도 pane별 복원점을 저장한다 | Accepted |
 | [0397](0397-render-incident-history.md) | 출력 중단과 WebView2 실패 시점의 진단 요약을 한정된 로컬 기록으로 남긴다 | Accepted |
+| [0398](0398-terminal-webgl-pool.md) | 화면에 보이는 터미널에 WebGL을 우선 할당하고 부족할 때만 숨은 애드온을 회수한다 | Accepted |
 
 > **번호 계보:** PR #668이 ADR-0093을 `main`의 `d8e43df`로 병합했으며, 이 브랜치는 그 최신 `main`에 rebase해 ADR-0093/0094/0095의 번호 연속성과 충돌 부재를 다시 확인했다. ADR-0094는 미게시 로컬 `fix/659` 브랜치의 Proposed ADR-0094가 기록한 관측된 ACK 결정을 흡수·대체하며, ADR-0095는 미게시 로컬 `fix/661-output-ingress-bound` HEAD `7c47ac4`의 Proposed ADR-0093이 기록한 bounded envelope 결정을 흡수·대체한다. 두 donor 문서는 게시·병합·cherry-pick하지 않고 이 브랜치의 0094/0095만 각 결정의 단일 정본으로 사용한다.
 

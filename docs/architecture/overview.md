@@ -190,7 +190,7 @@ manifest가 아니라 `version`·`versionCode`·`releaseUrl`·`apkUrl`·`apkSha2
 - **0축 시작**: RDP 최소 폭이나 초기 flex 계산으로 host가 `0×N`/`N×0`이어도 PTY는 기본 `80×24` grid로 생성되고 output attach·cache replay·serializer/inspector가 rendererless xterm에 연결된다. `terminal.open()`·fit·WebGL·focus만 최초 양의 크기까지 보류한다. 크기가 계속 0이면 첫 `onRender`가 없으므로 기존 10초 watchdog이 다음 슬롯을 연다.
 - **대상과 우선순위**: 활성 workspace, visible dock, 현재 열린 terminal-backed FileViewer가 새 시작 후보가 된다. Automation 요청 → 전경 FileViewer terminal → 현재 focused pane terminal → 활성 workspace 배열 순서 → visible dock 순서로 대기열을 계산한다. 비활성 workspace(Automation 요청 대상 제외)와 숨은 dock은 보류하지만 이미 시작한 PTY는 기존 lazy-mount/persist 정책에 따라 유지한다. `prefers-reduced-motion`은 spinner 애니메이션만 멈추며 리소스 안전 경계인 직렬화는 우회하지 않는다.
 - **Automation 대기**: 아직 마운트되지 않은 deterministic terminal id도 layout에서 찾아 요청 우선순위를 올린다. 비활성 workspace 대상이어도 활성 workspace를 바꾸지 않는다. 요청된 workspace 터미널은 비활성 workspace에 있어도 시작 후보가 되고 `WorkspaceArea`가 그 workspace를 숨긴 채 마운트해 rendererless로 시작하며, 숨김 자동 종료도 요청 동안 그 pane을 사용 중으로 본다([ADR-0324](../adr/0324-automation-never-navigates-user.md)). focus/write 응답은 PTY 등록을 최대 20초 기다린다. 요청은 진행 중 슬롯을 선점하거나 동시 시작시키지 않는다.
-- **WebGL 예약 타임라인**: 기존 전역 150ms WebGL 예약 간격은 별도 2차 안전장치로 유지한다. 시작 슬롯은 PTY+xterm 준비를, WebGL 타임라인은 GPU context 생성 간격을 각각 책임진다.
+- **WebGL 할당**. 시작 슬롯은 PTY와 xterm 준비를 담당한다. 별도 [WebGL 할당기](../adr/0398-terminal-webgl-pool.md)는 WebView당 터미널 애드온 12개와 생성 간격 150ms를 관리하며 포화 시 가장 오래 숨겨진 것부터 회수한다.
 
 #### 숨김 터미널 자동 종료 (issue #269)
 

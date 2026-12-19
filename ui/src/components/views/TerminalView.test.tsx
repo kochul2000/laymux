@@ -15,12 +15,8 @@ vi.mock("@/lib/agent-resume-link", async (importOriginal) => {
 });
 import { acquireCheckpointGeometry } from "@/lib/terminal-checkpoint-geometry";
 import { setTerminalOutputV3RuntimeLoaderForTest } from "@/lib/terminal-output-v3-runtime-loader";
-import {
-  _resetWebglStagger,
-  _reserveWebglInitDelay,
-  shouldEnableTerminalWebgl,
-  isTerminalScrolledUp,
-} from "@/lib/terminal-view-runtime";
+import { shouldEnableTerminalWebgl, isTerminalScrolledUp } from "@/lib/terminal-view-runtime";
+import { terminalWebglPool } from "@/lib/terminal-webgl-pool";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { terminalRenderMetrics } from "@/lib/terminal-render-metrics";
 import { useTerminalStore } from "@/stores/terminal-store";
@@ -935,7 +931,7 @@ describe("TerminalView", () => {
       clientName: null,
       heartbeatTimeoutSeconds: 15,
     });
-    _resetWebglStagger();
+    terminalWebglPool.resetForTests();
     vi.clearAllMocks();
     // clearAllMocks preserves implementations and queued one-shot behavior.
     // Restore the shared xterm write fixture explicitly so a callback-holding
@@ -11559,6 +11555,47 @@ describe("TerminalView", () => {
   });
 
   describe("WebGL stagger", () => {
+    it("초기화 대기 중 0축으로 숨었다 복귀하면 기존 xterm에만 WebGL을 할당한다", async () => {
+      vi.useFakeTimers();
+      const resize: Array<(width: number) => void> = [];
+      const original = globalThis.ResizeObserver;
+      globalThis.ResizeObserver = class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          resize.push((width) =>
+            this.callback(
+              [{ target, contentRect: { width, height: 600 } } as ResizeObserverEntry],
+              {} as ResizeObserver,
+            ),
+          );
+        }
+        disconnect() {}
+        unobserve() {}
+      };
+      try {
+        render(<TerminalView instanceId="t-hide-wait" profile="PowerShell" syncGroup="g" />);
+        await act(async () => {
+          resize[0](800);
+          resize[0](0);
+          vi.advanceTimersByTime(500);
+        });
+        const opened = createdTerminals[0];
+        expect(WebglAddon).not.toHaveBeenCalled();
+        expect(opened.dispose).not.toHaveBeenCalled();
+        await act(async () => {
+          resize[0](800);
+          vi.advanceTimersByTime(1);
+        });
+        expect(WebglAddon).toHaveBeenCalledTimes(1);
+        expect(opened.loadAddon).toHaveBeenCalledWith(vi.mocked(WebglAddon).mock.results[0].value);
+        expect(opened.dispose).not.toHaveBeenCalled();
+        expect(mockCreateTerminalSession).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.ResizeObserver = original;
+        vi.useRealTimers();
+      }
+    });
+
     it("버블링하지 않는 캔버스 손실을 즉시 세며 복구·지연 알림·언마운트는 제외한다", async () => {
       const before = terminalRenderMetrics().webglLosses60s;
       const { unmount } = render(
@@ -11588,20 +11625,7 @@ describe("TerminalView", () => {
       expect(terminalRenderMetrics().webglLosses60s).toBe(before + 2);
     });
 
-    it("reserves later reveal waves after the last scheduled slot", () => {
-      _resetWebglStagger();
-      expect(_reserveWebglInitDelay(0)).toBe(0);
-      expect(_reserveWebglInitDelay(0)).toBe(150);
-      expect(_reserveWebglInitDelay(0)).toBe(300);
-      expect(_reserveWebglInitDelay(0)).toBe(450);
-
-      // The first slot has already fired at 16ms, but three reservations remain.
-      // A counter-based scheduler incorrectly returned 450ms (target 466ms),
-      // nearly colliding with the 450ms slot. The timeline reserves 600ms.
-      expect(_reserveWebglInitDelay(16)).toBe(584);
-    });
-
-    it("delays WebGL addon creation based on init counter", async () => {
+    it("보이는 터미널 사이에서도 WebGL 생성을 150ms씩 분산한다", async () => {
       vi.useFakeTimers();
 
       render(<TerminalView instanceId="t-wgl1" profile="PowerShell" syncGroup="g" />);
@@ -11628,7 +11652,6 @@ describe("TerminalView", () => {
 
     it("does not accumulate delay after the reserved timeline has elapsed", async () => {
       vi.useFakeTimers();
-      _resetWebglStagger();
 
       // Wave 1: two terminals mount and both WebGL inits fire (delays 0, 150).
       render(<TerminalView instanceId="t-wave1a" profile="PowerShell" syncGroup="g" />);
@@ -11665,12 +11688,8 @@ describe("TerminalView", () => {
     it("keeps the full stagger interval when a later reveal wave overlaps reservations", async () => {
       vi.useFakeTimers();
       vi.setSystemTime(0);
-      _resetWebglStagger();
 
-      // Initial reveal reserves four slots. After the first slot fires, a new
-      // pane is mounted on the next frame while 150/300/450ms slots are still
-      // pending. The new reservation must come after the last existing slot,
-      // not after `inFlightCount * 150` from the current frame.
+      // 첫 실행 뒤 새 pane이 합류해도 실제 생성 사이 150ms 간격을 지킨다.
       for (let i = 0; i < 4; i++) {
         render(<TerminalView instanceId={`t-overlap-${i}`} profile="PowerShell" syncGroup="g" />);
       }
@@ -11689,8 +11708,7 @@ describe("TerminalView", () => {
 
       expect(WebglAddon).toHaveBeenCalledTimes(5);
       // 가짜 시계는 ResizeObserver 안의 첫 0ms 타이머를 다음 tick(1ms)에 실행한다.
-      // 나머지 예약은 0ms를 기준으로 150ms 간격을 유지해야 한다.
-      expect(webglInitTimes).toEqual([1, 150, 300, 450, 600]);
+      expect(webglInitTimes).toEqual([1, 151, 301, 451, 601]);
 
       vi.useRealTimers();
     });
@@ -11798,7 +11816,6 @@ describe("TerminalView", () => {
 
     it("cleans up WebGL timer on unmount before it fires", async () => {
       vi.useFakeTimers();
-      _resetWebglStagger();
 
       // First terminal gets delay=0, second gets delay=150
       render(<TerminalView instanceId="t-bump" profile="PowerShell" syncGroup="g" />);
