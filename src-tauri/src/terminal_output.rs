@@ -152,10 +152,14 @@ pub use registry_retirement::*;
 mod attach_outcome;
 mod desktop_integration;
 mod desktop_integration_api;
+mod idle_probe;
 pub use desktop_integration_api::{
     acknowledge_desktop_terminal_output_envelope, close_desktop_terminal_output_continuation,
     fail_stop_desktop_terminal_output_surface, hold_desktop_terminal_output_continuation,
     repair_desktop_terminal_output_envelope, terminal_output_diagnostics,
+};
+pub use idle_probe::{
+    probe_desktop_terminal_output_envelopes, TerminalOutputProbeRequest, TerminalOutputProbeResult,
 };
 
 #[cfg(test)]
@@ -164,5 +168,7 @@ mod attach_outcome_tests;
 mod delivery_tests;
 #[cfg(test)]
 mod desktop_integration_tests;
+#[cfg(test)]
+mod idle_probe_tests;
 #[cfg(test)]
 mod tests;

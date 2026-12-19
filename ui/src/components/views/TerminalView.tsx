@@ -315,6 +315,8 @@ import {
 import { TerminalOutputFlowAcknowledger } from "@/lib/terminal-output-flow-control";
 import type { TerminalOutputV3Runtime } from "@/lib/terminal-output-v3-runtime";
 import { loadTerminalOutputV3Runtime } from "@/lib/terminal-output-v3-runtime-loader";
+import { terminalOutputV3Watchdog } from "@/lib/terminal-output-v3-watchdog";
+import type { TerminalOutputIdleProbe } from "@/lib/terminal-output-v3-repair-transport";
 import { TerminalOutputV3FailureCoordinator } from "@/lib/terminal-output-v3-failure-coordinator";
 import {
   TERMINAL_OUTPUT_PULL_WATCHDOG_PERIOD_MS,
@@ -4683,6 +4685,7 @@ export function TerminalView({
     let outputV3FailStoppedReason: string | null = null;
     let outputV3Runtime: TerminalOutputV3Runtime | undefined;
     const outputPullWatchdogCadence = new TerminalOutputPullWatchdogCadence(monotonicNow());
+    let stopOutputPullWatchdog: (() => void) | undefined;
     let outputV3FailureCoordinator = new TerminalOutputV3FailureCoordinator(
       instanceId,
       failStopTerminalOutputSurface,
@@ -5142,6 +5145,7 @@ export function TerminalView({
     const failStopOutputV3 = (reason: string, reportBackend = true) => {
       if (outputTransportMode === "fail-stop") return;
       outputTransportMode = "fail-stop";
+      stopOutputPullWatchdog?.();
       outputV3FailStoppedReason = reason;
       if (outputAttachRetryTimer !== undefined) {
         clearTimeout(outputAttachRetryTimer);
@@ -5800,6 +5804,13 @@ export function TerminalView({
         outputGeneration = attachment.state.generation;
         if (outputTransportMode !== "fail-stop") {
           outputTransportMode = supportsV3 ? "v3" : "v2";
+          stopOutputPullWatchdog?.();
+          if (supportsV3) {
+            stopOutputPullWatchdog = terminalOutputV3Watchdog.subscribe(pollOutput);
+          } else {
+            const timer = setInterval(pollOutput, TERMINAL_OUTPUT_PULL_WATCHDOG_PERIOD_MS);
+            stopOutputPullWatchdog = () => clearInterval(timer);
+          }
         }
         if (supportsV3) {
           const backendFailureReason = outputV3FailureCoordinator.bindIdentity(
@@ -6225,7 +6236,7 @@ export function TerminalView({
       outputFailStoppedListenerReady,
     ]).then(() => undefined);
 
-    const outputPullWatchdogTimer = setInterval(() => {
+    function pollOutput(probe?: TerminalOutputIdleProbe) {
       if (cancelled) return;
       const now = monotonicNow();
       // A moderate host-task stall can queue this timer beside the output edge
@@ -6235,7 +6246,7 @@ export function TerminalView({
       if (outputTransportMode === "v3") {
         const runtime = outputV3Runtime;
         if (!runtime || outputV3FailStoppedReason !== null) return;
-        void runtime.pollExactRepair(now).then((result) => {
+        void runtime.pollExactRepair(now, probe).then((result) => {
           if (!isCurrentOutputV3Runtime(runtime)) return;
           publishOutputV3Diagnostics?.();
           if (result?.kind === "fail-stop") failStopOutputV3(result.reason);
@@ -6258,7 +6269,7 @@ export function TerminalView({
       // first await, so adjacent interval ticks and live gap detection share a
       // single in-flight exact-resume request.
       void startOutputRepair({ expectedSeq, actualSeq: expectedSeq }, "pull-watchdog");
-    }, TERMINAL_OUTPUT_PULL_WATCHDOG_PERIOD_MS);
+    }
 
     // Right-click: copy selection or paste (no context menu in terminal)
     const outerContainer = containerRef.current?.parentElement;
@@ -6616,7 +6627,7 @@ export function TerminalView({
       outputProtocolReadyRef.current = false;
       if (outputAttachRetryTimer !== undefined) clearTimeout(outputAttachRetryTimer);
       if (outputRepairRetryTimer !== undefined) clearTimeout(outputRepairRetryTimer);
-      if (outputPullWatchdogTimer !== undefined) clearInterval(outputPullWatchdogTimer);
+      stopOutputPullWatchdog?.();
       resetOutputStabilizer();
       deliverStabilizedEmissions = undefined;
       if (guardedTerminalFitRef.current === requestGuardedTerminalFit) {

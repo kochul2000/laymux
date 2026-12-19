@@ -14,6 +14,7 @@ import {
   holdTerminalOutputContinuation,
   onTerminalOutputFailStopped,
   onTerminalOutputV3,
+  probeTerminalOutputEnvelopes,
   repairTerminalOutputEnvelope,
   type TerminalOutputAttachmentPayload,
   type TerminalOutputEnvelopeRepairStatus,
@@ -27,6 +28,29 @@ beforeEach(() => {
 });
 
 describe("terminal output v3 Tauri API", () => {
+  it("터미널마다 세대, 리스, 출력 권한과 다음 순번을 묶어 전송한다", async () => {
+    const requests = [
+      {
+        terminalId: "one",
+        generation: 7,
+        token: "lease",
+        envelopeId: 3,
+        grantId: null,
+        seqStart: 9,
+      },
+      {
+        terminalId: "two",
+        generation: 8,
+        token: "next",
+        envelopeId: 4,
+        grantId: "grant",
+        seqStart: 12,
+      },
+    ];
+    mockInvoke.mockResolvedValueOnce(["idle", "repair"]);
+    expect(await probeTerminalOutputEnvelopes(requests)).toEqual(["idle", "repair"]);
+    expect(mockInvoke).toHaveBeenCalledWith("probe_terminal_output_envelopes", { requests });
+  });
   it("reads announced bytes through a binary IPC and preserves the backing", async () => {
     mockListen.mockResolvedValue(vi.fn());
     const metadata = {

@@ -590,6 +590,8 @@ pub const TERMINAL_OUTPUT_ENVELOPE_DIRECT_EVENT_GRACE_MAX_MS: u64 = 1_000;
 /// Total attempts for one immutable envelope before emit fail-stop.
 pub const TERMINAL_OUTPUT_ENVELOPE_EMIT_MAX_ATTEMPTS: usize = 3;
 pub const TERMINAL_OUTPUT_ENVELOPE_REPAIR_MAX_ATTEMPTS: u8 = 3;
+/// ADR-0399. 한 번에 확인하는 데스크톱 v3 유휴 리스 수.
+pub const TERMINAL_OUTPUT_IDLE_PROBE_MAX_REQUESTS: usize = 16;
 pub const EVENT_TERMINAL_OUTPUT_FAIL_STOPPED: &str = "terminal-output-fail-stopped";
 /// Interruptible delay between exact retries of the same envelope.
 pub const TERMINAL_OUTPUT_ENVELOPE_EMIT_RETRY_MS: u64 = 5;

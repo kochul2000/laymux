@@ -1,5 +1,21 @@
 use super::*;
 
+impl DeliveryState {
+    pub(in crate::terminal_output) fn matches_next_delivery(
+        &self,
+        envelope_id: u64,
+        seq_start: u64,
+    ) -> bool {
+        // 동결 전에는 observed_seq가 대기열 전체의 끝을 가리킨다.
+        // 확인과 복구는 모두 첫 미전달 delta의 시작점을 사용한다.
+        let next_seq = self
+            .pending
+            .front()
+            .map_or(self.observed_seq, |(delta, _)| delta.seq_start);
+        self.next_envelope_id.checked_add(1) == Some(envelope_id) && next_seq == seq_start
+    }
+}
+
 impl DesktopOutputDelivery {
     /// Read an announced envelope without consuming repair budget or extending
     /// its lifetime. Receipt/retirement may make the hint stale.
@@ -49,16 +65,8 @@ impl DesktopOutputDelivery {
             ));
         }
         let Some(in_flight) = state.in_flight.as_mut() else {
-            // `observed_seq` includes every delta already admitted to the
-            // pending queue. While the worker is between a completed receipt
-            // and its next envelope build, the frontend legitimately asks at
-            // the first pending delta rather than at that queue's tail.
-            let next_delivery_seq = state
-                .pending
-                .front()
-                .map_or(state.observed_seq, |(delta, _)| delta.seq_start);
-            let expected_next = state.next_envelope_id.checked_add(1) == Some(identity.envelope_id)
-                && next_delivery_seq == expected_seq_start;
+            let expected_next =
+                state.matches_next_delivery(identity.envelope_id, expected_seq_start);
             return Ok(repair_response(
                 if expected_next {
                     TerminalOutputEnvelopeRepairStatus::Idle

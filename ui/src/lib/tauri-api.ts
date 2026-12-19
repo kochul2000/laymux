@@ -270,6 +270,21 @@ export interface TerminalOutputEnvelopeRepairResponse {
   envelope: TerminalOutputEnvelopePayload | null;
 }
 
+export interface TerminalOutputV3RepairRequest {
+  terminalId: string;
+  generation: number;
+  token: string;
+  envelopeId: number;
+  grantId: string | null;
+  seqStart: number;
+}
+
+export async function probeTerminalOutputEnvelopes(
+  requests: readonly TerminalOutputV3RepairRequest[],
+): Promise<("idle" | "repair")[]> {
+  return invoke("probe_terminal_output_envelopes", { requests });
+}
+
 export async function repairTerminalOutputEnvelope(
   id: string,
   generation: number,

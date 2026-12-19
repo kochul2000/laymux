@@ -22,6 +22,7 @@ import {
 } from "./terminal-output-v3-repair-state";
 import {
   TerminalOutputV3RepairTransport,
+  type TerminalOutputIdleProbe,
   type TerminalOutputV3RepairRequest,
   type TerminalOutputV3RepairResponse,
   type TerminalOutputV3Repairer,
@@ -95,6 +96,7 @@ export class TerminalOutputV3Runtime {
     this.repairTransport = new TerminalOutputV3RepairTransport(
       options.repairTimeoutMs,
       options.repairEnvelope,
+      () => this.isCurrent(),
     );
     this.ingress = new TerminalOutputEnvelopeIngress({
       terminalId: options.terminalId,
@@ -186,6 +188,7 @@ export class TerminalOutputV3Runtime {
     }
 
     const winner = this.repairState.observeWinner(envelope);
+    if (winner === "winner") this.repairTransport.directWinner();
     if (winner === "conflict") return this.failRepair("winner_conflict");
     if (winner === "duplicate") {
       return { kind: "accepted", envelopeId: envelope.envelopeId };
@@ -222,9 +225,12 @@ export class TerminalOutputV3Runtime {
     return this.continuation.deadline;
   }
 
-  async pollExactRepair(now: number): Promise<TerminalOutputV3SurfaceResult | undefined> {
+  async pollExactRepair(
+    now: number,
+    probe?: TerminalOutputIdleProbe,
+  ): Promise<TerminalOutputV3SurfaceResult | undefined> {
     if (!this.isCurrent() || this.controller.hasUnsettledDelivery) return undefined;
-    await this.startRepair("watchdog", now);
+    await this.startRepair("watchdog", now, probe);
     return this.controller.failStoppedReason
       ? { kind: "fail-stop", reason: this.controller.failStoppedReason }
       : undefined;
@@ -260,11 +266,18 @@ export class TerminalOutputV3Runtime {
     if (admission.kind === "conflict") {
       return Promise.resolve(this.failRepair("observed_conflict"));
     }
-    if (admission.kind === "queued") void this.startRepair("event-gap", now);
+    if (admission.kind === "queued") {
+      this.repairTransport.expedite();
+      void this.startRepair("event-gap", now);
+    }
     return admission.promise;
   }
 
-  private async startRepair(reason: "event-gap" | "watchdog", now: number): Promise<void> {
+  private async startRepair(
+    reason: "event-gap" | "watchdog",
+    now: number,
+    probe?: TerminalOutputIdleProbe,
+  ): Promise<void> {
     if (
       !this.isCurrent() ||
       this.controller.failStoppedReason ||
@@ -284,7 +297,7 @@ export class TerminalOutputV3Runtime {
       seqStart: ingress.admittedSeq,
     });
     const active = this.repairState.begin(request);
-    const attempt = this.runRepair(request, reason, now);
+    const attempt = this.runRepair(request, reason, now, probe);
     this.repairPromise = attempt;
     try {
       await attempt;
@@ -298,8 +311,9 @@ export class TerminalOutputV3Runtime {
     request: Readonly<TerminalOutputV3RepairRequest>,
     reason: "event-gap" | "watchdog",
     now: number,
+    probe?: TerminalOutputIdleProbe,
   ): Promise<void> {
-    const outcome = await this.repairTransport.wait(request);
+    const outcome = await this.repairTransport.wait(request, probe);
     if (outcome.kind === "stale") return;
     if (!this.isCurrent()) return;
     if (outcome.kind === "rejected" || outcome.kind === "timeout") {
