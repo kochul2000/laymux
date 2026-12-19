@@ -78,6 +78,7 @@ import {
 } from "@/lib/path-link-lines";
 import { readCellRangeText, readLineCells } from "@/lib/terminal-cell-map";
 import { useFileViewerStore } from "@/stores/file-viewer-store";
+import { terminalIndex } from "@/lib/terminal-index";
 import { terminalWebglPool } from "@/lib/terminal-webgl-pool";
 import {
   SESSION_ATTRIBUTION_STARTUP_GRACE_MS,
@@ -1195,7 +1196,7 @@ export function TerminalView({
   // 리뷰 C: path-link provider 의 getCwd 가 hover(줄)마다 instances.find 로
   // store 배열을 전수 스캔하지 않도록, 이 pane 의 cwd 를 selector 로 한 번
   // 구독해 ref 로 유지한다(syncGroupRef 와 동일 패턴).
-  const cwd = useTerminalStore((s) => s.instances.find((i) => i.id === instanceId)?.cwd);
+  const cwd = useTerminalStore((s) => terminalIndex(s.instances).get(instanceId)?.cwd);
   const cwdRef = useRef(cwd);
   // Latest-value mirrors for the long-lived xterm callbacks, committed rather
   // than written during render (react-hooks/refs). A layout effect runs inside
@@ -1232,7 +1233,7 @@ export function TerminalView({
   const setInputModeToggle = paneCtx?.setInputModeToggle;
   const controlBarMode = paneCtx?.mode;
   const rawTitle = useTerminalStore(
-    (s) => s.instances.find((i) => i.id === instanceId)?.title?.trim() ?? "",
+    (s) => terminalIndex(s.instances).get(instanceId)?.title?.trim() ?? "",
   );
   useEffect(() => {
     if (!setLeftBarContent) return;
@@ -6809,7 +6810,7 @@ export function TerminalView({
     }
     return baseFont;
   }, [baseFont, viewOverride]);
-  const activity = useTerminalStore((s) => s.instances.find((i) => i.id === instanceId)?.activity);
+  const activity = useTerminalStore((s) => terminalIndex(s.instances).get(instanceId)?.activity);
   const prevActivityIsTuiRef = useRef<boolean>(false);
   // Committed, not written during render. The shadow cursor is external state
   // shared with the xterm callbacks, so resetting it belongs to the commit that

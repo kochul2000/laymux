@@ -1,4 +1,5 @@
-import { useState, useRef, useCallback, useMemo, useEffect } from "react";
+import { memo, useState, useRef, useCallback, useMemo, useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useTranslation } from "react-i18next";
 import { useWorkspaceStore, type WorkspaceDropPlacement } from "@/stores/workspace-store";
 import { useGridStore } from "@/stores/grid-store";
@@ -12,9 +13,11 @@ import {
   isWindowsProfile,
   formatCommand,
   ACTIVITY_MSG_TRUNCATE_LEN,
-  projectWorkspaceTerminals,
+  projectWorkspaceTerminal,
+  workspaceTerminalLayers,
   shortWorkspaceLabel,
 } from "@/lib/workspace-summary";
+import { terminalIndex } from "@/lib/terminal-index";
 import { useTerminalStore } from "@/stores/terminal-store";
 import { useTerminalDisplayStore } from "@/stores/terminal-display-store";
 import { usePortDetection } from "@/hooks/usePortDetection";
@@ -22,7 +25,7 @@ import { NotificationPanel } from "./NotificationPanel";
 import { PaneMinimap } from "./PaneMinimap";
 import { ViewHeader } from "@/components/ui/ViewHeader";
 import { ExitFade } from "@/components/ui/ExitFade";
-import type { PaneLayer, WorkspacePane } from "@/stores/types";
+import type { PaneLayer, Workspace } from "@/stores/types";
 import { persistSession } from "@/lib/persist-session";
 import { useUiStore } from "@/stores/ui-store";
 import { useRenameWorkspaceStore } from "@/stores/rename-workspace-store";
@@ -137,13 +140,75 @@ interface DragContext {
 
 type HiddenUndoItem = { id: string; name: string; paneIds: string[]; nonce: number };
 
-function WorkspaceItem({
+function handleSelectWorkspace(ws: Workspace) {
+  // UI dismissal is NOT done here: entering the workspace funnels through
+  // the shared workspace transition, and AppLayout's focus effect performs the read-marking
+  // per the active dismiss mode (ADR 0010, issue #365). Doing markWorkspaceAsRead
+  // here would ignore paneFocus/manual modes and re-scatter dismissal into an
+  // input handler — exactly what made dismissal key/device-dependent.
+  // Backend (OS-native) notification state is a separate concern synced below.
+  const wsTerminalIds = workspaceTerminalLayers(ws.panes).map(({ id }) => id);
+  if (wsTerminalIds.length > 0) {
+    markNotificationsRead(wsTerminalIds).catch(() => {});
+  }
+  switchActiveWorkspace(ws.id);
+}
+
+function handleSelectPane(wsId: string, pane: PaneLayer) {
+  if (pane.view.type === "TerminalView") {
+    markNotificationsRead([toTerminalId(pane.id)]).catch(() => {});
+  }
+  // The row may be an inactive stacked layer (ADR-0297).
+  activatePaneLayer(wsId, pane.id);
+}
+
+// 포트 탐지는 터미널별로 구분되지 않아 활성 행에만 전체 포트 목록을 반영한다.
+const NO_TERMINAL_PORTS = new Map<string, number[]>();
+
+function useWorkspaceSummary({ id, panes }: Workspace, ports?: number[]) {
+  const terminals = useMemo(() => workspaceTerminalLayers(panes), [panes]);
+  const instances = useTerminalStore(
+    useShallow((s) => {
+      const byId = terminalIndex(s.instances);
+      return terminals.map((terminal) => byId.get(terminal.id));
+    }),
+  );
+  const contexts = useTerminalDisplayStore(
+    useShallow((s) => terminals.map((terminal) => s.contexts[terminal.id])),
+  );
+  const instanceIds = useMemo(
+    () => new Set(layerEntries(panes).map(({ layer }) => getPaneInstanceId(layer))),
+    [panes],
+  );
+  // 행 배지는 워크스페이스와 현재 레이어를 모두 대조하고, 개별 링은 이전처럼
+  // 이동 전 알림까지 terminalId로 대조한다.
+  const notifications = useNotificationStore(
+    useShallow((s) =>
+      s.notifications.filter(
+        (n) => n.readAt === null && (n.workspaceId === id || instanceIds.has(n.terminalId)),
+      ),
+    ),
+  );
+  return useMemo(() => {
+    const projected = terminals.map(({ layer }, i) =>
+      projectWorkspaceTerminal(id, layer, instances[i], contexts[i]),
+    );
+    const summary = computeWorkspaceSummary(id, projected, NO_TERMINAL_PORTS, notifications);
+    if (ports) summary.ports = ports;
+    const unreadPaneCount = new Set(
+      notifications
+        .filter((n) => n.workspaceId === id && instanceIds.has(n.terminalId))
+        .map((n) => n.terminalId),
+    ).size;
+    return { summary, unreadPaneCount };
+  }, [id, terminals, instances, contexts, notifications, instanceIds, ports]);
+}
+
+const WorkspaceItem = memo(function WorkspaceItem({
   ws,
   index,
   isActive,
-  summary,
-  unreadPaneCount,
-  panes,
+  ports,
   canClose,
   pathEllipsis,
   drag,
@@ -153,23 +218,14 @@ function WorkspaceItem({
   onPaneDragOver,
   onPaneDragLeave,
   onPaneDrop,
-  hiddenPaneIds,
   confirmDestructiveActions,
   canHideWorkspace,
-  onSelect,
-  onSelectPane,
-  onClose,
-  onDuplicate,
-  onRename,
   onHideWorkspace,
-  onClearTerminals,
 }: {
-  ws: { id: string; name: string };
+  ws: Workspace;
   index: number;
   isActive: boolean;
-  summary: ReturnType<typeof computeWorkspaceSummary>;
-  unreadPaneCount: number;
-  panes: WorkspacePane[];
+  ports?: number[];
   canClose: boolean;
   pathEllipsis: "start" | "end";
   drag: DragContext;
@@ -181,17 +237,29 @@ function WorkspaceItem({
   onPaneDragOver: (e: React.DragEvent, wsId: string) => void;
   onPaneDragLeave: (e: React.DragEvent) => void;
   onPaneDrop: (e: React.DragEvent, wsId: string) => void;
-  hiddenPaneIds: Set<string>;
   confirmDestructiveActions: boolean;
   canHideWorkspace: boolean;
-  onSelect: () => void;
-  onSelectPane: (paneIndex: number, pane: PaneLayer) => void;
-  onClose: () => void;
-  onDuplicate: () => void;
-  onRename: () => void;
-  onHideWorkspace: () => void;
-  onClearTerminals: () => void;
+  onHideWorkspace: (workspace: Workspace) => void;
 }) {
+  const { panes } = ws;
+  const { summary, unreadPaneCount } = useWorkspaceSummary(ws, ports);
+  const gridFocused = useGridStore((s) => (isActive ? s.focusedPaneIndex : null));
+  const layerIds = useMemo(() => allLayerIds(panes), [panes]);
+  const hiddenPaneIds = useUiStore(
+    useShallow((s) => new Set(layerIds.filter((id) => s.hiddenPaneIds.has(id)))),
+  );
+  const onRename = () => useRenameWorkspaceStore.getState().openRename(ws.id, ws.name);
+  const onDuplicate = () => {
+    const result = useWorkspaceStore.getState().duplicateWorkspace(ws.id);
+    if (result) {
+      // Replay hide state (workspace + per-pane) so the duplicate
+      // mirrors the source's hidden selections. See issue #218.
+      useUiStore
+        .getState()
+        .propagateHiddenOnDuplicate(ws.id, result.newWorkspaceId, result.paneIdMap, true);
+      switchActiveWorkspace(result.newWorkspaceId);
+    }
+  };
   const { t } = useTranslation("workspace");
   const [hovered, setHovered] = useState(false);
   const wsDisplay = useSettingsStore((s) => s.workspaceSelector.display);
@@ -202,7 +270,7 @@ function WorkspaceItem({
       data-testid={`workspace-item-${ws.id}`}
       data-active={isActive ? "true" : "false"}
       draggable={drag.enabled}
-      onClick={onSelect}
+      onClick={() => handleSelectWorkspace(ws)}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onDragStart={(e) => drag.onDragStart(e, ws.id)}
@@ -293,7 +361,7 @@ function WorkspaceItem({
               type="button"
               data-testid={`workspace-hide-${ws.id}`}
               onConfirm={() => {
-                onHideWorkspace();
+                onHideWorkspace(ws);
               }}
               confirmationEnabled={confirmDestructiveActions}
               stopPropagation
@@ -319,7 +387,7 @@ function WorkspaceItem({
                   <TwoClickConfirmButton
                     data-testid={`workspace-clear-${ws.id}`}
                     onConfirm={() => {
-                      onClearTerminals();
+                      void runWorkspaceClearFromUi(ws.id);
                     }}
                     confirmationEnabled={confirmDestructiveActions}
                     stopPropagation
@@ -373,7 +441,7 @@ function WorkspaceItem({
                     data-testid={`workspace-close-${ws.id}`}
                     onClick={(event) => {
                       event.stopPropagation();
-                      onClose();
+                      requestWorkspaceClose(ws.id);
                     }}
                     className="shrink-0 cursor-pointer rounded p-0.5 leading-none text-[var(--text-secondary)] opacity-50 hover:opacity-100 hover:text-[var(--red)]"
                     style={{
@@ -407,7 +475,6 @@ function WorkspaceItem({
               const panesByNumber = [...rows].sort(
                 (a, b) => (paneNumbers.get(a.id) ?? 0) - (paneNumbers.get(b.id) ?? 0),
               );
-              const gridFocused = isActive ? useGridStore.getState().focusedPaneIndex : null;
               const visiblePanes = panesByNumber.filter((pane) => !hiddenPaneIds.has(pane.id));
               const workspaceLastInput = selectLatestTerminalInput(
                 visiblePanes.flatMap((pane) => {
@@ -466,7 +533,7 @@ function WorkspaceItem({
                           })}
                           onClick={(event) => {
                             event.stopPropagation();
-                            onSelectPane(paneIndex, pane);
+                            handleSelectPane(ws.id, pane);
                           }}
                           className={`workspace-pane-row workspace-terminal-pane-row flex w-full cursor-pointer gap-1.5 border-0 bg-transparent p-0 text-left text-[11px] ${
                             lastInputMode === "perPane"
@@ -510,7 +577,7 @@ function WorkspaceItem({
                         })}
                         onClick={(event) => {
                           event.stopPropagation();
-                          onSelectPane(paneIndex, pane);
+                          handleSelectPane(ws.id, pane);
                         }}
                         className="workspace-pane-row flex w-full cursor-pointer items-center gap-1.5 truncate border-0 bg-transparent p-0 text-left text-[11px]"
                         style={{
@@ -604,7 +671,7 @@ function WorkspaceItem({
       </div>
     </div>
   );
-}
+});
 
 function LayoutCard({
   layout,
@@ -917,7 +984,6 @@ export function WorkspaceSelectorView() {
     [allWorkspaces, pendingCloses],
   );
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
-  const duplicateWorkspace = useWorkspaceStore((s) => s.duplicateWorkspace);
   const addWorkspace = useWorkspaceStore((s) => s.addWorkspace);
   const reorderWorkspaces = useWorkspaceStore((s) => s.reorderWorkspaces);
   const workspaceDisplayOrder = useWorkspaceStore((s) => s.workspaceDisplayOrder);
@@ -942,16 +1008,11 @@ export function WorkspaceSelectorView() {
   const confirmDestructiveActions = useSettingsStore((s) => s.confirmDestructiveActions);
   const workspaceSortOrder = useSettingsStore((s) => s.workspaceSelector.sortOrder);
   const setWorkspaceSelector = useSettingsStore((s) => s.setWorkspaceSelector);
-  const terminalInstances = useTerminalStore((s) => s.instances);
-  const terminalDisplayContexts = useTerminalDisplayStore((s) => s.contexts);
   const listeningPorts = usePortDetection();
   const portNumbers = useMemo(
     () => [...new Set(listeningPorts.map((p) => p.port))].sort((a, b) => a - b),
     [listeningPorts],
   );
-
-  // Build terminal ports map (empty for now — port detection doesn't map to terminals)
-  const terminalPorts = useMemo(() => new Map<string, number[]>(), []);
 
   // Sort workspaces based on current sort order (memoized to avoid re-sorting on every render)
   const sortedWorkspaces = useMemo(
@@ -1085,33 +1146,6 @@ export function WorkspaceSelectorView() {
     [isManualSort, handleDragStart, handleDragOver, handleDragLeave, handleDrop, handleDragEnd],
   );
 
-  const handleSelectWorkspace = (wsId: string) => {
-    // UI dismissal is NOT done here: entering the workspace funnels through
-    // the shared workspace transition, and AppLayout's focus effect performs the read-marking
-    // per the active dismiss mode (ADR 0010, issue #365). Doing markWorkspaceAsRead
-    // here would ignore paneFocus/manual modes and re-scatter dismissal into an
-    // input handler — exactly what made dismissal key/device-dependent.
-    // Backend (OS-native) notification state is a separate concern synced below.
-    const wsTerminalIds =
-      workspaces
-        .find((ws) => ws.id === wsId)
-        ?.panes.flatMap((p) => p.layers)
-        .filter((layer) => layer.view.type === "TerminalView")
-        .map((layer) => toTerminalId(layer.id)) ?? [];
-    if (wsTerminalIds.length > 0) {
-      markNotificationsRead(wsTerminalIds).catch(() => {});
-    }
-    switchActiveWorkspace(wsId);
-  };
-
-  const handleSelectPane = (wsId: string, _paneIndex: number, pane: PaneLayer) => {
-    if (pane.view.type === "TerminalView") {
-      markNotificationsRead([toTerminalId(pane.id)]).catch(() => {});
-    }
-    // The row may be an inactive stacked layer (ADR-0297).
-    activatePaneLayer(wsId, pane.id);
-  };
-
   const handleCreateWithLayout = (layoutId: string) => {
     const layout = layouts.find((l) => l.id === layoutId);
     const baseName = layout?.name ?? "Workspace";
@@ -1122,10 +1156,8 @@ export function WorkspaceSelectorView() {
     if (created) switchActiveWorkspace(created.id);
   };
 
-  const handleHideWorkspace = (workspaceId: string) => {
-    const workspace = workspaces.find((candidate) => candidate.id === workspaceId);
-    if (!workspace) return;
-    const result = setWorkspaceHiddenWithFallback(workspaceId, true);
+  const handleHideWorkspace = useCallback((workspace: Workspace) => {
+    const result = setWorkspaceHiddenWithFallback(workspace.id, true);
     if (result.blocked) return;
     undoNonceRef.current += 1;
     setUndoItem({
@@ -1134,7 +1166,7 @@ export function WorkspaceSelectorView() {
       paneIds: allLayerIds(workspace.panes),
       nonce: undoNonceRef.current,
     });
-  };
+  }, []);
 
   const handleCloseHiddenShelf = () => {
     setHiddenShelfOpen(false);
@@ -1248,7 +1280,7 @@ export function WorkspaceSelectorView() {
               if (hiddenItems.hiddenWorkspaces.length > 1) {
                 hiddenChipRef.current?.focus();
               }
-              handleSelectWorkspace(item.workspace.id);
+              handleSelectWorkspace(item.workspace);
             }
           }}
           onCloseWorkspace={(item) => {
@@ -1263,62 +1295,22 @@ export function WorkspaceSelectorView() {
       <div data-testid="workspace-list" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {selectorWorkspaces.map((ws, idx) => {
           const isActive = ws.id === activeWorkspaceId;
-          // Compute summary from frontend stores (event-driven, no polling).
-          // Include lastCwd from settings as fallback for terminals that haven't
-          // emitted OSC 7 yet, or that don't have a session yet (early startup).
-          const wsTerminals = projectWorkspaceTerminals(
-            ws.id,
-            ws.panes,
-            terminalInstances,
-            terminalDisplayContexts,
-          );
-          const summary = computeWorkspaceSummary(
-            ws.id,
-            wsTerminals,
-            isActive ? terminalPorts : new Map(),
-            notifications,
-          );
-          // Count current pane identities once, including hidden/stacked layers.
-          // Notification history and the API's raw unread count remain separate.
-          const unreadInstanceIds = new Set(
-            notifications
-              .filter((n) => n.workspaceId === ws.id && n.readAt === null)
-              .map((n) => n.terminalId),
-          );
-          const unreadPaneCount = layerEntries(ws.panes).filter(({ layer }) => {
-            const instanceId = getPaneInstanceId(layer);
-            return instanceId !== null && unreadInstanceIds.has(instanceId);
-          }).length;
-          // Override ports for active workspace
-          if (isActive && portNumbers.length > 0) {
-            summary.ports = portNumbers;
-          }
-          // Compute hidden pane IDs for this workspace
-          const wsHiddenPaneIds = new Set(
-            [...hiddenPaneIds].filter((id) =>
-              ws.panes.some((p) => p.layers.some((layer) => layer.id === id)),
-            ),
-          );
-
           return (
             <WorkspaceItem
               key={ws.id}
               ws={ws}
               index={idx}
               isActive={isActive}
-              summary={summary}
-              unreadPaneCount={unreadPaneCount}
-              panes={ws.panes}
+              ports={isActive ? portNumbers : undefined}
               canClose={hiddenItems.visibleWorkspaces.length > 1}
               pathEllipsis={pathEllipsis}
               drag={dragContext}
-              dropIndicator={dropIndicator}
+              dropIndicator={dropIndicator?.wsId === ws.id ? dropIndicator : null}
               paneDropPlacementHere={paneTarget?.id === ws.id ? paneTarget.placement : undefined}
               paneDropLabel={paneTarget?.id === ws.id ? paneTarget.label : undefined}
               onPaneDragOver={handlePaneDragOver}
               onPaneDragLeave={handlePaneDragLeave}
               onPaneDrop={handlePaneDrop}
-              hiddenPaneIds={wsHiddenPaneIds}
               confirmDestructiveActions={confirmDestructiveActions}
               canHideWorkspace={
                 !isActive ||
@@ -1328,34 +1320,7 @@ export function WorkspaceSelectorView() {
                   hiddenWorkspaceIds,
                 }) !== null
               }
-              onSelect={() => handleSelectWorkspace(ws.id)}
-              onSelectPane={(paneIndex, pane) => handleSelectPane(ws.id, paneIndex, pane)}
-              onClose={() => requestWorkspaceClose(ws.id)}
-              onDuplicate={() => {
-                const result = duplicateWorkspace(ws.id);
-                if (result) {
-                  // Replay hide state (workspace + per-pane) so the duplicate
-                  // mirrors the source's hidden selections. See issue #218.
-                  useUiStore
-                    .getState()
-                    .propagateHiddenOnDuplicate(
-                      ws.id,
-                      result.newWorkspaceId,
-                      result.paneIdMap,
-                      true,
-                    );
-                  switchActiveWorkspace(result.newWorkspaceId);
-                }
-              }}
-              onRename={() => {
-                // Inline overlay instead of window.prompt (#339) — native
-                // prompt does not work on Windows/WebView2.
-                useRenameWorkspaceStore.getState().openRename(ws.id, ws.name);
-              }}
-              onHideWorkspace={() => handleHideWorkspace(ws.id)}
-              onClearTerminals={() => {
-                void runWorkspaceClearFromUi(ws.id);
-              }}
+              onHideWorkspace={handleHideWorkspace}
             />
           );
         })}

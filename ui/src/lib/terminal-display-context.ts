@@ -1,3 +1,4 @@
+import { terminalIndex } from "@/lib/terminal-index";
 import { invoke } from "@tauri-apps/api/core";
 import { useTerminalStore, type TerminalInstance } from "@/stores/terminal-store";
 import { useTerminalDisplayStore } from "@/stores/terminal-display-store";
@@ -169,7 +170,7 @@ export function startTerminalDisplayContextSync(): () => void {
     task?: TerminalInstance["task"];
   };
   const entries = new Map<string, Entry>();
-  let catalog = new Map(useTerminalStore.getState().instances.map((i) => [i.id, i]));
+  let catalog = terminalIndex(useTerminalStore.getState().instances);
   const current = (id: string, entry: Entry) =>
     !cancelled &&
     entries.get(id) === entry &&
@@ -219,7 +220,7 @@ export function startTerminalDisplayContextSync(): () => void {
   const scan = () => {
     if (cancelled) return;
     const instances = useTerminalStore.getState().instances;
-    catalog = new Map(instances.map((i) => [i.id, i]));
+    catalog = terminalIndex(instances);
     for (const id of entries.keys()) {
       if (!catalog.has(id)) {
         const removed = entries.get(id);

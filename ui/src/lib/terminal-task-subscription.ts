@@ -1,3 +1,4 @@
+import { terminalIndex } from "@/lib/terminal-index";
 import { useTerminalStore } from "@/stores/terminal-store";
 import { useNotificationStore } from "@/stores/notification-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -12,8 +13,9 @@ import { claudeTurnsPending } from "./claude-turn-result";
 /** Sole publisher of automatic task notifications (ADR-0250). */
 export function subscribeTerminalTasks(): () => void {
   const unsubscribe = useTerminalStore.subscribe((state, previous) => {
+    const previousById = terminalIndex(previous.instances);
     for (const instance of state.instances) {
-      const before = previous.instances.find((entry) => entry.id === instance.id)?.task;
+      const before = previousById.get(instance.id)?.task;
       const task = instance.task;
       if (before?.state === "waiting" && task?.state !== "waiting") {
         const store = useNotificationStore.getState();
