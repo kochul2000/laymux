@@ -1,6 +1,6 @@
 # 0401. 모바일 Remote의 기본 사용자 키에 Ctrl+T를 제공한다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 - Source: 사용자 요청(Codex에서 자주 쓰는 Ctrl+T를 모바일 사용자 키로 제공), [Remote 입력 바](../architecture/api-contracts.md#134-terminal-control), [ADR-0213](0213-remote-input-action-segment-placement-and-user-keys.md), [ADR-0265](0265-pc-remote-first-use-defaults.md)
 - Amends: [ADR-0277](0277-remote-pane-clear-soft-key.md)의 빈 사용자 키 기본값만 변경한다.
@@ -22,4 +22,4 @@
 
 ## Consequences
 
-새 기기에서는 키 추가 목록에서 바로 선택할 수 있다. 사용자 키 24개 중 한 자리를 쓰며 삭제하면 그 자리를 다시 쓸 수 있다. 기존 기기에는 자동으로 추가하지 않는다. 기본 배치 유지, 키 추가·삭제와 재접속, 제어 바이트 전송을 검증한다.
+`userKeys` 배열이 저장되지 않은 기기에서는 키 추가 목록에서 바로 선택할 수 있다. 사용자 키 24개 중 한 자리를 쓰며 삭제하면 그 자리를 다시 쓸 수 있다. 저장된 배열에는 자동으로 추가하지 않는다. 기본 배치 유지, 키 추가·삭제와 재접속, 제어 바이트 전송을 검증한다.
