@@ -1,6 +1,13 @@
 use super::*;
 use crate::terminal_output::TerminalGeometry;
 
+fn parse_status_screen(screen: &TerminalRenderCheckpoint) -> Option<String> {
+    match parse_response(screen, false)? {
+        Response::Card(id) => Some(id),
+        _ => None,
+    }
+}
+
 const ID: &str = "01a0e103-7bcb-7a20-89c0-2dc0472f2957";
 const NEW_ID: &str = "01a0e103-7bcb-7a20-89c0-2dc0472f2958";
 
@@ -52,6 +59,49 @@ fn reads_last_current_card_and_never_falls_back_to_an_older_card() {
         ))),
         None
     );
+}
+
+#[test]
+fn double_chevron_marks_the_current_composer_even_after_a_single_chevron() {
+    let response = format!("› previous\r\n{}\r\n» Ask Codex to do anything", card(ID));
+    assert_eq!(parse_status_screen(&checkpoint(response)), Some(ID.into()));
+    let pending = format!("{}\r\n› Ask Codex to do anything\r\n\r\n» /statu", card(ID));
+    assert_eq!(parse_status_screen(&checkpoint(pending)), None);
+}
+
+#[test]
+fn recognizes_only_the_live_0179_status_dialog_and_never_reuses_a_card() {
+    let header = "  >_ Session status                     v0.179.0\r\n\r\n   Overview   Configuration   Session";
+    let footer = "  ←/→ tabs · ↑/↓/j/k select · c copy all · esc close";
+    let old = format!("{}\r\n› Ask Codex to do anything", card(ID));
+    let dialog = |fields: &str| format!("{old}\r\n{header}\r\n\r\n{fields}\r\n\r\n{footer}");
+    let overview =
+        dialog("  Server:  Local background server\r\n  Model:  gpt-5\r\n  Token usage:  0 total");
+    let fields = format!("  Collaboration mode:  Default\r\n  Session:  {NEW_ID}");
+    let current = dialog(&fields);
+    let parse = |text: &str, moved| parse_response(&checkpoint(text.to_owned()), moved);
+    assert_eq!(parse(&overview, false), Some(Response::Overview));
+    assert_eq!(parse(&overview, true), None);
+    assert_eq!(
+        parse(&current, true),
+        Some(Response::Session(NEW_ID.into()))
+    );
+    assert_eq!(parse(&old, true), None);
+    for bad in [
+        current.replace(NEW_ID, "01a0…"),
+        dialog(&format!("{fields}\r\n  Session:  {ID}")),
+        dialog(&format!("{fields}\r\n  Session ID:  {ID}")),
+        dialog(&format!("{fields}\r\n  enter confirm · esc cancel")),
+        dialog("  Session:  missing"),
+        current.replace("esc close", "esc cancel"),
+        overview.replace("Configuration", "Other"),
+        overview.replace("Token usage", "Model provider"),
+        format!("{current}\r\n› /statu"),
+        format!("{overview}\r\n  enter confirm · esc back"),
+    ] {
+        assert_eq!(parse(&bad, true), None);
+        assert_eq!(parse(&bad, false), None);
+    }
 }
 
 #[test]

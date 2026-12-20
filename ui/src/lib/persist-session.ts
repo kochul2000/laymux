@@ -13,7 +13,8 @@ import {
 } from "@/lib/settings-snapshot";
 import { interruptTerminalsOnExit } from "@/lib/interrupt-terminals-on-exit";
 import { isSettingsWriteBlocked } from "@/lib/settings-write-guard";
-import type { ProgressReporter } from "@/lib/lifecycle-progress";
+import type { ExitProgress, ProgressReporter } from "@/lib/lifecycle-progress";
+import { checkpointDetail } from "./close-progress";
 import { withCodexStatusCheckpoint, type CodexProbeFailures } from "@/lib/codex-status-probe";
 import { captureSessionReceipt, commitSessionReceipt } from "./session-checkpoint-receipt";
 import { saveLocalSession } from "./local-session";
@@ -75,6 +76,8 @@ export interface SessionCheckpointOptions {
   terminalIds?: readonly string[];
   /** Present even for global probe failures without per-terminal details. */
   failedProbes?: CodexProbeFailures;
+  /** Only supplied by the user-confirmed desktop close. */
+  closeReport?: ProgressReporter;
 }
 
 export interface SessionCheckpointCommit {
@@ -164,6 +167,7 @@ function mergeCheckpointOptions(
         ? "update"
         : (next.reason ?? current.reason),
     failedProbes: next.failedProbes ?? current.failedProbes,
+    closeReport: next.closeReport ?? current.closeReport,
     requireConclusive: currentCritical || nextCritical,
     terminalIds,
   };
@@ -173,9 +177,11 @@ async function collectStableCheckpoint(options: SessionCheckpointOptions): Promi
   checkpoint: CollectedSessionCheckpoint;
   errors: string[];
 }> {
+  options.closeReport?.(checkpointDetail({ action: "observe" }));
   const first = await collectSessionCheckpoint();
   if (!options.requireConclusive) return { checkpoint: first, errors: [] };
   await new Promise((resolve) => setTimeout(resolve, CRITICAL_OBSERVATION_SETTLE_MS));
+  options.closeReport?.(checkpointDetail({ action: "recheck" }));
   const second = await collectSessionCheckpoint();
   const { unknown, errors } = compareCheckpointObservations(
     first,
@@ -212,6 +218,7 @@ async function persistSessionCore(
   ]);
   const { checkpoint, errors } = await collectStableCheckpoint(options);
   const partial = errors.length > 0 || !!options.failedProbes;
+  options.closeReport?.(checkpointDetail({ action: partial ? "partial" : "write" }));
   if (configurationNeedsSave(checkpoint.settings)) {
     await saveSettings(checkpoint.settings);
     seedSessionConfiguration(checkpoint.settings);
@@ -396,31 +403,59 @@ export async function saveBeforeClose(
   exit?: ExitSettings,
 ): Promise<void> {
   closingDown = true;
-  await report?.({ stage: "checkpoint", completed: 0, total: null });
+  await report?.(checkpointDetail({ action: "save" }));
   const codex = useSettingsStore.getState().codex;
   const verifyStatus =
     !isSettingsWriteBlocked() && codex.restoreSession && codex.verifySessionOnExit;
   let cleanupStarted = false;
+  const committed = getReusableSessionCheckpointCommit();
+  // Record failures while the failing operation is still current. The proof
+  // release and best-effort history save below both publish newer stages.
+  async function save(reused = false, failedProbes?: CodexProbeFailures) {
+    let current = checkpointDetail({ action: failedProbes ? "partial" : "save" });
+    const track =
+      report &&
+      ((progress: ExitProgress) => {
+        current = progress;
+        return report(progress);
+      });
+    try {
+      // A partial save never authorizes cleanup or interrupts running tasks.
+      if (
+        failedProbes ||
+        (!isSettingsWriteBlocked() &&
+          !(reused && committed && committed === getReusableSessionCheckpointCommit()))
+      ) {
+        track?.(current);
+        await flushSessionCheckpoint({
+          reason: "close",
+          requireConclusive: verifyStatus,
+          failedProbes,
+          closeReport: track,
+        });
+      } else if (reused) {
+        track?.(checkpointDetail({ action: "reuse" }));
+      }
+      if (failedProbes) return;
+      cleanupStarted = true;
+      await prepareTerminalExit(track, exit);
+    } catch (error) {
+      const action =
+        error instanceof PartialCheckpointError
+          ? "recheck"
+          : (current.detail?.action ?? (current.stage === "caching" ? "caching" : "interrupting"));
+      report?.({ ...current, detail: { action, outcome: "failed" } });
+      throw error;
+    }
+  }
   try {
-    const committed = getReusableSessionCheckpointCommit();
     await withCodexStatusCheckpoint(
       verifyStatus,
       undefined,
-      async (reused) => {
-        // The status proof remains fenced through the final save. Ctrl+C, if
-        // enabled separately, still follows the committed restoration point.
-        if (
-          !isSettingsWriteBlocked() &&
-          !(reused && committed && committed === getReusableSessionCheckpointCommit())
-        )
-          await flushSessionCheckpoint({ reason: "close", requireConclusive: verifyStatus });
-        cleanupStarted = true;
-        await prepareTerminalExit(report, exit);
-      },
+      save,
       committed?.receiptToken,
-      async (failedProbes) => {
-        await flushSessionCheckpoint({ reason: "close", requireConclusive: true, failedProbes });
-      },
+      (failedProbes) => save(false, failedProbes),
+      report,
     );
   } catch (error) {
     try {

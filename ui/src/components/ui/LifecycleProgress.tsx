@@ -1,4 +1,7 @@
-import { CheckIcon, LoaderCircleIcon } from "./icons";
+import { useEffect, useState } from "react";
+import { CheckIcon, CircleAlertIcon, LoaderCircleIcon } from "./icons";
+import { closeActions } from "@/lib/close-progress";
+import { paneLabel } from "@/lib/codex-checkpoint-error";
 import {
   lifecycleCopy,
   lifecycleSteps,
@@ -6,6 +9,56 @@ import {
   type ExitProgress,
 } from "@/lib/lifecycle-progress";
 import "./lifecycle.css";
+
+function CloseLine({
+  progress,
+  ko,
+  failed,
+}: {
+  progress: ExitProgress;
+  ko: boolean;
+  failed: boolean;
+}) {
+  const { startedAt, detail, total, completed, stage } = progress;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (failed || startedAt === undefined) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [failed, startedAt]);
+  if (!detail) return null;
+  const [korean, english] = closeActions[detail.action];
+  const timedOut = detail.outcome === "timeout";
+  const label = ko
+    ? `${korean} ${!failed ? "중" : timedOut ? "시간 초과" : "실패"}`
+    : failed
+      ? `${timedOut ? "Timed out" : "Failed"} · ${english}`
+      : english;
+  const pane = detail.terminalId ? paneLabel(detail.terminalId, true) : "";
+  const round = detail.round && detail.round > 1 ? ` · ${detail.round}${ko ? "회" : "×"}` : "";
+  const seconds = Math.max(0, Math.floor((now - (startedAt ?? now)) / 1000));
+  const count =
+    stage === "settling" || !total
+      ? ""
+      : `${stage === "interrupting" ? Math.min(total, completed + 1) : completed}/${total}`;
+  return (
+    <div
+      className={`lifecycle-step-detail lifecycle-close-line${failed ? " is-failed" : ""}`}
+      title={[label + round, pane, count].filter(Boolean).join(" · ")}
+    >
+      <span className="lifecycle-action">
+        {label}
+        {round}
+      </span>
+      {pane && <span className="lifecycle-pane">{pane}</span>}
+      <span className="lifecycle-count">{count}</span>
+      <span aria-live="off">
+        {seconds}
+        {ko ? "초" : "s"}
+      </span>
+    </div>
+  );
+}
 
 export function LifecycleProgress({
   kind,
@@ -26,6 +79,7 @@ export function LifecycleProgress({
   const steps = lifecycleSteps(kind, { cleanup, skipPreparation });
   const active = steps.indexOf(progress.stage === "settling" ? "interrupting" : progress.stage);
   const percent = progress.stage === "interrupting" ? null : progressPercent(progress);
+  const closeFailed = kind === "close" && failed;
   return (
     <ol className="lifecycle-steps" aria-live="polite">
       {steps.map((stage, index) => (
@@ -37,6 +91,8 @@ export function LifecycleProgress({
           <span className="lifecycle-step-icon">
             {index < active ? (
               <CheckIcon size={16} />
+            ) : index === active && closeFailed ? (
+              <CircleAlertIcon size={16} />
             ) : index === active ? (
               <LoaderCircleIcon size={16} className={failed ? "" : "lifecycle-spin"} />
             ) : (
@@ -47,15 +103,20 @@ export function LifecycleProgress({
             <span>{copy[stage]}</span>
             {index === active && (
               <>
-                <div className="lifecycle-step-detail">
-                  {progress.stage === "settling"
-                    ? copy.settling
-                    : stage === "interrupting"
-                      ? copy.interrupted
-                      : ""}
-                  <span>{percent !== null ? `${percent}%` : ""}</span>
-                </div>
+                {kind === "close" && progress.detail ? (
+                  <CloseLine key={progress.startedAt} progress={progress} ko={ko} failed={failed} />
+                ) : (
+                  <div className="lifecycle-step-detail">
+                    {progress.stage === "settling"
+                      ? copy.settling
+                      : stage === "interrupting"
+                        ? copy.interrupted
+                        : ""}
+                    <span>{percent !== null ? `${percent}%` : ""}</span>
+                  </div>
+                )}
                 <div
+                  hidden={closeFailed}
                   className="lifecycle-track"
                   role="progressbar"
                   aria-label={copy[stage]}

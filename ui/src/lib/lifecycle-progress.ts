@@ -1,3 +1,5 @@
+import type { CloseDetail } from "./close-progress";
+
 export type LifecycleStage =
   "downloading" | "checkpoint" | "interrupting" | "settling" | "caching" | "installing" | "closing";
 export interface ExitProgress {
@@ -5,6 +7,9 @@ export interface ExitProgress {
   completed: number;
   total: number | null;
   warning?: string | null;
+  /** Desktop close only. Never sent as update progress. */
+  detail?: CloseDetail;
+  startedAt?: number;
 }
 export type ProgressReporter = (progress: ExitProgress) => void | Promise<void>;
 export function progressPercent(

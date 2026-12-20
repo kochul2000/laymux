@@ -146,6 +146,7 @@ fn collect_with(
                 Some(CodexStatusStep::Clear)
             },
             output_start: None,
+            moved_to_session: false,
             proof,
             hook_binding,
             status_title: None,

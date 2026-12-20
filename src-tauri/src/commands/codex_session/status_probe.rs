@@ -356,13 +356,20 @@ fn begin_input_step(target: &mut CodexStatusTarget, step: CodexStatusStep) -> Re
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum CodexStatusRead {
+    Verified(String),
+    SessionTab(TerminalRenderCheckpointTarget),
+}
+
 #[tauri::command(async)]
 pub fn read_codex_status_checkpoint(
     token: String,
     terminal_id: String,
     screen: TerminalRenderCheckpoint,
     state: State<'_, Arc<AppState>>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<CodexStatusRead>, String> {
     read_inner(&state, &token, &terminal_id, &screen)
 }
 
@@ -371,12 +378,14 @@ fn read_inner(
     token: &str,
     terminal_id: &str,
     screen: &TerminalRenderCheckpoint,
-) -> Result<Option<String>, String> {
+) -> Result<Option<CodexStatusRead>, String> {
+    let io = target_for(state, token, terminal_id)?.io;
+    let _guard = io.lock_or_err()?;
     let target = target_for(state, token, terminal_id)?;
-    current_handle(state, terminal_id, &target)?;
     let start = target
         .output_start
         .ok_or("Codex status command was not submitted")?;
+    let handle = current_handle(state, terminal_id, &target)?;
     let current = crate::terminal_output::terminal_render_checkpoint_target(
         &state.terminal_protocol_states,
         terminal_id,
@@ -384,8 +393,30 @@ fn read_inner(
     if !screen::is_current_screen(screen, &current, target.generation, start)? {
         return Ok(None);
     }
-    let Some(id) = screen::parse_status_screen(screen) else {
-        return Ok(None);
+    let id = match screen::parse_response(screen, target.moved_to_session) {
+        None => return Ok(None),
+        Some(screen::Response::Card(id)) => id,
+        Some(screen::Response::Overview) => {
+            // Consume navigation under the same per-target lock as Submit. A
+            // replay of this frame cannot send Left a second time.
+            change_target(state, token, terminal_id, |target| {
+                target.moved_to_session = true;
+                target.output_start = Some(current.seq);
+                Ok(())
+            })?;
+            handle.write_guarded(b"\x1b[D", || target_for(state, token, terminal_id).is_ok())?;
+            return Ok(Some(CodexStatusRead::SessionTab(current)));
+        }
+        Some(screen::Response::Session(id)) => {
+            // Close only our own verified status dialog, even if the subsequent
+            // rollout lookup fails and the user cancels the close.
+            change_target(state, token, terminal_id, |target| {
+                target.output_start = None;
+                Ok(())
+            })?;
+            handle.write_guarded(b"\x1b", || target_for(state, token, terminal_id).is_ok())?;
+            id
+        }
     };
     let title = status_title(state, terminal_id, &id)?;
     let fresh = targets::verify_session(&target.process, &id)?;
@@ -408,7 +439,7 @@ fn read_inner(
         target.status_title = title;
         Ok(())
     })?;
-    Ok(Some(id))
+    Ok(Some(CodexStatusRead::Verified(id)))
 }
 
 fn status_title(

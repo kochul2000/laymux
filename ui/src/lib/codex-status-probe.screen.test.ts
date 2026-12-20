@@ -2,12 +2,60 @@ import { describe, expect, it } from "vitest";
 import { createScreenTerminal } from "@/test/screen/xterm-screen";
 import {
   hasInterruptibleCodexTask,
+  isCodexEmptyTextComposer,
   isCodexStatusCommandSelected,
   isCodexIdleTextComposer,
 } from "./codex-status-probe";
 import type { TerminalBufferDump } from "./terminal-serialize-registry";
 
 describe("Codex status command cell guard", () => {
+  it("0.179의 마지막 » 입력창을 지난 › 메시지 및 선택된 메뉴와 구분한다", async () => {
+    const surface = createScreenTerminal({ cols: 203, rows: 40 });
+    const draw = async (text: string) => {
+      await surface.write("\x1b[H\x1b[2J" + text);
+      const { cols, rows, baseY, viewport } = surface.capture();
+      return {
+        cols,
+        rows,
+        baseY,
+        length: rows,
+        lines: viewport.map((row, index) => ({ index, text: row.text, isWrapped: false })),
+      };
+    };
+    try {
+      const empty = "\x1b[1m»\x1b[22m \x1b[2mAsk Codex to do anything\x1b[22m";
+      const footer =
+        "\r\n\r\n  GPT-6 · Context 59% left\r\n  ← for agents · ? for shortcuts   ⚠ 2 warnings · f2 to view";
+      const screen = await draw("› past message\r\n\r\n  Worked for 8s\r\n\r\n" + empty + footer);
+      expect(isCodexIdleTextComposer(screen)).toBe(true);
+      expect(isCodexEmptyTextComposer(screen)).toBe(true);
+      expect(isCodexIdleTextComposer(await draw(empty + footer))).toBe(true);
+      expect(
+        hasInterruptibleCodexTask(
+          await draw("• Working (1s • esc to interrupt)\r\n\r\n" + empty + footer),
+        ),
+      ).toBe(true);
+      const menu =
+        "› /status      show current session configuration and token usage\r\n  /statusline  configure status line\r\n\r\n";
+      expect(isCodexStatusCommandSelected(await draw(menu + "» /statu" + footer))).toBe(true);
+      for (const tail of [
+        "» draft",
+        "» /statu more",
+        "» /statu\r\n  leftover",
+        "» /statu\r\n\r\n  enter confirm · esc back",
+      ]) {
+        expect(isCodexStatusCommandSelected(await draw(menu + "› /statu\r\n\r\n" + tail))).toBe(
+          false,
+        );
+      }
+      expect(
+        isCodexEmptyTextComposer(await draw("› Ask Codex to do anything\r\n\r\n» draft" + footer)),
+      ).toBe(false);
+    } finally {
+      surface.dispose();
+    }
+  });
+
   it.each([
     ["일반 작업 표시", "• Working (12h 49m 28s • esc to interrupt)"],
     ["색상 지원이 제한된 터미널의 원형 아이콘", "◦ Working (0s • esc to interrupt)"],

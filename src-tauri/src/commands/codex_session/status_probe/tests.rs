@@ -25,6 +25,7 @@ fn install_probe(state: &AppState, owns_fence: bool, expired: bool) {
         clear_batches: 0,
         next_step: None,
         output_start: Some(40),
+        moved_to_session: false,
         proof: Some(("01a0e103-7bcb-7a20-89c0-2dc0472f2957".into(), false)),
         hook_binding: None,
         status_title: None,
