@@ -68,6 +68,19 @@ describe("LifecycleModal", () => {
       act(() => vi.advanceTimersByTime(3000));
       expect(detail).toHaveTextContent("3s");
       expect(detail).toHaveTextContent("1/3");
+      act(() => {
+        useLifecycleStore.setState({
+          error: "verification failed",
+          progress: {
+            ...useLifecycleStore.getState().progress!,
+            detail: { action: "sessionTab", terminalId: "test-pane", outcome: "timeout" },
+          },
+        });
+      });
+      expect(detail).toHaveTextContent("Timed out");
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      act(() => vi.advanceTimersByTime(2000));
+      expect(detail).toHaveTextContent("3s");
       view.unmount();
     } finally {
       vi.useRealTimers();

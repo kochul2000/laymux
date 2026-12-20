@@ -179,12 +179,15 @@
   align-items: baseline;
   white-space: nowrap;
   font-size: 12px;
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 .lifecycle-close-line .lifecycle-action,
 .lifecycle-close-line .lifecycle-pane {
   overflow: hidden;
   text-overflow: ellipsis;
+  padding-bottom: 5px;
+  margin-bottom: -5px;
 }
 .lifecycle-close-line .lifecycle-action {
   flex: 0 1 auto;
@@ -195,6 +198,10 @@
 }
 .lifecycle-close-line .lifecycle-count {
   margin-left: auto;
+}
+.lifecycle-close-line.is-failed .lifecycle-action,
+.lifecycle-step:has(.lifecycle-close-line.is-failed) .lifecycle-step-icon {
+  color: var(--red);
 }
 .lifecycle-track {
   height: 3px;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckIcon, LoaderCircleIcon } from "./icons";
+import { CheckIcon, CircleAlertIcon, LoaderCircleIcon } from "./icons";
 import { closeActions } from "@/lib/close-progress";
 import { paneLabel } from "@/lib/codex-checkpoint-error";
 import {
@@ -27,7 +27,13 @@ function CloseLine({
     return () => clearInterval(timer);
   }, [failed, startedAt]);
   if (!detail) return null;
-  const label = closeActions[detail.action][ko ? 0 : 1];
+  const [korean, english] = closeActions[detail.action];
+  const timedOut = detail.outcome === "timeout";
+  const label = ko
+    ? `${korean} ${!failed ? "중" : timedOut ? "시간 초과" : "실패"}`
+    : failed
+      ? `${timedOut ? "Timed out" : "Failed"} · ${english}`
+      : english;
   const pane = detail.terminalId ? paneLabel(detail.terminalId, true) : "";
   const round = detail.round && detail.round > 1 ? ` · ${detail.round}${ko ? "회" : "×"}` : "";
   const seconds = Math.max(0, Math.floor((now - (startedAt ?? now)) / 1000));
@@ -37,7 +43,7 @@ function CloseLine({
       : `${stage === "interrupting" ? Math.min(total, completed + 1) : completed}/${total}`;
   return (
     <div
-      className="lifecycle-step-detail lifecycle-close-line"
+      className={`lifecycle-step-detail lifecycle-close-line${failed ? " is-failed" : ""}`}
       title={[label + round, pane, count].filter(Boolean).join(" · ")}
     >
       <span className="lifecycle-action">
@@ -73,6 +79,7 @@ export function LifecycleProgress({
   const steps = lifecycleSteps(kind, { cleanup, skipPreparation });
   const active = steps.indexOf(progress.stage === "settling" ? "interrupting" : progress.stage);
   const percent = progress.stage === "interrupting" ? null : progressPercent(progress);
+  const closeFailed = kind === "close" && failed;
   return (
     <ol className="lifecycle-steps" aria-live="polite">
       {steps.map((stage, index) => (
@@ -84,6 +91,8 @@ export function LifecycleProgress({
           <span className="lifecycle-step-icon">
             {index < active ? (
               <CheckIcon size={16} />
+            ) : index === active && closeFailed ? (
+              <CircleAlertIcon size={16} />
             ) : index === active ? (
               <LoaderCircleIcon size={16} className={failed ? "" : "lifecycle-spin"} />
             ) : (
@@ -107,6 +116,7 @@ export function LifecycleProgress({
                   </div>
                 )}
                 <div
+                  hidden={closeFailed}
                   className="lifecycle-track"
                   role="progressbar"
                   aria-label={copy[stage]}
