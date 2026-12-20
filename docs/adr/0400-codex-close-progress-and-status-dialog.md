@@ -1,6 +1,6 @@
 # 0400. 종료 시 Codex 상태 탭을 확인하고 단계별 소요 시간을 남긴다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 - Source: 사용자의 반복 종료 실패 진단과 한 줄 진행 표시 요청, [종료 확인](../architecture/data-flow.md), [내부 IPC](../architecture/api-contracts.md)
 - 관계: [ADR-0278](0278-codex-status-current-screen.md)의 현재 화면 확인을 탭 형식으로 확장한다. [ADR-0366](0366-codex-close-proof-lives-through-fenced-save.md)과 [ADR-0396](0396-partial-session-checkpoints.md)의 저장 조건을 유지한다.

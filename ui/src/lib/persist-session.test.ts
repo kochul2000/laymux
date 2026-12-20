@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { createCloseProgress } from "./close-progress";
 
 let nextLocalRevision = 1;
 function makeLocalCommit(
@@ -2017,6 +2018,39 @@ describe("saveBeforeClose", () => {
     expect(calls[1]).toBeLessThan(saved);
     expect(calls[2]).toBeGreaterThan(saved);
   });
+
+  it.each(["write", "complete", "caching", "recheck"])(
+    "정리 후에도 %s 실패를 표시하고 원래 단계에 기록한다",
+    async (action) => {
+      const display = vi.fn();
+      const write = vi.fn(async () => {});
+      const progress = createCloseProgress(display, write);
+      const error = new Error("private failure");
+      if (action === "write") {
+        vi.mocked(saveLocalSession).mockRejectedValueOnce(error);
+      } else if (action === "caching") {
+        vi.mocked(getTerminalSerializeMap).mockReturnValueOnce(new Map([["pane", () => "data"]]));
+        vi.mocked(saveTerminalOutputCache).mockRejectedValueOnce(error);
+      } else if (action === "recheck") {
+        vi.mocked(getTerminalSessionAttributions).mockResolvedValueOnce({
+          "terminal-unknown": { generation: 1, state: "activeButUnidentified", provider: "codex" },
+        });
+      } else {
+        vi.mocked(invoke)
+          .mockResolvedValueOnce({ token: "close-proof", targets: [] })
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(error);
+      }
+      await expect(saveBeforeClose(progress.report)).rejects.toThrow(
+        action === "recheck" ? "not conclusive" : action === "caching" ? "history" : error.message,
+      );
+      await progress.finish("failed");
+      expect(display.mock.lastCall?.[0].detail).toEqual({ action, outcome: "failed" });
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ action, outcome: "failed" }));
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ action: "release" }));
+      expect(JSON.stringify(write.mock.calls)).not.toContain(error.message);
+    },
+  );
 
   it.each(["unchanged", "frontend-change", "backend-change", "failed-save"])(
     "reuses only an unchanged successful commit (%s)",

@@ -382,8 +382,14 @@ export async function withCodexStatusCheckpoint<T>(
     const result = await checkpoint(Boolean(reusedCheckpoint));
     saved = true;
     // Completion still requires the same token and native input fence.
-    report?.({ stage: "closing", completed: 0, total: null, detail: { action: "complete" } });
-    await invoke("complete_codex_status_checkpoint", { token });
+    const completion = { stage: "closing" as const, completed: 0, total: null };
+    report?.({ ...completion, detail: { action: "complete" } });
+    try {
+      await invoke("complete_codex_status_checkpoint", { token });
+    } catch (error) {
+      report?.({ ...completion, detail: { action: "complete", outcome: "failed" } });
+      throw error;
+    }
     return result;
   } finally {
     try {
