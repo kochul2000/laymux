@@ -1825,7 +1825,7 @@ test.describe("remote mobile layout", () => {
         "laymux.remote.keybar",
         JSON.stringify({
           expanded: true,
-          userKeys: [],
+          // userKeys를 생략해 기본 사용자 키 Ctrl+T도 실제 전송 경로로 검증한다.
           zones: {
             main: { left: [], center: [], right: ["keyboard", "keys"] },
             expanded: {
@@ -1851,6 +1851,7 @@ test.describe("remote mobile layout", () => {
                 "c-j",
                 "c-l",
                 "c-t",
+                "u-defaultctrlt",
                 "c-u",
                 "f1",
                 "f2",
@@ -1938,6 +1939,7 @@ test.describe("remote mobile layout", () => {
       { id: "c-j", sequence: "\n" },
       { id: "c-l", sequence: "\x0c" },
       { id: "c-t", sequence: "\x14" },
+      { id: "u-defaultctrlt", sequence: "\x14" },
       { id: "c-u", sequence: "\x15" },
       { id: "f1", sequence: "\x1bOP" },
       { id: "f2", sequence: "\x1bOQ" },
@@ -1985,6 +1987,7 @@ test.describe("remote mobile layout", () => {
       "c-j",
       "c-l",
       "c-t",
+      "u-defaultctrlt",
       "c-u",
       "f1",
       "f2",

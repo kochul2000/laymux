@@ -1,6 +1,6 @@
 import { remoteError, initializeRemoteLanguage, setRemoteLanguage, remoteLanguageSetting, remoteAttributeMessage, joinRemoteMessages, t, tr, setRemoteAttribute, setRemoteText, setRemoteHtml } from "../../../../ui/src/remote/remote-i18n.js";
 import { createRemoteUpdateDialog } from "../../../../ui/src/remote/remote-update-dialog.js";
-import { createRemoteSettingsBridge } from "../../../../ui/src/remote/remote-settings-mcp.js";
+import { createRemoteSettingsBridge, remoteSettingsSchema } from "../../../../ui/src/remote/remote-settings-mcp.js";
 import { createRemoteMemo } from "../../../../ui/src/remote/remote-memo.js";
 import { createRemoteWorktrees } from "../../../../ui/src/remote/remote-worktrees.js";
 import { createWorkspaceManager } from "../../../../ui/src/remote/remote-workspace-manager.js";
@@ -11736,7 +11736,7 @@ import {
         const USER_KEY_LABEL_MAX = 8;
         const USER_KEY_SEQ_MAX = 32;
         const USER_KEY_MAX = 24;
-        const DEFAULT_USER_KEYS = Object.freeze([]);
+        const DEFAULT_USER_KEYS = remoteSettingsSchema.properties.inputBarUserKeys.default;
         const DEFAULT_KEYBAR = {
           expanded: false,
           userKeys: DEFAULT_USER_KEYS,
