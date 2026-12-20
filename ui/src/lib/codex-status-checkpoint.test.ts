@@ -23,10 +23,11 @@ describe("fenced Codex checkpoint", () => {
     { repainting: false, slow: false },
     { repainting: true, slow: false },
     { repainting: false, slow: true },
+    { repainting: false, slow: false, tab: true },
     { repainting: false, slow: false, mixed: true },
   ])(
     "submits once and saves the current screen (%j)",
-    async ({ repainting, slow, mixed }) => {
+    async ({ repainting, slow, mixed, tab }) => {
       let time = Date.now();
       const clock = slow ? vi.spyOn(Date, "now").mockImplementation(() => time) : undefined;
       const id = "terminal-current-screen";
@@ -81,6 +82,11 @@ describe("fenced Codex checkpoint", () => {
           }
           return null;
         }
+        if (command === "read_codex_status_checkpoint" && tab && current.seq === 140) {
+          current.seq = 160;
+          current.data = "Session tab";
+          return { ...boundary, seq: 140 };
+        }
         if (command === "read_codex_status_checkpoint")
           return "01a0e103-7bcb-7a20-89c0-2dc0472f2957";
       });
@@ -109,6 +115,7 @@ describe("fenced Codex checkpoint", () => {
         await run;
         expect(partial).not.toHaveBeenCalled();
         expect(capture).toHaveBeenCalledWith({ ...boundary, seq: 121 }, 0);
+        if (tab) expect(capture).toHaveBeenCalledWith({ ...boundary, seq: 141 }, 0);
         expect(invoke).toHaveBeenCalledWith("read_codex_status_checkpoint", {
           token: "proof",
           terminalId: id,

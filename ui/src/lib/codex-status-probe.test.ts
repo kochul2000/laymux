@@ -123,6 +123,11 @@ describe("Codex status submission guard", () => {
   });
 
   it("does not mistake old command output above a modal for the current selector", () => {
+    const openStatus = screen(
+      "› old message\n\n>_ Session status   v0.179.0\n\n   Overview   Configuration   Session\n\n  Model: gpt-5\n\n  ←/→ tabs · ↑/↓/j/k select · c copy all · esc close",
+    );
+    expect(isCodexIdleTextComposer(openStatus)).toBe(false);
+    expect(isCodexDismissibleMenu(openStatus)).toBe(false);
     expect(
       isCodexStatusCommandSelected(
         screen(

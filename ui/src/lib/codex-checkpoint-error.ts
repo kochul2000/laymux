@@ -6,7 +6,7 @@ import { toPaneId } from "./pane-ids";
 import { paneNumberFor } from "./pane-numbers";
 import { findLayerInWorkspaces } from "./pane-layers";
 
-function paneLabel(terminalId: string): string {
+export function paneLabel(terminalId: string, compact = false): string {
   const paneId = toPaneId(terminalId);
   // Workspace content lives in stacked layers (ADR-0297); dock panes are content.
   const found = findLayerInWorkspaces(useWorkspaceStore.getState().workspaces, paneId);
@@ -16,15 +16,13 @@ function paneLabel(terminalId: string): string {
     .docks.find((item) => item.panes.some((pane) => pane.id === paneId));
   const panes = workspace?.panes ?? dock?.panes;
   if (!panes) return terminalId;
+  const location = workspace?.name ?? i18n.t(`codexCheckpoint.dock.${dock!.position}`);
+  const number = paneNumberFor(panes, paneId);
+  if (compact) return `pane ${number} · ${location}`;
   const view = found?.entry.layer.view ?? dock?.panes.find((item) => item.id === paneId)?.view;
   const instance = useTerminalStore.getState().instances.find((item) => item.id === terminalId);
   const title = instance?.title || instance?.label || view?.profile;
-  const location = workspace?.name ?? i18n.t(`codexCheckpoint.dock.${dock!.position}`);
-  return [
-    location,
-    `pane ${paneNumberFor(panes, paneId)}`,
-    typeof title === "string" ? title : null,
-  ]
+  return [location, `pane ${number}`, typeof title === "string" ? title : null]
     .filter(Boolean)
     .join(" · ");
 }

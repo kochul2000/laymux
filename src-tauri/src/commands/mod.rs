@@ -8,6 +8,7 @@ mod archive_listing;
 mod automation_server;
 mod claude_session;
 mod claude_turn_result;
+mod close_diagnostic;
 mod codex_session;
 mod codex_usage;
 mod file_ops;
@@ -50,6 +51,7 @@ pub use archive_listing::*;
 pub use automation_server::*;
 pub use claude_session::*;
 pub use claude_turn_result::*;
+pub use close_diagnostic::*;
 pub use codex_session::turns::*;
 pub use codex_session::*;
 pub use codex_usage::*;
@@ -210,6 +212,10 @@ mod main_thread_io {
         (
             include_str!("terminal_home.rs"),
             &["get_terminal_home_directory"],
+        ),
+        (
+            include_str!("close_diagnostic.rs"),
+            &["record_close_diagnostic"],
         ),
         (include_str!("wsl_client.rs"), &["get_legacy_wsl_notice"]),
     ];

@@ -14,6 +14,9 @@
   box-shadow: 0 20px 80px var(--backdrop-heavy);
   font-family: inherit;
 }
+.lifecycle-dialog.lifecycle-close {
+  width: min(460px, calc(100vw - 32px));
+}
 .close-confirmation-checkbox {
   display: flex;
   align-items: center;
@@ -170,6 +173,28 @@
   padding-top: 7px;
   color: var(--text-secondary);
   font-size: 11px;
+}
+.lifecycle-close-line {
+  gap: 10px;
+  align-items: baseline;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.lifecycle-close-line .lifecycle-action,
+.lifecycle-close-line .lifecycle-pane {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lifecycle-close-line .lifecycle-action {
+  flex: 0 1 auto;
+  color: var(--text-primary);
+}
+.lifecycle-close-line .lifecycle-pane {
+  flex: 1 3 auto;
+}
+.lifecycle-close-line .lifecycle-count {
+  margin-left: auto;
 }
 .lifecycle-track {
   height: 3px;

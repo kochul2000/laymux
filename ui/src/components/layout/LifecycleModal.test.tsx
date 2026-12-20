@@ -48,6 +48,31 @@ beforeEach(() => {
   });
 });
 describe("LifecycleModal", () => {
+  it("종료 시 현재 pane과 세부 작업, 누적 시간을 같은 줄에서 갱신한다", () => {
+    vi.useFakeTimers();
+    try {
+      useLifecycleStore.setState({
+        kind: "close",
+        progress: {
+          stage: "checkpoint",
+          completed: 1,
+          total: 3,
+          startedAt: Date.now(),
+          detail: { action: "sessionTab", terminalId: "test-pane" },
+        },
+      });
+      const view = render(<LifecycleModal />);
+      const detail = view.container.querySelector(".lifecycle-step-detail")!;
+      expect(detail).toHaveTextContent("Session");
+      expect(detail).toHaveTextContent("test-pane");
+      act(() => vi.advanceTimersByTime(3000));
+      expect(detail).toHaveTextContent("3s");
+      expect(detail).toHaveTextContent("1/3");
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("restores the real host status after dismissing a shutdown preview", async () => {
     useLifecycleStore.setState({
       kind: "close",

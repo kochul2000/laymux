@@ -29,7 +29,17 @@ pub(super) fn is_current_screen(
     Ok(screen.seq > submitted_at && screen.seq == current.seq)
 }
 
-pub(super) fn parse_status_screen(checkpoint: &TerminalRenderCheckpoint) -> Option<String> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Response {
+    Card(String),
+    Overview,
+    Session(String),
+}
+
+pub(super) fn parse_response(
+    checkpoint: &TerminalRenderCheckpoint,
+    moved: bool,
+) -> Option<Response> {
     let mut parser = vt100::Parser::new(checkpoint.geometry.rows, checkpoint.geometry.cols, 0);
     parser.process(checkpoint.data.as_bytes());
     let screen = parser.screen();
@@ -38,8 +48,73 @@ pub(super) fn parse_status_screen(checkpoint: &TerminalRenderCheckpoint) -> Opti
     let contents = screen.contents();
     let raw_lines: Vec<_> = contents.lines().collect();
     let lines: Vec<_> = raw_lines.iter().map(|line| line.trim()).collect();
-    let prompt = lines.iter().rposition(|line| line.starts_with('›'))?;
-    let composer = lines[prompt].strip_prefix('›')?.trim();
+    // A new status dialog can cover the composer while the previous card is
+    // still visible above it. Never fall through to that card after navigation.
+    if let Some(index) = lines
+        .iter()
+        .rposition(|line| line.starts_with(">_ Session status"))
+    {
+        return parse_dialog(&lines[index..], moved);
+    }
+    if moved {
+        return None;
+    }
+    parse_card(&raw_lines, &lines).map(Response::Card)
+}
+
+fn parse_dialog(lines: &[&str], moved: bool) -> Option<Response> {
+    let mut rows = lines.iter().copied().filter(|line| !line.is_empty());
+    let version = rows
+        .next()?
+        .strip_prefix(">_ Session status")?
+        .trim()
+        .strip_prefix('v')?;
+    if version.split('.').count() != 3
+        || !version.split('.').all(|n| n.parse::<u32>().is_ok())
+        || !rows
+            .next()?
+            .split_whitespace()
+            .eq(["Overview", "Configuration", "Session"])
+        || rows.next_back()? != "←/→ tabs · ↑/↓/j/k select · c copy all · esc close"
+    {
+        return None;
+    }
+    let fields: Vec<_> = rows.collect();
+    if fields.iter().any(|line| {
+        line.starts_with(['›', '»', '•'])
+            || line.contains("esc cancel")
+            || line.contains("enter confirm")
+            || line.contains("esc to interrupt")
+    }) {
+        return None;
+    }
+    let mut sessions = fields.iter().filter_map(|line| {
+        line.strip_prefix("Session:")
+            .or_else(|| line.strip_prefix("Session ID:"))
+    });
+    if let Some(value) = sessions.next() {
+        let id = value.trim();
+        if sessions.next().is_some()
+            || !fields.iter().any(|l| l.starts_with("Collaboration mode:"))
+            || fields.iter().any(|l| l.starts_with("Token usage:"))
+            || uuid::Uuid::parse_str(id).ok()?.hyphenated().to_string() != id.to_ascii_lowercase()
+        {
+            return None;
+        }
+        return Some(Response::Session(id.to_owned()));
+    }
+    // Configuration also shows Model. Only Overview shows Token usage.
+    (!moved
+        && fields.iter().any(|l| l.starts_with("Model:"))
+        && fields.iter().any(|l| l.starts_with("Token usage:")))
+    .then_some(Response::Overview)
+}
+
+fn parse_card(raw_lines: &[&str], lines: &[&str]) -> Option<String> {
+    let prompt = lines
+        .iter()
+        .rposition(|line| line.starts_with(['›', '»']))?;
+    let composer = lines[prompt].strip_prefix(['›', '»'])?.trim();
     if composer.starts_with('/')
         || lines[prompt..].iter().any(|line| {
             let lower = line.to_ascii_lowercase();
@@ -123,7 +198,8 @@ fn parse_borderless_card(card: &[&str]) -> Option<String> {
             last_was_session = false;
             continue;
         }
-        if line.starts_with(['•', '›', '╭', '╰']) || line.starts_with(">_ OpenAI Codex") {
+        if line.starts_with(['•', '›', '»', '╭', '╰']) || line.starts_with(">_ OpenAI Codex")
+        {
             return None;
         }
         let leading = raw.len() - raw.trim_start().len();

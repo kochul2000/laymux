@@ -112,7 +112,7 @@ export function LifecycleModal() {
       {state.open && <div className="lifecycle-backdrop" aria-hidden="true" />}
       <dialog
         ref={dialog}
-        className="lifecycle-dialog"
+        className={close ? "lifecycle-dialog lifecycle-close" : "lifecycle-dialog"}
         data-testid="lifecycle-modal"
         aria-labelledby="lifecycle-title"
         role="dialog"
@@ -143,7 +143,7 @@ export function LifecycleModal() {
               cleanup={close && state.cleanup}
               progress={progress}
               ko={ko}
-              failed={Boolean(error)}
+              failed={Boolean(error && error !== "timeout")}
               skipPreparation={skipPreparation}
             />
           ) : (

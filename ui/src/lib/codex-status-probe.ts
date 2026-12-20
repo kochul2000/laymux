@@ -7,6 +7,8 @@ import {
 import type { TerminalRenderCheckpointTarget } from "./terminal-render-checkpoint";
 import { acquireCheckpointGeometry, type CheckpointGeometry } from "./terminal-checkpoint-geometry";
 import { formatCodexCheckpointError } from "./codex-checkpoint-error";
+import { checkpointDetail, type CloseDetail } from "./close-progress";
+import type { ProgressReporter } from "./lifecycle-progress";
 
 const POLL_MS = 60;
 // Native/WSL process revalidation shares the backend's 25 s checkpoint budget.
@@ -26,9 +28,15 @@ function visibleLines(screen: TerminalBufferDump): string[] {
     .map((line) => line.text.trimEnd());
 }
 
+// Codex 0.179 can render » for the live composer and › for earlier messages
+// and the popup selector. All guards must use the same last prompt.
+function lastPrompt(lines: string[]): number {
+  return lines.reduce((last, line, index) => (/^[›»](?: |$)/.test(line) ? index : last), -1);
+}
+
 function unsupported(lines: string[]): boolean {
   if (lines.some((line) => UNSUPPORTED.test(line) || INTERRUPT_HINT.test(line))) return true;
-  const prompt = lines.reduce((last, line, index) => (line.startsWith("› ") ? index : last), -1);
+  const prompt = lastPrompt(lines);
   return hasBlockingFooter(lines, prompt);
 }
 
@@ -40,13 +48,13 @@ function hasBlockingFooter(lines: string[], prompt: number): boolean {
   return footer.some(
     (line) =>
       /(?:^\s{2,}|\|\s*)Vim: (?:Normal|Insert|Replace)(?:\s*\||\s*$)/.test(line) ||
-      /\b(?:enter|esc)\s+(?:select|confirm|continue|back|cancel)\b/i.test(line),
+      /\b(?:enter|esc)\s+(?:select|confirm|continue|back|cancel|close)\b/i.test(line),
   );
 }
 
 export function hasInterruptibleCodexTask(screen: TerminalBufferDump): boolean {
   const lines = visibleLines(screen);
-  const prompt = lines.reduce((last, line, index) => (line.startsWith("› ") ? index : last), -1);
+  const prompt = lastPrompt(lines);
   if (
     prompt < 0 ||
     lines.some((line) => UNSUPPORTED.test(line)) ||
@@ -60,16 +68,23 @@ export function hasInterruptibleCodexTask(screen: TerminalBufferDump): boolean {
 
 export function isCodexIdleTextComposer(screen: TerminalBufferDump): boolean {
   const lines = visibleLines(screen);
-  return !unsupported(lines) && lines.some((line) => line.startsWith("› "));
+  const prompt = lastPrompt(lines);
+  return prompt >= 0 && lines[prompt].length > 1 && !unsupported(lines);
 }
 
 export function isCodexEmptyTextComposer(screen: TerminalBufferDump): boolean {
-  if (!isCodexIdleTextComposer(screen)) return false;
+  return composerState(screen).composer === "empty";
+}
+
+function composerState(screen: TerminalBufferDump): Pick<CloseDetail, "marker" | "composer"> {
   const lines = visibleLines(screen);
-  const prompt = lines.reduce((last, line, index) => (line.startsWith("›") ? index : last), -1);
-  return (
-    /^(?:›\s*|› Ask Codex to do anything)$/.test(lines[prompt] ?? "") && !lines[prompt + 1]?.trim()
-  );
+  const prompt = lastPrompt(lines);
+  if (prompt < 0) return { marker: "missing", composer: "missing" };
+  const marker = lines[prompt].startsWith("»") ? "double" : "single";
+  if (unsupported(lines)) return { marker, composer: "blocked" };
+  if (!/^[›»](?: Ask Codex to do anything)?$/.test(lines[prompt]))
+    return { marker, composer: "draft" };
+  return { marker, composer: lines[prompt + 1]?.trim() ? "continuation" : "empty" };
 }
 
 export function isCodexDismissibleMenu(screen: TerminalBufferDump): boolean {
@@ -88,8 +103,9 @@ export function isCodexDismissibleMenu(screen: TerminalBufferDump): boolean {
 export function isCodexStatusCommandSelected(screen: TerminalBufferDump): boolean {
   const lines = visibleLines(screen);
   if (unsupported(lines)) return false;
-  const prompt = lines.reduce((last, line, index) => (line.startsWith("› ") ? index : last), -1);
-  if (prompt < 0 || !/^› \/status?$/.test(lines[prompt]) || lines[prompt + 1]?.trim()) return false;
+  const prompt = lastPrompt(lines);
+  if (prompt < 0 || !/^[›»] \/status?$/.test(lines[prompt]) || lines[prompt + 1]?.trim())
+    return false;
   // The selected popup entry dispatches the builtin; text after the slash name
   // is never accepted as proof. Looking only for '/status' in scrollback would
   // allow an old card or a user's quoted prompt to authorize Enter.
@@ -134,6 +150,7 @@ async function probeTerminal(
   target: CheckpointGeometry & { terminalId: string },
   releases: (() => void)[],
   allowTaskInterrupt: boolean,
+  progress: (detail: CloseDetail) => void,
 ): Promise<void> {
   const { terminalId } = target;
   const deadline = Date.now() + TARGET_TIMEOUT_MS;
@@ -144,12 +161,14 @@ async function probeTerminal(
       step,
     });
   const initial = inspect(terminalId);
+  progress({ action: "inspect", ...composerState(initial) });
   const working = hasInterruptibleCodexTask(initial);
   if (working && !allowTaskInterrupt) {
     throw new Error(`Codex status: ${terminalId} is still running a task`);
   }
   const escape = working ? "interrupt" : isCodexDismissibleMenu(initial) ? "dismiss" : null;
   if (escape) {
+    progress({ action: escape });
     await input(escape);
     await waitFor(
       () => (isCodexIdleTextComposer(inspect(terminalId)) ? true : undefined),
@@ -163,6 +182,7 @@ async function probeTerminal(
     );
   }
   const original = inspect(terminalId);
+  progress({ action: "resize" });
   releases.push(acquireCheckpointGeometry(terminalId, target, original));
   // Wait for the sequenced geometry/repaint before adding the command. A small
   // pane otherwise clips the UUID in Codex's status card, not merely in xterm.
@@ -174,33 +194,49 @@ async function probeTerminal(
     deadline,
     "terminal resize",
   );
+  let round = 1;
+  let waiting: CloseDetail["composer"];
+  progress({ action: "clear", round, ...composerState(inspect(terminalId)) });
   await input("clear");
   await waitFor(
     async () => {
-      if (isCodexEmptyTextComposer(inspect(terminalId))) return true;
+      const state = composerState(inspect(terminalId));
+      if (state.composer === "empty") return true;
+      if (state.composer === "blocked" || state.composer === "missing") {
+        // A transient repaint is not permission to keep deleting into a modal.
+        if (waiting !== state.composer) progress({ action: "clear", round, ...state });
+        waiting = state.composer;
+        return undefined;
+      }
+      waiting = undefined;
+      progress({ action: "clear", round: ++round, ...state });
       await input("clear");
       return undefined;
     },
     deadline,
     "draft deletion",
   );
+  progress({ action: "select" });
   await input("typeStatus");
   await waitFor(
     () => (isCodexStatusCommandSelected(inspect(terminalId)) ? true : undefined),
     deadline,
     "status command selection",
   );
+  progress({ action: "submit" });
   const submitted = await input("submit");
   if (!submitted) throw new Error("Codex status: submission boundary is unavailable");
   const provider = getTerminalRenderCheckpointProvider(terminalId);
   if (!provider) throw new Error("Codex status: current terminal screen is unavailable");
+  let boundary = submitted;
+  progress({ action: "response" });
   let previousScreen = "";
   let settledAt = Date.now();
   await waitFor(
     async () => {
       // A zero scrollback budget captures the complete live viewport. Unchanged
       // cells (including the UUID) are retained by the existing xterm model.
-      const screen = await provider({ ...submitted, seq: submitted.seq + 1 }, 0);
+      const screen = await provider({ ...boundary, seq: boundary.seq + 1 }, 0);
       // Repainting identical cells still advances the output sequence. Compare
       // the rendered contents while submitting the latest sequence for backend
       // freshness validation; otherwise an idle TUI can never settle.
@@ -215,12 +251,21 @@ async function probeTerminal(
         return undefined;
       }
       if (Date.now() - settledAt < SCREEN_SETTLE_MS) return undefined;
-      const id = await invoke<string | null>("read_codex_status_checkpoint", {
-        token,
-        terminalId,
-        screen,
-      });
-      return id ?? undefined;
+      const result = await invoke<string | TerminalRenderCheckpointTarget | null>(
+        "read_codex_status_checkpoint",
+        {
+          token,
+          terminalId,
+          screen,
+        },
+      );
+      if (result && typeof result !== "string") {
+        boundary = result;
+        progress({ action: "sessionTab" });
+        previousScreen = "";
+        return undefined;
+      }
+      return result ?? undefined;
     },
     deadline,
     "status response",
@@ -241,8 +286,12 @@ export async function withCodexStatusCheckpoint<T>(
   checkpoint: (reusedCheckpoint?: boolean) => Promise<T>,
   committedReceiptToken?: string,
   savePartial?: (failures: CodexProbeFailures) => Promise<void>,
+  report?: ProgressReporter,
 ): Promise<T> {
   if (!enabled) return checkpoint(false);
+  const notify = (detail: CloseDetail, completed = 0, total: number | null = null) =>
+    report?.(checkpointDetail(detail, completed, total));
+  notify({ action: "discover" });
   async function fail(cause: unknown, failures: CodexProbeFailures): Promise<never> {
     const error = formatCodexCheckpointError(cause);
     try {
@@ -267,12 +316,42 @@ export async function withCodexStatusCheckpoint<T>(
   }>("begin_codex_status_checkpoint", {
     updateRequestId,
     ...(committedReceiptToken ? { committedReceiptToken } : {}),
-  }).catch((error: unknown) => fail(error, new Map()));
+  }).catch((error: unknown) => {
+    notify({ action: "discover", outcome: "failed" });
+    return fail(error, new Map());
+  });
   const releases: (() => void)[] = [];
+  let saved = false;
   try {
     // Drain every started query before releasing the token, including failures.
+    for (const terminalId of Object.keys(discoveryFailures)) {
+      notify({ action: "discover", terminalId, outcome: "failed" });
+    }
+    let completed = 0;
     const results = await Promise.allSettled(
-      targets.map((target) => probeTerminal(token, target, releases, allowTaskInterrupt === true)),
+      targets.map(async (target) => {
+        const { terminalId } = target;
+        let last: CloseDetail = { action: "inspect" };
+        const progress = (detail: CloseDetail) => {
+          last = detail;
+          notify({ ...detail, terminalId }, completed, targets.length);
+        };
+        try {
+          await probeTerminal(token, target, releases, allowTaskInterrupt === true, progress);
+        } catch (error) {
+          completed++;
+          const message = String(error);
+          const outcome = /timed out|expired/i.test(message)
+            ? "timeout"
+            : message.includes("deletion limit")
+              ? "limit"
+              : "failed";
+          progress({ ...last, outcome });
+          throw error;
+        }
+        completed++;
+        progress({ ...last, outcome: "ok" });
+      }),
     );
     const failures = new Map(Object.entries(discoveryFailures));
     results.forEach((result, index) => {
@@ -289,21 +368,31 @@ export async function withCodexStatusCheckpoint<T>(
     // good proofs under the fence but can never authorize exit (ADR-0396).
     if (!failures.size || savePartial) {
       try {
+        notify({ action: "seal" });
         await invoke("seal_codex_status_checkpoint", {
           token,
           ...(failures.size ? { partial: true } : {}),
         });
       } catch (error) {
+        notify({ action: "seal", outcome: "failed" });
         diagnostics.push(String(error));
       }
     }
     if (diagnostics.length) return await fail(diagnostics.join("\n"), failures);
     const result = await checkpoint(Boolean(reusedCheckpoint));
+    saved = true;
     // Completion still requires the same token and native input fence.
+    report?.({ stage: "closing", completed: 0, total: null, detail: { action: "complete" } });
     await invoke("complete_codex_status_checkpoint", { token });
     return result;
   } finally {
     try {
+      report?.({
+        stage: saved ? "closing" : "checkpoint",
+        completed: 0,
+        total: null,
+        detail: { action: "release" },
+      });
       await invoke("finish_codex_status_checkpoint", { token });
     } finally {
       for (const release of releases) release();

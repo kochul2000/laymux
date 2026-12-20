@@ -467,6 +467,7 @@ pub fn run() {
             commands::get_app_update_status,
             commands::begin_app_close,
             commands::cancel_app_close,
+            commands::record_close_diagnostic,
             commands::report_app_update_preparation,
             commands::check_app_update,
             commands::install_app_update,

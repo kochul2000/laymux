@@ -8,6 +8,7 @@ import { useRemoteFileViewerSignal } from "@/hooks/useRemoteFileViewerSignal";
 import { saveBeforeClose, setBlockPersist } from "@/lib/persist-session";
 import { applySettingsSnapshot } from "@/lib/settings-snapshot";
 import { createCloseHandler, TERMINAL_CLOSE_BUDGET_MS } from "@/lib/window-close-handler";
+import { checkpointDetail, createCloseProgress } from "@/lib/close-progress";
 import { exitInterruptBudgetMs } from "@/lib/interrupt-terminals-on-exit";
 import { beginAppClose, cancelAppClose } from "@/lib/tauri-api";
 import { LifecycleModal } from "@/components/layout/LifecycleModal";
@@ -70,17 +71,42 @@ export function App() {
   const cleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     let cancelled = false;
-    const closeOpenTerminalSessions = async () => {
+    const closeOpenTerminalSessions = async (progress: ReturnType<typeof createCloseProgress>) => {
       const terminalIds = Array.from(
         new Set(useTerminalStore.getState().instances.map((i) => i.id)),
       );
-      await Promise.allSettled(terminalIds.map((id) => closeTerminalSession(id)));
+      let completed = 0;
+      const report = (terminalId?: string, outcome?: "ok" | "warning") =>
+        progress.report({
+          stage: "closing",
+          completed,
+          total: terminalIds.length,
+          detail: { action: "closing", terminalId, outcome },
+        });
+      if (!terminalIds.length) report();
+      await Promise.allSettled(
+        terminalIds.map(async (id) => {
+          report(id);
+          let outcome: "ok" | "warning" = "ok";
+          try {
+            await closeTerminalSession(id);
+          } catch {
+            // Terminal shutdown remains best-effort, including an already exited shell.
+            outcome = "warning";
+          } finally {
+            completed++;
+            report(id, outcome);
+          }
+        }),
+      );
     };
     import("@tauri-apps/api/window")
       .then(({ getCurrentWindow }) => {
         if (cancelled) return;
         const appWindow = getCurrentWindow();
         let exitSettings = useSettingsStore.getState().exit;
+        let progress: ReturnType<typeof createCloseProgress>;
+        let saved = false;
         const handler = createCloseHandler({
           beforeClose: async () => {
             if (!(await requestCloseConfirmation())) return false;
@@ -95,8 +121,10 @@ export function App() {
             return true;
           },
           onSaveProblem: async (error, pending) => {
+            if (error === "timeout") void progress.finish("timeout");
             const proceed = await waitForCloseDecision(error, pending);
             if (!proceed) {
+              await progress.finish("cancelled");
               await cancelAppClose();
               useLifecycleStore.setState({
                 open: false,
@@ -104,16 +132,25 @@ export function App() {
                 error: null,
                 progress: null,
               });
-            }
+            } else if (!saved) await progress.finish("forced");
             return proceed;
           },
           destroy: () => appWindow.destroy(),
           close: () => appWindow.close(),
           saveBeforeClose: async () => {
-            await captureWindowGeometry();
-            await saveBeforeClose(useLifecycleStore.getState().report, exitSettings);
-            useLifecycleStore.getState().report({ stage: "closing", completed: 0, total: null });
-            await closeOpenTerminalSessions();
+            saved = false;
+            progress = createCloseProgress(useLifecycleStore.getState().report);
+            try {
+              progress.report(checkpointDetail({ action: "geometry" }));
+              await captureWindowGeometry();
+              await saveBeforeClose(progress.report, exitSettings);
+              await closeOpenTerminalSessions(progress);
+              saved = true;
+              await progress.finish("ok");
+            } catch (error) {
+              await progress.finish("failed");
+              throw error;
+            }
           },
           // Widen the base save timeout by the kill-on-exit budget (issue #451)
           // so the confirmed Ctrl+C settle delay is not cut off.

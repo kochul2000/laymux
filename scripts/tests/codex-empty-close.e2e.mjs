@@ -1,6 +1,6 @@
 // 실제 빈 Codex가 실행 중인 격리 dev에서만 실행한다. 모델 요청·앱 종료는 하지 않는다.
 // LAYMUX_CODEX_WORKSPACE, LAYMUX_CDP_URL(기본 9342), LAYMUX_DEV_URL(기본 1420).
-// node scripts/tests/codex-empty-close.e2e.mjs [--expect-failure] [--delay-ms=26000]
+// node scripts/tests/codex-empty-close.e2e.mjs [--expect-failure] [--delay-ms=26000] [--expect-session-tab]
 import assert from "node:assert/strict";
 import path from "node:path";
 import { connectDevPage } from "./dev-cdp.mjs";
@@ -65,11 +65,12 @@ try {
       }
       if (!unverifiedError?.includes("Session attribution is not conclusive"))
         throw Error("미확인 귀속의 기존 차단이 유지되어야 한다");
-      await invoke("begin_app_close");
+      await invoke("begin_app_close", { interruptTerminals: false });
+      const steps = [];
       const started = performance.now();
       let saved, error, disk, sealedInputError;
       try {
-        saved = await withCodexStatusCheckpoint(true, undefined, async () => {
+        const save = async () => {
           const acquiring = await invoke("get_terminal_session_attributions");
           for (const id of unresolved) {
             if (acquiring[id]?.state !== "fresh")
@@ -93,7 +94,18 @@ try {
             reason: "close",
             requireConclusive: true,
           });
-        });
+        };
+        saved = await withCodexStatusCheckpoint(
+          true,
+          undefined,
+          save,
+          undefined,
+          undefined,
+          ({ detail }) => {
+            if (detail?.terminalId && !detail.outcome)
+              steps.push([detail.terminalId, detail.action]);
+          },
+        );
         disk = await invoke("load_settings");
       } catch (caught) {
         error = String(caught);
@@ -102,6 +114,7 @@ try {
       }
       return {
         ids,
+        steps,
         unresolved,
         before,
         unverifiedError,
@@ -128,6 +141,17 @@ try {
     assert.equal(result.error, undefined);
     assert.equal(result.saved.needsRetry, false);
     for (const id of result.unresolved) {
+      if (process.argv.includes("--expect-session-tab")) {
+        const actions = result.steps
+          .filter(([target]) => target === id)
+          .map(([, action]) => action);
+        assert.deepEqual(
+          actions.filter((step) =>
+            ["submit", "response", "sessionTab"].includes(step),
+          ),
+          ["submit", "response", "sessionTab"],
+        );
+      }
       assert.equal(
         result.saved.coverage.find((c) => c.terminalId === id)?.state,
         "fresh",

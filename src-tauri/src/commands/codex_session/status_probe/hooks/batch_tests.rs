@@ -52,6 +52,7 @@ fn fixture() -> (
                 clear_batches: 0,
                 next_step: None,
                 output_start: None,
+                moved_to_session: false,
                 proof: Some((id, false)),
                 hook_binding: Some(CodexHookBinding::Process(None)),
                 status_title: None,

@@ -41,6 +41,8 @@ pub(crate) struct CodexStatusTarget {
     pub clear_batches: u16,
     pub next_step: Option<CodexStatusStep>,
     pub output_start: Option<u64>,
+    /// Only a newer Session tab may supply evidence after leaving Overview.
+    pub moved_to_session: bool,
     pub proof: Option<(String, bool)>,
     pub hook_binding: Option<CodexHookBinding>,
     /// The live title captured alongside the current `/status` screen.

@@ -35,6 +35,10 @@ settings와 DB를 아우르는 원자적 구성 transaction은 없다. 계층별
 
 ### Codex 종료 확인
 
+[ADR-0400](../adr/0400-codex-close-progress-and-status-dialog.md)의 내부 IPC `read_codex_status_checkpoint`는 기존 대기(null)·검증된 ID(문자열)에 더해, 확인한 Overview에서 Session 탭으로 이동하면 이동 직전의 `TerminalRenderCheckpointTarget`을 반환한다. 프론트는 그 다음 출력부터 다시 확인한다. Rust는 현재 Session 탭의 전체 ID를 읽은 뒤 상태 창을 닫는다. 입력 키를 호출자가 지정할 수 없다.
+
+`record_close_diagnostic`는 명시적 종료 중 단계·결과와 숫자 지표만 허용하는 비동기 내부 IPC다. 기기별 `state.db` 옆에 `exit.jsonl`과 직전 `exit.previous.jsonl`을 각각 최대 512 KiB까지 둔다. Automation·Remote로 제공하지 않으며 기록 실패로 종료를 막지 않는다.
+
 [ADR-0396](../adr/0396-partial-session-checkpoints.md)에 따라 `begin_codex_status_checkpoint`는 `discoveryFailures`(terminal ID별 `{reason,confirmedCodex}`)를 함께 반환한다. `seal_codex_status_checkpoint(token, partial?)`의 부분 봉인은 같은 입력 차단에서 확인한 pane만 저장에 사용하고 완료 IPC를 거부한다. 부분 저장 뒤에도 종료 오류와 업데이트 실패 ACK를 유지한다. `save_session_checkpoint`는 Unknown과 ActiveButUnidentified를 미확인으로 보고한다. 에이전트 종류가 확인된 Unknown과 ActiveButUnidentified는 같은 제공자의 직전 기록만 보존한다. 제공자 충돌은 복원하지 않는다.
 
 [ADR-0296](../adr/0296-committed-checkpoint-reuse-on-finalization.md)의 내부 IPC `capture_session_checkpoint_receipt`/`commit_session_checkpoint_receipt(token,coverage,checkpointRevision)`는 검증·저장 성공과 같은 runtime snapshot을 연결한다. `begin_codex_status_checkpoint(updateRequestId?,committedReceiptToken?)`는 fence/drain 후 변경 없는 receipt이면 입력 대상 없이 `reusedCheckpoint:true`를 반환한다. 명시적 종료의 frontend는 해당 성공 commit을 재사용하고 terminal 기록 정리를 계속한다. 업데이트는 ADR-0323에 따라 이 재사용 경로를 호출하지 않고 새 snapshot을 저장한다. 토큰·파일·입력·제목·catalog·frontend revision 변화는 기존 검증으로 fallback한다. Automation/Remote에 receipt 등록 API를 노출하지 않는다.
