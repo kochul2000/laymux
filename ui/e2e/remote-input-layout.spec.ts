@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import { remoteClientMarkupWithoutXterm } from "./remote-client-assets";
 
 const STORAGE_KEY = "laymux.remote.keybar";
+const defaultCtrlT = { id: "u-defaultctrlt", label: "Ctrl+T", seq: "\x14", submit: false };
 
 type Page = import("@playwright/test").Page;
 
@@ -541,6 +542,28 @@ test.describe("Remote input action layout", () => {
       .toContain("u-good");
   });
 
+  test("기본 사용자 키 Ctrl+T는 내장 ^T와 별도로 배치하고 삭제할 수 있다", async ({ page }) => {
+    await openMarkup(page);
+    await expect(page.locator('#keyRow [data-key="c-t"]')).toHaveText("^T");
+    await expect(page.locator('[data-input-action="soft:u-defaultctrlt"]')).toHaveCount(0);
+
+    await page.locator("#drawerSettingsButton").click();
+    await openSetup(page, "inputAvailableKeys");
+    const key = chip(page, "soft:u-defaultctrlt");
+    await expect(key).toHaveText("Ctrl+T");
+    await key.click();
+    await expect(page.locator('#keyRow [data-key="u-defaultctrlt"]')).toHaveText("Ctrl+T");
+    expect((await storedConfig(page)).userKeys).toEqual([defaultCtrlT]);
+
+    await page.getByRole("button", { name: "Delete custom key Ctrl+T" }).click();
+    await page.reload();
+    await page.setContent(remoteClientMarkupWithoutXterm());
+    await page.locator("#drawerSettingsButton").click();
+    await expect(key).toHaveCount(0);
+    await expect(page.locator('#keyRow [data-key="c-t"]')).toHaveText("^T");
+    expect((await storedConfig(page)).userKeys).toEqual([]);
+  });
+
   test("registers a Ctrl combination custom key and deletes it again", async ({ page }) => {
     await openMarkup(page);
     await page.locator("#drawerSettingsButton").click();
@@ -561,11 +584,11 @@ test.describe("Remote input action layout", () => {
       .poll(async () =>
         ((await storedConfig(page)).userKeys || []).map((entry: { seq: string }) => entry.seq),
       )
-      .toEqual(["\u0007"]);
+      .toEqual([defaultCtrlT.seq, "\u0007"]);
 
     await page.getByRole("button", { name: "Delete custom key ^G" }).click();
     await expect(page.locator('[data-input-action^="soft:u-"]')).toHaveCount(0);
-    await expect.poll(async () => (await storedConfig(page)).userKeys).toEqual([]);
+    await expect.poll(async () => (await storedConfig(page)).userKeys).toEqual([defaultCtrlT]);
   });
 
   test("registers a raw escape sequence and reports invalid input", async ({ page }) => {
@@ -587,7 +610,7 @@ test.describe("Remote input action layout", () => {
       .poll(async () =>
         ((await storedConfig(page)).userKeys || []).map((entry: { seq: string }) => entry.seq),
       )
-      .toEqual(["\u001b[1;5C"]);
+      .toEqual([defaultCtrlT.seq, "\u001b[1;5C"]);
 
     await page.reload();
     await page.setContent(remoteClientMarkupWithoutXterm());
@@ -605,7 +628,7 @@ test.describe("Remote input action layout", () => {
     await page.getByLabel("Send Enter").check();
     await page.getByRole("button", { name: "Add custom key" }).click();
     await expect(page.getByLabel("Send Enter")).not.toBeChecked();
-    const [key] = (await storedConfig(page)).userKeys;
+    const [, key] = (await storedConfig(page)).userKeys;
     expect(key).toMatchObject({ label: "Run", seq: "run\n", submit: true });
     await page.reload();
     await page.setContent(remoteClientMarkupWithoutXterm());
@@ -616,6 +639,7 @@ test.describe("Remote input action layout", () => {
     await page.getByLabel("Custom key sequence").fill("run\\n");
     await page.getByRole("button", { name: "Add custom key" }).click();
     expect((await storedConfig(page)).userKeys).toEqual([
+      defaultCtrlT,
       key,
       expect.objectContaining({ label: "Raw", seq: "run\n", submit: false }),
     ]);
@@ -652,7 +676,7 @@ test.describe("Remote input action layout", () => {
       .poll(async () =>
         ((await storedConfig(page)).userKeys || []).map((entry: { seq: string }) => entry.seq),
       )
-      .toEqual(["run\r"]);
+      .toEqual([defaultCtrlT.seq, "run\r"]);
   });
 
   test("updates the Keys-row empty state when Send becomes visible in Composer", async ({

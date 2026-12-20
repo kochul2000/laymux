@@ -178,7 +178,10 @@ mod tests {
         ] {
             assert_eq!(defaults[key], expected, "{key}");
         }
-        assert_eq!(defaults["inputBarUserKeys"], json!([]));
+        assert_eq!(
+            defaults["inputBarUserKeys"],
+            json!([{"id":"u-defaultctrlt","label":"Ctrl+T","seq":"\x14","submit":false}])
+        );
         assert_eq!(
             defaults["inputBarZones"]["main"]["left"],
             json!(["soft:c-c", "soft:q", "soft:esc", "soft:clearPane"])
