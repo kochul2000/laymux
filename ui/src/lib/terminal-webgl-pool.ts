@@ -2,15 +2,16 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import type { Terminal } from "@xterm/xterm";
 import { monotonicNow } from "./terminal-view-runtime";
 
-// ADR-0398. 4개씩 세 화면을 유지하는 보수적 초기 정책. 기기 한계와는 별개다.
+// ADR-0398, ADR-0402. 4개씩 세 화면을 유지하는 보수적 초기 정책. 기기 한계와는 별개다.
 const MAX_ADDONS = 12;
-const HIDDEN_GRACE_MS = 1_000;
+// 포커스가 잠깐 지나갈 때에는 다른 전경 터미널을 DOM으로 전환하지 않는다.
+const FOCUS_HOLD_MS = 150;
 // WebView2에서 동시 컨텍스트 생성으로 GPU 프로세스가 종료되는 것을 막는다.
 const STAGGER_MS = 150;
 
 interface Entry {
   terminal: Terminal;
-  focused: () => boolean;
+  focusedSince?: number;
   hiddenSince?: number;
   addon?: WebglAddon;
   retired: boolean;
@@ -49,13 +50,24 @@ export class TerminalWebglPool {
   constructor(private readonly limit = MAX_ADDONS) {}
 
   // 최초 양의 크기에서 terminal.open() 이후 호출한다. 같은 ID의 재마운트도 별개다.
-  register(terminal: Terminal, focused: () => boolean) {
-    const entry: Entry = { terminal, focused, retired: false };
+  register(terminal: Terminal, focused: boolean) {
+    const entry: Entry = {
+      terminal,
+      focusedSince: focused ? monotonicNow() : undefined,
+      retired: false,
+    };
     this.waiting.add(entry);
     this.schedule();
     return {
       get state() {
         return entry.retired ? "retired" : entry.addon ? "active" : "waiting";
+      },
+      setFocused: (value: boolean) => {
+        if (entry.retired || value === (entry.focusedSince !== undefined)) return;
+        entry.focusedSince = value ? monotonicNow() : undefined;
+        // 배정·포커스 획득 순으로 유지해 최근 사용한 전경을 보호한다.
+        if (value && this.owners.delete(entry)) this.owners.add(entry);
+        this.schedule();
       },
       setVisible: (visible: boolean) => {
         if (entry.retired || visible === (entry.hiddenSince === undefined)) return;
@@ -95,42 +107,53 @@ export class TerminalWebglPool {
     this.timer = undefined;
     if (!this.waiting.size) return;
 
-    let oldest: Entry | undefined;
+    const queue = [...this.waiting];
+    const next = queue.find((entry) => entry.focusedSince !== undefined) ?? queue[0];
+    let donor: Entry | undefined;
     let start = this.nextStart;
     if (this.owners.size >= this.limit) {
       for (const owner of this.owners) {
         if (
           owner.hiddenSince !== undefined &&
-          owner.hiddenSince < (oldest?.hiddenSince ?? Infinity)
+          owner.hiddenSince < (donor?.hiddenSince ?? Infinity)
         ) {
-          oldest = owner;
+          donor = owner;
         }
       }
-      // 전부 표시 중이면 기본 DOM을 유지하고 다음 숨김·폐기까지 잠든다.
-      if (oldest?.hiddenSince === undefined) return;
-      start = Math.max(start, oldest.hiddenSince + HIDDEN_GRACE_MS);
+      if (!donor) {
+        if (next.focusedSince === undefined) return;
+        donor = [...this.owners].find((owner) => owner.focusedSince === undefined);
+        if (!donor) return;
+        start = Math.max(start, next.focusedSince + FOCUS_HOLD_MS);
+      }
     }
 
     this.timer = setTimeout(
-      () => this.dispatch(start, oldest),
+      () => this.dispatch(start, next, donor),
       Math.max(0, Math.ceil(start - monotonicNow())),
     );
   }
 
-  private dispatch(start: number, oldest?: Entry) {
+  private dispatch(start: number, next: Entry, donor?: Entry) {
     this.timer = undefined;
-    // 타이머가 일찍 깨어나도 실제 생성 간격과 회수 유예를 보장한다.
     if (monotonicNow() < start) return this.schedule();
-    const queue = [...this.waiting];
-    const next = queue.find((entry) => entry.focused()) ?? queue[0];
-    if (hostVisible(next) === false || (oldest && hostVisible(oldest))) {
-      // 곧 도착할 ResizeObserver가 다시 예약한다. 한 프레임 안에 원위치해
-      // 관찰 이벤트 자체가 생략되는 경우에도 다음 차례를 놓치지 않는다.
+    // 스택 전환 직후 ResizeObserver보다 먼저 실행되면, 실제로 숨은
+    // 소유자를 두고 무관한 전경을 밀어내거나 돌아온 소유자를 회수하지 않는다.
+    if (
+      hostVisible(next) === false ||
+      (donor &&
+        (donor.hiddenSince !== undefined
+          ? hostVisible(donor)
+          : [...this.owners].some((owner) => hostVisible(owner) === false)))
+    ) {
       this.timer = setTimeout(() => this.schedule(), STAGGER_MS);
       return;
     }
     this.waiting.delete(next);
-    if (oldest) this.detach(oldest);
+    if (donor) {
+      this.detach(donor);
+      if (!donor.retired && donor.hiddenSince === undefined) this.waiting.add(donor);
+    }
     this.nextStart = monotonicNow() + STAGGER_MS;
     try {
       const addon = new WebglAddon(true); // 스크린샷용 preserveDrawingBuffer

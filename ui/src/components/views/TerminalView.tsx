@@ -1189,6 +1189,7 @@ export function TerminalView({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const isReady = readyGeneration === terminalGeneration;
   const isFocusedRef = useRef(isFocused);
+  const webglRef = useRef<ReturnType<typeof terminalWebglPool.register> | undefined>(undefined);
   const activityRef = useRef<TerminalActivityInfo | undefined>(undefined);
   const stabilizeInteractiveCursorRef = useRef(true);
   const overlayCursorShapeRef = useRef<"bar" | "underscore" | "filledBox">("bar");
@@ -1208,6 +1209,7 @@ export function TerminalView({
   useLayoutEffect(() => {
     onKeyboardActivityRef.current = onKeyboardActivity;
     isFocusedRef.current = isFocused;
+    webglRef.current?.setFocused(isFocused);
     syncGroupRef.current = syncGroup;
     cwdSendRef.current = cwdSend;
     cwdReceiveRef.current = cwdReceive;
@@ -4070,7 +4072,6 @@ export function TerminalView({
     let releaseTerminalWriteTurn: (() => void) | undefined;
     let lastTerminalOutputAt = 0;
     let deferredTerminalFit: TerminalFitRequest | undefined;
-    let webgl: ReturnType<typeof terminalWebglPool.register> | undefined;
     let lastWebglFit: { cols: number; rows: number } | undefined;
     let deferredResizeRequestedAt = 0;
     let deferredResizeQuietTimer: ReturnType<typeof setTimeout> | undefined;
@@ -4227,7 +4228,7 @@ export function TerminalView({
         if (checkpointGeometry) terminal.resize(checkpointGeometry.cols, checkpointGeometry.rows);
         else fitAddon.fit();
         lastWebglFit =
-          !checkpointGeometry && webgl?.state === "active"
+          !checkpointGeometry && webglRef.current?.state === "active"
             ? { cols: terminal.cols, rows: terminal.rows }
             : undefined;
       } finally {
@@ -6486,7 +6487,7 @@ export function TerminalView({
       const isNowHidden = width === 0 || height === 0;
       renderObservation.setVisible(!isNowHidden);
       isContainerHiddenRef.current = isNowHidden;
-      webgl?.setVisible(!isNowHidden);
+      webglRef.current?.setVisible(!isNowHidden);
       if (isNowHidden) outputReconnect?.leave();
       else if (prevWasHidden) {
         outputReconnect?.enter();
@@ -6521,7 +6522,7 @@ export function TerminalView({
         }
         bindHelperTextareaEvents();
         if (shouldUseWebgl && !cancelled) {
-          webgl = terminalWebglPool.register(terminal, () => isFocusedRef.current);
+          webglRef.current = terminalWebglPool.register(terminal, isFocusedRef.current);
         }
         // Rebuild hook for a foreign atlas clear (issue #571). Registered under
         // the instance id only — a second registration under paneId would
@@ -6572,7 +6573,7 @@ export function TerminalView({
           // WebGL은 셀 폭을 장치 픽셀로 내림하지만 임시 DOM은 소수 폭을 쓴다.
           // 회수 뒤 같은 크기·격자로 복귀할 때 이 차이만으로 PTY를 줄이지 않는다.
           const restoringWebglGrid =
-            webgl?.state === "waiting" &&
+            webglRef.current?.state === "waiting" &&
             lastWebglFit?.cols === terminal.cols &&
             lastWebglFit.rows === terminal.rows &&
             !checkpointGeometry &&
@@ -6669,7 +6670,8 @@ export function TerminalView({
       remoteResizeSyncTarget = undefined;
       clearRemoteResizeSyncTimeout();
       clearRemoteResizeSyncRetry();
-      webgl?.dispose();
+      webglRef.current?.dispose();
+      webglRef.current = undefined;
       if (resizeFitTimer !== undefined) clearTimeout(resizeFitTimer);
       if (sessionLimitTimer !== undefined) clearTimeout(sessionLimitTimer);
       if (sessionLimitSubmitTimer !== undefined) clearTimeout(sessionLimitSubmitTimer);

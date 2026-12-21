@@ -306,11 +306,13 @@ atlas 는 이 pane 만의 것이 아니다 — 같은 render config 의 터미�
 
 터미널 스크롤바 geometry는 설정으로 노출하지 않는다([ADR-0217](../adr/0217-fixed-terminal-scrollbar-layout.md)). `TerminalView`는 xterm v6의 `overviewRuler.width=0`을 고정한다. 현재 고정된 xterm v6와 FitAddon은 이 값을 기본 스크롤바 폭 14px로 fallback하므로 셀 격자는 같은 우측 gutter를 계속 예약하지만, overview-ruler canvas와 그 구분선은 렌더하지 않는다. 이 고정 geometry는 런타임 설정 변경이나 추가 reflow 원인이 아니다.
 
-#### WebGL 애드온 할당과 회수 ([ADR-0398](../adr/0398-terminal-webgl-pool.md))
+#### WebGL 애드온 할당과 회수 ([ADR-0398](../adr/0398-terminal-webgl-pool.md), [ADR-0402](../adr/0402-foreground-webgl-priority.md))
 
-`TerminalView`는 처음 양의 크기에서 xterm을 열고 `terminal-webgl-pool.ts`에 등록한다. 같은 ResizeObserver가 양축의 표시 상태를 갱신한다. WebView별 타이머 하나가 실제 생성 시도 사이 150ms를 보장하고 실행 시 보이는 대기자 중 현재 포커스를 우선한다. 12개를 모두 할당했다면 가장 오래 숨은 애드온부터 1초 유예 뒤 자리를 내준다. 다시 보이거나 수요가 없어지면 회수를 취소한다. 모두 보이면 추가 터미널은 포커스를 받아도 기본 DOM 렌더러로 대기한다. 할당 직전에는 새 터미널과 회수 대상의 현재 호스트 크기를 재확인한다.
+`TerminalView`는 처음 양의 크기에서 xterm을 열고 `terminal-webgl-pool.ts`에 등록한다. 같은 ResizeObserver가 양축의 표시 상태를 갱신한다. WebView별 타이머 하나가 실제 생성 시도 사이 150ms를 보장하고 실행 시 보이는 대기자 중 현재 포커스를 우선한다. 스택에서는 활성 레이어만 표시되며 숨긴 레이어는 포커스 여부와 관계없이 배정 대상에서 제외한다. 포커스 변경은 크기가 그대로여도 풀에 통지한다.
 
-해제 시 xterm이 DOM 렌더러로 교체하고 공유 atlas 소유권을 반납한다. 기존 캔버스 분리 후에만 `WEBGL_lose_context`를 호출하므로 의도한 반환은 호스트의 손실 진단에 들어가지 않는다. 초기화 오류와 xterm의 3초 복구 실패는 해당 xterm 수명 동안 DOM으로 남긴다. 숨김으로 회수한 경우 같은 xterm에 새 애드온을 붙인다. 렌더러 교체는 xterm의 선택 갱신과 전체 다시 그리기를 사용하며 fit·PTY resize·atlas clear를 별도로 요청하지 않는다. 숨김 복귀의 기존 reflow와 §8.20 공유 무효화는 계속 적용한다.
+12개가 모두 사용 중이고 전경 대기자가 있으면 가장 오래 숨은 애드온을 다음 생성 차례에 회수한다. 모두 보이는 경우에는 150ms 이상 포커스된 대기자에게만 자리를 양보한다. 포커스 없는 소유자 중 배정 또는 마지막 포커스 획득이 가장 오래된 터미널을 대기열로 돌려보낸다. 같은 우선순위끼리 교체하지 않는다. 배정 직전에 호스트 크기를 다시 확인하며 포커스나 표시가 달라지면 다시 판단한다.
+
+해제 시 xterm이 DOM 렌더러로 교체하고 공유 atlas 소유권을 반납한다. 기존 캔버스 분리 후에만 `WEBGL_lose_context`를 호출하므로 의도한 반환은 호스트의 손실 진단에 들어가지 않는다. 초기화 오류와 xterm의 3초 복구 실패는 해당 xterm 수명 동안 DOM으로 남긴다. 정상 회수 뒤 차례가 오면 같은 xterm에 새 애드온을 붙인다. 렌더러 교체는 xterm의 선택 갱신과 전체 다시 그리기를 사용하며 fit·PTY resize·atlas clear를 별도로 요청하지 않는다. 숨김 복귀의 기존 reflow와 §8.20 공유 무효화는 계속 적용한다.
 
 WebGL은 셀 폭을 장치 픽셀 단위로 내림하고 DOM은 소수 폭을 사용한다. 회수 후 WebGL 재할당을 기다릴 때 호스트가 직전 양의 크기와 같고 마지막 WebGL fit의 행·열이 유지되면 임시 DOM의 격자 제안 차이만으로 재조정하지 않는다. 미완료 resize와 보류된 reflow, checkpoint와 원격 제어 변경에는 이 예외를 적용하지 않는다. 복귀 시 다시 그리기와 공유 atlas 처리는 동일하다.
 

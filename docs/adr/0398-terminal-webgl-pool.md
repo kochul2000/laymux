@@ -1,6 +1,6 @@
 # 0398. 화면에 보이는 터미널에 WebGL을 우선 할당하고 부족할 때만 숨은 애드온을 회수한다
 
-- Status: Accepted
+- Status: Accepted (포화 시 회수 순서와 유예 조건은 Superseded by [0402](0402-foreground-webgl-priority.md))
 - Date: 2026-12-19
 - Source: [#1356](https://github.com/kochul2000/laymux/issues/1356), [data-flow §8.4·§8.20](../architecture/data-flow.md), [ADR-0043](0043-global-terminal-ready-startup-slot.md), [ADR-0064](0064-shared-webgl-atlas-clear-fanout.md), [ADR-0397](0397-render-incident-history.md)
 
