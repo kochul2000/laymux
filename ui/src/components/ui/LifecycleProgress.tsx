@@ -6,6 +6,7 @@ import {
   lifecycleCopy,
   lifecycleSteps,
   progressPercent,
+  updateLine,
   type ExitProgress,
 } from "@/lib/lifecycle-progress";
 import "./lifecycle.css";
@@ -105,7 +106,17 @@ export function LifecycleProgress({
             <span>{copy[stage]}</span>
             {index === active && (
               <>
-                {kind === "close" && progress.detail ? (
+                {kind === "update" ? (
+                  <div className="lifecycle-step-detail lifecycle-update-line">
+                    {Object.entries(updateLine(progress, copy, failed)).map(([part, text]) =>
+                      text ? (
+                        <span key={part} className={`lifecycle-${part}`}>
+                          {text}
+                        </span>
+                      ) : null,
+                    )}
+                  </div>
+                ) : progress.detail ? (
                   <CloseLine key={progress.startedAt} progress={progress} ko={ko} failed={failed} />
                 ) : (
                   <div className="lifecycle-step-detail">

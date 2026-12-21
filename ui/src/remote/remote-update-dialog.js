@@ -3,6 +3,7 @@ import {
   lifecycleCopy,
   lifecycleSteps,
   progressPercent,
+  updateLine,
   updateProgress,
 } from "../lib/lifecycle-progress.ts";
 import "../components/ui/lifecycle.css";
@@ -141,8 +142,10 @@ export function createRemoteUpdateDialog({ check, install, getCanInstall }) {
         body.append(element("span", "", copy[stage]));
         if (index === active) {
           const percent = progressPercent(progress);
-          const detail = element("div", "lifecycle-step-detail");
-          detail.append(element("span", "", percent === null ? "" : `${percent}%`));
+          const detail = element("div", "lifecycle-step-detail lifecycle-update-line");
+          for (const [part, text] of Object.entries(updateLine(progress, copy))) {
+            if (text) detail.append(element("span", `lifecycle-${part}`, text));
+          }
           body.append(detail);
           const track = element("div", "lifecycle-track");
           track.setAttribute("role", "progressbar");

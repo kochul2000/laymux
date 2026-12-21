@@ -2060,10 +2060,19 @@ describe("saveBeforeClose", () => {
     daemonHandoff: true,
   } as const;
 
+  it("복원 정보 일괄 저장은 실제 확인과 쓰기 시점만 알린다", async () => {
+    const updateActivity = vi.fn();
+    await flushSessionCheckpoint({ reason: "update", requireConclusive: true, updateActivity });
+    expect(updateActivity.mock.calls).toEqual([["observe"], ["recheck"], ["write"]]);
+    expect(saveLocalSession).toHaveBeenCalledOnce();
+  });
+
   it("데몬 인계 시 동일한 레이아웃과 CWD는 마지막 DB 커밋을 사용하고 귀속 탐색을 생략한다", async () => {
     const saved = await flushSessionCheckpoint();
     vi.clearAllMocks();
-    const updated = await flushSessionCheckpoint(daemonUpdate);
+    const updateActivity = vi.fn();
+    const updated = await flushSessionCheckpoint({ ...daemonUpdate, updateActivity });
+    expect(updateActivity.mock.calls).toEqual([["observe"]]);
     expect(updated.checkpointCommitId).toBe(saved.checkpointCommitId);
     expect(saveLocalSession).not.toHaveBeenCalled();
     expect(getTerminalSessionAttributions).not.toHaveBeenCalled();

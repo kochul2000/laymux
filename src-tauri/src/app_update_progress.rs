@@ -23,6 +23,48 @@ pub struct ExitProgress {
     pub completed: u64,
     pub total: Option<u64>,
     pub warning: Option<String>,
+    /// PC와 Remote의 표시 전용 정보. 종료 진단의 터미널 ID와 입력 내용은 포함하지 않는다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<PreparationActivity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparationActivity {
+    action: PreparationAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pane: Option<PreparationPane>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PreparationAction {
+    Observe,
+    Recheck,
+    Write,
+    Partial,
+    Outputs,
+    Cleanup,
+    Display,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparationPane {
+    number: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dock: Option<DockPosition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum DockPosition {
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 impl AppState {
@@ -115,6 +157,7 @@ pub(crate) fn begin_scope(
         completed: 0,
         total: None,
         warning: None,
+        activity: None,
     })?;
     super::publish(app, &status);
     Ok(())
@@ -137,6 +180,47 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preparation_preserves_the_legacy_wire_shape_without_activity() {
+        let legacy = json!({
+            "stage": "checkpoint", "completed": 0, "total": null, "warning": null,
+        });
+        let progress: ExitProgress = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(progress).unwrap(), legacy);
+    }
+
+    #[test]
+    fn preparation_shares_only_display_fields_and_clears_the_previous_pane() {
+        let manager = UpdateManager::default();
+        manager.mark_preparing().unwrap();
+        for (activity, expected) in [
+            (
+                json!({
+                    "action": "outputs", "draft": "private",
+                    "pane": {"number": 2, "workspace": "개발", "terminalId": "private"},
+                }),
+                json!({"action": "outputs", "pane": {"number": 2, "workspace": "개발"}}),
+            ),
+            (
+                json!({"action": "outputs", "pane": {"number": 1, "dock": "bottom"}}),
+                json!({"action": "outputs", "pane": {"number": 1, "dock": "bottom"}}),
+            ),
+            (
+                json!({"action": "display", "pane": null}),
+                json!({"action": "display"}),
+            ),
+        ] {
+            let progress = serde_json::from_value(json!({
+                "stage": "handoff", "completed": 1, "total": 3, "activity": activity,
+            }))
+            .unwrap();
+            manager.report_preparation(progress).unwrap();
+            let snapshot = serde_json::to_value(manager.snapshot().unwrap()).unwrap();
+            assert_eq!(snapshot["preparation"]["activity"], expected);
+        }
+    }
 
     #[test]
     fn close_keeps_the_first_confirmation_until_cancelled() {
@@ -162,6 +246,7 @@ mod tests {
             completed: 0,
             total: None,
             warning: None,
+            activity: None,
         };
         let status = manager.report_preparation(progress.clone()).unwrap();
         assert_eq!(
@@ -190,6 +275,7 @@ mod tests {
             completed: 300,
             total: Some(700),
             warning: None,
+            activity: None,
         };
         let status = manager.report_preparation(progress.clone()).unwrap();
         let json = serde_json::to_value(&status).unwrap();

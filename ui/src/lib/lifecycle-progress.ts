@@ -1,5 +1,7 @@
+import type { DockPosition } from "@/stores/types";
 import type { CloseDetail } from "./close-progress";
 import type { AppUpdateStatus } from "./tauri-api";
+import { formatBytes } from "./preview/format";
 
 export type LifecycleStage =
   | "downloading"
@@ -11,11 +13,20 @@ export type LifecycleStage =
   | "caching"
   | "installing"
   | "closing";
+export interface UpdateActivity {
+  action: "observe" | "recheck" | "write" | "partial" | "outputs" | "cleanup" | "display";
+  pane?: {
+    number: number;
+    workspace?: string;
+    dock?: DockPosition;
+  };
+}
 export interface ExitProgress {
   stage: LifecycleStage;
   completed: number;
   total: number | null;
   warning?: string | null;
+  activity?: UpdateActivity;
   /** Desktop close only. Never sent as update progress. */
   detail?: CloseDetail;
   startedAt?: number;
@@ -64,6 +75,25 @@ export function lifecycleSteps(
 }
 export const lifecycleCopy = {
   ko: {
+    startingDownload: "다운로드 준비 중",
+    receiving: "다운로드 중",
+    verifying: "설치 파일 검증 중",
+    draining: "터미널 입력 처리 대기 중",
+    checkingFolders: "작업 폴더 확인 중",
+    observing: "작업 폴더와 대화 확인 중",
+    rechecking: "세션 변경 여부 재확인 중",
+    writing: "복원 정보 반영 중",
+    writingPartial: "확인된 복원 정보 저장 중",
+    savingHistory: "기록 저장 중",
+    savedHistory: "기록 저장 완료",
+    cleaning: "이전 기록 정리 중",
+    savingDisplay: "표시 정보 저장 중",
+    startingInstaller: "설치 프로그램 실행 중",
+    stopped: "업데이트 준비 중단",
+    leftDock: "왼쪽 Dock",
+    rightDock: "오른쪽 Dock",
+    topDock: "상단 Dock",
+    bottomDock: "하단 Dock",
     downloading: "업데이트 다운로드 및 검증",
     preparing: "업데이트 준비",
     handoff: "터미널 인계 준비",
@@ -104,6 +134,25 @@ export const lifecycleCopy = {
     shutdownWarning: "지금 종료하면 아직 저장하지 못한 기록이 사라질 수 있습니다.",
   },
   en: {
+    startingDownload: "Preparing download",
+    receiving: "Downloading",
+    verifying: "Verifying package",
+    draining: "Waiting for terminal input to finish",
+    checkingFolders: "Checking working folders",
+    observing: "Checking folders and conversations",
+    rechecking: "Rechecking session changes",
+    writing: "Updating restore information",
+    writingPartial: "Saving verified restore information",
+    savingHistory: "Saving history",
+    savedHistory: "History saved",
+    cleaning: "Clearing old history",
+    savingDisplay: "Saving display context",
+    startingInstaller: "Starting the installer",
+    stopped: "Update preparation stopped",
+    leftDock: "Left Dock",
+    rightDock: "Right Dock",
+    topDock: "Top Dock",
+    bottomDock: "Bottom Dock",
     downloading: "Download and verify update",
     preparing: "Prepare update",
     handoff: "Prepare terminal handoff",
@@ -145,3 +194,49 @@ export const lifecycleCopy = {
     shutdownWarning: "Closing now may lose terminal history that has not been saved.",
   },
 };
+
+/** PC와 Remote가 같은 순서로 표시한다. Remote 번역 객체와 사용자 문자열을 섞지 않는다. */
+export function updateLine(progress: ExitProgress, copy: typeof lifecycleCopy.en, failed = false) {
+  const { stage, completed, total, activity } = progress;
+  const percent = progressPercent(progress);
+  function action() {
+    if (failed) return copy.stopped;
+    if (stage === "downloading") {
+      if (!completed) return copy.startingDownload;
+      return percent === 100 ? copy.verifying : copy.receiving;
+    }
+    if (stage === "preparing") return copy.draining;
+    if (stage === "installing") return copy.startingInstaller;
+    switch (activity?.action) {
+      case "recheck":
+        return copy.rechecking;
+      case "write":
+        return copy.writing;
+      case "partial":
+        return copy.writingPartial;
+      case "cleanup":
+        return copy.cleaning;
+      case "display":
+        return copy.savingDisplay;
+    }
+    if (activity?.action === "outputs" || stage === "caching" || (stage === "handoff" && total))
+      return percent === 100 ? copy.savedHistory : copy.savingHistory;
+    return stage === "handoff" ? copy.checkingFolders : copy.observing;
+  }
+  const pane =
+    !failed && activity?.action === "outputs" && percent !== 100 ? activity.pane : undefined;
+  return {
+    action: action(),
+    pane: pane ? `pane ${pane.number}` : "",
+    location: pane?.workspace ?? (pane?.dock ? copy[`${pane.dock}Dock`] : ""),
+    count:
+      stage === "downloading"
+        ? completed > 0
+          ? formatBytes(completed)
+          : ""
+        : total
+          ? `${completed}/${total}`
+          : "",
+    percent: percent === null ? "" : `${percent}%`,
+  };
+}

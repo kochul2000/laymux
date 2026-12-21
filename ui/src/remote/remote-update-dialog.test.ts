@@ -19,6 +19,41 @@ const status = {
   operation: "idle",
 };
 describe("Remote update dialog", () => {
+  it("실시간으로 바뀌는 대상과 진행 수치를 표시하고 워크스페이스 이름을 문자로 처리한다", () => {
+    const modal = createRemoteUpdateDialog({
+      check: vi.fn(),
+      install: vi.fn(),
+      getCanInstall: () => true,
+    });
+    const progress = { stage: "handoff", completed: 1, total: 4 };
+    const preparing = { ...status, operation: "preparing" };
+    const line = () => document.querySelector(".lifecycle-step-detail");
+    modal.update({
+      ...preparing,
+      preparation: {
+        ...progress,
+        activity: { action: "outputs", pane: { number: 5, workspace: "<b>Settings</b>" } },
+      },
+    });
+    for (const text of ["Saving history", "pane 5", "<b>Settings</b>", "1/4", "25%"])
+      expect(line()).toHaveTextContent(text);
+    expect(line()?.querySelector("b")).toBeNull();
+    modal.update({
+      ...preparing,
+      preparation: {
+        ...progress,
+        completed: 3,
+        activity: { action: "outputs", pane: { number: 2, dock: "bottom" } },
+      },
+    });
+    expect(line()).not.toHaveTextContent("pane 5");
+    for (const text of ["pane 2", "Bottom Dock", "3/4", "75%"])
+      expect(line()).toHaveTextContent(text);
+    modal.update({ ...status, operation: "installing" });
+    expect(line()).toHaveTextContent("Starting the installer");
+    expect(line()).not.toHaveTextContent("pane");
+    modal.destroy();
+  });
   it("데몬 인계 진행률을 표시하고 설치까지 실제 인계 단계만 유지한다", () => {
     const modal = createRemoteUpdateDialog({
       check: vi.fn(),

@@ -3,6 +3,7 @@ import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useDockStore } from "@/stores/dock-store";
 import type { ProgressReporter } from "./lifecycle-progress";
+import type { UpdateObserver } from "./update-activity";
 import { getTerminalSerializer, type SerializeFn } from "./terminal-serialize-registry";
 import { assertSettingsWriteAllowed, isSettingsWriteBlocked } from "./settings-write-guard";
 
@@ -126,7 +127,10 @@ export function cancelUpdateOutputCache(): void {
 }
 
 /** 실사용 레이어·독만 인계한다. 고아 파일 정리는 다음 시작의 useSessionPersistence가 맡는다. */
-export function cacheDaemonUpdateOutputs(report: ProgressReporter): Promise<void> {
+export function cacheDaemonUpdateOutputs(
+  report: ProgressReporter,
+  activity?: UpdateObserver,
+): Promise<void> {
   cancelUpdateOutputCache();
   return enqueue(async () => {
     assertSettingsWriteAllowed();
@@ -134,7 +138,9 @@ export function cacheDaemonUpdateOutputs(report: ProgressReporter): Promise<void
     const ids = activeOutputIds().filter((id) => dirty(id, limit));
     let completed = 0;
     const writes = ids.map(async (id) => {
-      await saveOutput(id, limit);
+      const writing = saveOutput(id, limit);
+      activity?.watch(id, writing, ids.length);
+      await writing;
       await report({ stage: "handoff", completed: ++completed, total: ids.length });
     });
     const results = await Promise.allSettled(writes);
