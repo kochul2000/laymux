@@ -1482,16 +1482,16 @@ export function TerminalView({
     // these owners before PTY creation so a zero-sized desktop surface still
     // preserves output and can serve Remote/Automation while its DOM renderer
     // waits for usable dimensions (ADR-0161).
+    let outputCacheRevision = 0;
     // ADR-0394: 퀵 셸은 Remote의 메모리 체크포인트만 제공한다.
     if (!onQuickExit) {
       const serializeAddon = new SerializeAddon();
       terminal.loadAddon(serializeAddon);
-      if (paneId) {
-        registerTerminalSerializer(paneId, () => serializeTerminalOutput(terminal, serializeAddon));
-      }
-      registerTerminalSerializer(instanceId, () =>
-        serializeTerminalOutput(terminal, serializeAddon),
-      );
+      const serialize = Object.assign(() => serializeTerminalOutput(terminal, serializeAddon), {
+        revision: () => outputCacheRevision,
+      });
+      if (paneId) registerTerminalSerializer(paneId, serialize);
+      registerTerminalSerializer(instanceId, serialize);
     }
 
     const dumpBuffer = (limit: number) => {
@@ -3078,6 +3078,7 @@ export function TerminalView({
     let inputUsedTab = false;
     let pendingClaudeSlash: { input: string; scope: InputHistoryScope } | undefined;
     const writeParsedDisposable = terminal.onWriteParsed(() => {
+      outputCacheRevision++;
       observeClaudeSlash();
       // ADR-0188/0220: 안정된 화면에서는 밑줄 아래 원문이 달라진 항목만
       // 거둔다. DEC 2026 중간 버퍼는 아직 표시된 화면이 아니므로 보류한다.
@@ -4032,6 +4033,7 @@ export function TerminalView({
       resizeTerminal(instanceId, cols, rows);
     // Handle terminal resize — notify backend PTY
     terminal.onResize(({ cols, rows }) => {
+      outputCacheRevision++;
       if (!localTerminalControlAllowed()) return;
       if (suppressBackendResizeDuringFit) return;
       resizeBackendTerminal(cols, rows).catch(() => {});
@@ -5965,6 +5967,7 @@ export function TerminalView({
                 .getState()
                 .updateInstanceInfo(instanceId, { generation: attachment.state.generation });
               terminal.reset();
+              outputCacheRevision++;
               resetStreamDerivedCursorState();
               if (cached) {
                 await trackedTerminalWriteAsync(cached);

@@ -48,8 +48,8 @@ pub(crate) async fn prepare(
     let mut checkpoint_commit_id = 0;
     let app = guard.app.clone();
     let state = Arc::clone(&guard.state);
-    // Same fence/drain, backend scope, frontend listener, durable save, output
-    // cache and ACK as installation. No synthetic event or successful IPC mock.
+    // Exercise real ownership selection, incremental handoff or disk restore,
+    // and the frontend ACK without running an installer.
     super::install::prepare(&state, false, || async {
         guard.owns_fence = true;
         checkpoint_commit_id =
@@ -74,12 +74,7 @@ fn begin_preparation(state: &AppState) -> Result<UpdateStatus, String> {
     }
     let previous = status.clone();
     status.operation = UpdateOperation::Preparing;
-    status.preparation = Some(ExitProgress {
-        stage: super::progress::PreparationStage::Checkpoint,
-        completed: 0,
-        total: None,
-        warning: None,
-    });
+    status.preparation = None;
     Ok(previous)
 }
 

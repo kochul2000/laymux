@@ -1,6 +1,6 @@
 # 0314. 업데이트는 터미널을 인터럽트하지 않고, Ctrl+C 정리는 명시적 종료에만 쓴다
 
-- Status: Accepted
+- Status: Accepted (partially superseded by [0403](0403-daemon-update-incremental-handoff.md))
 - Date: 2026-10-11
 - Source: 사용자 보고("데몬 형식으로 바꾸었는데 버전 업데이트때 여전히 터미널 종료동작을 해버려", "업데이트 종료 경로와 완전 종료경로가 구분되어야 돼", "업데이트 위한 종료에서 Ctrl C 3번은 하거든? 그건 명시종료때만 있어야지"), v1.8.0 → v1.8.1 업데이트 실측, [ADR-0264](0264-exit-update-progress-dialog.md), [ADR-0308](0308-pty-daemon-generations-across-updates.md), [ADR-0048](0048-kill-terminals-on-exit.md)
 - 관계: ADR-0264의 "저장된 종료 설정으로 선택적 Ctrl+C·출력 대기를 수행한다"를 업데이트에 한해 대체한다. 종료와 업데이트가 같은 진행 모달과 checkpoint·출력 캐시 단계를 공유한다는 결정은 유지한다.

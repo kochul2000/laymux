@@ -64,6 +64,8 @@ vi.mock("@/lib/persist-session", () => ({
   persistSession: vi.fn().mockResolvedValue(undefined),
   flushSessionCheckpoint: vi.fn().mockResolvedValue({ checkpointCommitId: 1, coverage: [] }),
   markSessionCheckpointMutation: vi.fn(),
+  markSessionDisplayMutation: vi.fn(),
+  cancelUpdateOutputCache: vi.fn(),
   saveBeforeClose: vi.fn().mockResolvedValue(undefined),
   setBlockPersist: vi.fn(),
 }));

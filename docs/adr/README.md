@@ -331,7 +331,7 @@ ADR 이 필요한 대표 기준:
 | [0311](0311-remote-save-workspace-template.md) | Remote는 지정한 워크스페이스를 전환 없이 새 템플릿으로 저장한다 | Accepted |
 | [0312](0312-pty-daemon-grace-without-gui.md) | PTY 데몬은 업데이트 재시작을 넘길 만큼만 세션을 유지한다 (0301·0306 일부 대체) | Proposed |
 | [0313](0313-remote-toolbar-shared-size-tokens.md) | Remote 툴바는 하나의 크기 토큰을 공유하고 드로어 헤더는 자기 폭으로 압축한다 (0180 일부 정정) | Accepted |
-| [0314](0314-update-never-interrupts-terminals.md) | 업데이트는 터미널을 인터럽트하지 않고, Ctrl+C 정리는 명시적 종료에만 쓴다 (0264 일부 대체) | Accepted |
+| [0314](0314-update-never-interrupts-terminals.md) | 업데이트는 터미널을 인터럽트하지 않고, Ctrl+C 정리는 명시적 종료에만 쓴다 (0264 일부 대체) | Accepted (partially superseded by [0403](0403-daemon-update-incremental-handoff.md)) |
 | [0315](0315-remote-resume-shell-state-from-host.md) | Remote 복원 링크의 셸 판정은 탭 시점의 호스트 상태만 쓴다 (0286 일부 정정) | Accepted |
 | [0316](0316-remote-resume-hint-persistent-underline.md) | Remote는 보이는 복원 안내에 밑줄을 상시 표시한다 (0286 보완) | Accepted |
 
@@ -342,7 +342,7 @@ ADR 이 필요한 대표 기준:
 | [0321](0321-agent-session-record-fills-unconfirmed-task.md) | title이 확정하지 않은 Claude·Grok 작업 상태는 에이전트의 세션 기록으로 채운다 (0319·0156 보완) | Accepted |
 | [0322](0322-remote-item-management-menus.md) | Remote 워크스페이스와 페인은 관리 메뉴·스킵 두 버튼을 제공한다 | Accepted |
 
-| [0323](0323-update-checkpoint-follows-pty-ownership.md) | 업데이트 복원점의 대화 확정은 종료되는 PTY에만 요구한다 (0222·0270 일부 대체, 0314 확장) | Accepted |
+| [0323](0323-update-checkpoint-follows-pty-ownership.md) | 업데이트 복원점의 대화 확정은 종료되는 PTY에만 요구한다 (0222·0270 일부 대체, 0314 확장) | Accepted (partially superseded by [0403](0403-daemon-update-incremental-handoff.md)) |
 | [0324](0324-automation-never-navigates-user.md) | Automation 은 사용자를 다른 워크스페이스·pane 으로 옮기지 않는다 (0298 확장) | Superseded by [0342](0342-automation-layer-activation-explicit-focus.md) (Automation 레이어 활성화의 기본 포커스 계약) |
 
 | [0324](0324-agent-hook-inspection-on-discovery.md) | 훅 설치 검사는 대상 발견과 명시적 관리에만 수행한다 (0289 일부 대체, 0283 확장) | Accepted |
@@ -426,6 +426,7 @@ ADR 이 필요한 대표 기준:
 | [0400](0400-codex-close-progress-and-status-dialog.md) | 종료 시 Codex 상태 탭을 확인하고 단계별 소요 시간을 남긴다 | Accepted |
 | [0401](0401-remote-ctrl-t-custom-key.md) | 모바일 Remote의 기본 사용자 키에 Ctrl+T를 제공한다 | Accepted |
 | [0402](0402-foreground-webgl-priority.md) | WebGL이 부족하면 전경 레이어에 우선 배정하고 포커스를 보호한다 (0398 일부 대체) | Accepted |
+| [0403](0403-daemon-update-incremental-handoff.md) | 데몬 전용 업데이트는 바뀐 레이아웃과 출력만 인계한다 (0314·0323 일부 대체) | Accepted |
 
 > **번호 계보:** PR #668이 ADR-0093을 `main`의 `d8e43df`로 병합했으며, 이 브랜치는 그 최신 `main`에 rebase해 ADR-0093/0094/0095의 번호 연속성과 충돌 부재를 다시 확인했다. ADR-0094는 미게시 로컬 `fix/659` 브랜치의 Proposed ADR-0094가 기록한 관측된 ACK 결정을 흡수·대체하며, ADR-0095는 미게시 로컬 `fix/661-output-ingress-bound` HEAD `7c47ac4`의 Proposed ADR-0093이 기록한 bounded envelope 결정을 흡수·대체한다. 두 donor 문서는 게시·병합·cherry-pick하지 않고 이 브랜치의 0094/0095만 각 결정의 단일 정본으로 사용한다.
 

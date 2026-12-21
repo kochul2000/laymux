@@ -90,8 +90,15 @@ async fn checkpoint_and_close_terminals(
         }
     }
 
-    request_frontend_checkpoint_for_terminals(app, state, reason, true, Some(live_targets.clone()))
-        .await?;
+    request_frontend_checkpoint_for_terminals(
+        app,
+        state,
+        reason,
+        true,
+        Some(live_targets.clone()),
+        false,
+    )
+    .await?;
 
     let close_state = std::sync::Arc::clone(state);
     let close_app = app.clone();

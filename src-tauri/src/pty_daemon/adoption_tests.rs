@@ -569,6 +569,10 @@ fn assert_session_keeps_running(daemon: &TestDaemon) {
 
 #[tokio::test]
 async fn update_restore_targets_exclude_live_daemon_children_but_keep_local_fallbacks() {
+    use crate::session_checkpoint::update::restore_scope;
+    let empty = restore_scope(&crate::state::AppState::new()).unwrap();
+    assert!(!empty.daemon_handoff);
+    assert!(empty.targets.is_empty());
     let daemon = TestDaemon::start();
     let state = state_with_daemon_terminal(&daemon, "pane-checkpoint#1");
     state
@@ -576,9 +580,9 @@ async fn update_restore_targets_exclude_live_daemon_children_but_keep_local_fall
         .begin_finalization_and_drain(&state)
         .await
         .unwrap();
-    assert!(crate::session_checkpoint::update::restore_targets(&state)
-        .unwrap()
-        .is_empty());
+    let scope = restore_scope(&state).unwrap();
+    assert!(scope.daemon_handoff);
+    assert!(scope.targets.is_empty());
     state.session_checkpoint.cancel_finalization();
 
     // The setting can enable the daemon while a particular spawn falls back
@@ -592,10 +596,9 @@ async fn update_restore_targets_exclude_live_daemon_children_but_keep_local_fall
         .begin_finalization_and_drain(&state)
         .await
         .unwrap();
-    assert_eq!(
-        crate::session_checkpoint::update::restore_targets(&state).unwrap(),
-        vec!["terminal-local-fallback"]
-    );
+    let scope = restore_scope(&state).unwrap();
+    assert!(!scope.daemon_handoff);
+    assert_eq!(scope.targets, vec!["terminal-local-fallback"]);
 
     // Selection is read-only; the subsequent installer handoff keeps the same
     // daemon session alive, just like the real update path.

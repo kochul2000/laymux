@@ -88,6 +88,7 @@ fn eviction_checkpoint_request_serializes_its_exact_targets() {
         reason: "eviction",
         require_conclusive: true,
         terminal_ids: Some(vec!["terminal-p1".into()]),
+        daemon_handoff: false,
     };
 
     assert_eq!(

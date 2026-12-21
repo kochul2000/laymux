@@ -92,9 +92,12 @@ export function createCloseProgress(
     const { stage, completed, total } = progress;
     const detail: CloseDetail = progress.detail ?? {
       action:
-        stage === "checkpoint" || stage === "downloading" || stage === "installing"
-          ? "save"
-          : stage,
+        stage === "interrupting" ||
+        stage === "settling" ||
+        stage === "caching" ||
+        stage === "closing"
+          ? stage
+          : "save",
     };
     const { terminalId, outcome } = detail;
     // Avoid a disk write on every 100 ms settle tick and every history item.

@@ -13,6 +13,9 @@ import {
   markSessionDisplayMutation,
   persistSession,
   cacheTerminalOutputs,
+  cacheDaemonUpdateOutputs,
+  startUpdateOutputCache,
+  cancelUpdateOutputCache,
   setPreparingUpdate,
 } from "@/lib/persist-session";
 import { useDockStore } from "@/stores/dock-store";
@@ -39,6 +42,8 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
     let nativePreparing = false;
     void onAppUpdateStatusChanged((status) => {
       if (cancelled) return;
+      if (status.forceInstall || status.operation === "idle") cancelUpdateOutputCache();
+      else if (status.operation === "downloading") startUpdateOutputCache();
       nativePreparing = status.operation === "preparing" || status.operation === "installing";
       setPreparingUpdate(nativePreparing);
     })
@@ -73,6 +78,11 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
         return;
       }
       const updating = request.reason === "update";
+      const handoff =
+        updating &&
+        request.daemonHandoff &&
+        !request.requireConclusive &&
+        request.terminalIds?.length === 0;
       if (updating) setPreparingUpdate(true);
       // Update checkpoints observe and save; only explicit close may inject
       // Codex /status. Rust scopes critical validation to PTYs that will end
@@ -81,6 +91,7 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
         reason: request.reason,
         requireConclusive: request.requireConclusive,
         terminalIds: request.terminalIds,
+        ...(handoff && { daemonHandoff: true }),
       })
         .then(async (commit) => {
           if (request.reason === "update") {
@@ -88,11 +99,13 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
             setPreparingUpdate(true);
             // Never the explicit-exit Ctrl+C: the PTY daemon keeps every
             // session across the restart (ADR-0308, ADR-0314).
-            await cacheTerminalOutputs(async (progress) => {
+            const saveOutputs = handoff ? cacheDaemonUpdateOutputs : cacheTerminalOutputs;
+            await saveOutputs(async (progress) => {
               if (cancelled) throw new Error("update preparation listener cancelled");
               await reportAppUpdatePreparation(request.requestId, progress);
             });
             await flushTerminalDisplayContexts();
+            if (cancelled) throw new Error("update preparation listener cancelled");
           }
           if (
             request.reason === "eviction" &&
@@ -182,6 +195,7 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
 
     return () => {
       cancelled = true;
+      cancelUpdateOutputCache();
       if (workspaceEntryTimer) clearTimeout(workspaceEntryTimer);
       unlisten?.();
       stopUpdate?.();

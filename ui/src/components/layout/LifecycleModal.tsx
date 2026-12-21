@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ArrowRightIcon } from "@/components/ui/icons";
 import { Button } from "@/components/ui/Button";
 import { LifecycleProgress } from "@/components/ui/LifecycleProgress";
-import { lifecycleCopy, type ExitProgress } from "@/lib/lifecycle-progress";
+import { lifecycleCopy, updateProgress, type ExitProgress } from "@/lib/lifecycle-progress";
 import {
   checkAppUpdate,
   getAppUpdateStatus,
@@ -31,15 +31,9 @@ export function LifecycleModal() {
   const progress: ExitProgress =
     state.progress && (close || state.preview)
       ? state.progress
-      : operation === "downloading"
-        ? {
-            stage: "downloading",
-            completed: status?.downloadedBytes ?? 0,
-            total: status?.totalBytes ?? null,
-          }
-        : operation === "installing" || (skipPreparation && operation === "preparing")
-          ? { stage: "installing", completed: 0, total: null }
-          : (status?.preparation ?? { stage: "checkpoint", completed: 0, total: null });
+      : close
+        ? { stage: "checkpoint", completed: 0, total: null }
+        : updateProgress(status);
   const dismiss = () => {
     if (state.preview) {
       useLifecycleStore.setState({
@@ -145,6 +139,7 @@ export function LifecycleModal() {
               ko={ko}
               failed={Boolean(error && error !== "timeout")}
               skipPreparation={skipPreparation}
+              preparation={state.preview ? progress.stage : status?.preparation?.stage}
             />
           ) : (
             <>

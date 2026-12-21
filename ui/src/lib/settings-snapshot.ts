@@ -29,6 +29,8 @@ export interface SaveAndApplySettingsSnapshotOptions extends ApplySettingsSnapsh
 
 interface CollectSettingsSnapshotOptions {
   includeRuntimeStructuralState?: boolean;
+  /** A live daemon keeps the process. Only read the in-memory CWD map. */
+  daemonHandoff?: boolean;
 }
 
 export type TerminalAttributionState =
@@ -43,6 +45,7 @@ export interface TerminalAttributionCoverage {
 }
 
 export interface CollectedSessionCheckpoint {
+  observedCwds?: Record<string, string>;
   settings: Settings;
   coverage: TerminalAttributionCoverage[];
   cwdLookupFailed: boolean;
@@ -167,7 +170,9 @@ async function collectSessionCheckpointInternal(
   const runtimeResults = includeRuntime
     ? await Promise.allSettled([
         getTerminalCwds(),
-        getTerminalSessionAttributions(maxAge, codexMaxAge, grokMaxAge),
+        options.daemonHandoff
+          ? Promise.resolve<TerminalRuntimeAttribution["backendAttributions"]>({})
+          : getTerminalSessionAttributions(maxAge, codexMaxAge, grokMaxAge),
       ])
     : undefined;
   const backendCwds = runtimeResults?.[0].status === "fulfilled" ? runtimeResults[0].value : {};
@@ -349,6 +354,7 @@ async function collectSessionCheckpointInternal(
   return {
     settings,
     coverage,
+    observedCwds: includeRuntime && !cwdLookupFailed ? backendCwds : undefined,
     cwdLookupFailed,
     attributionLookupFailed: runtime.attributionLookupFailed,
   };

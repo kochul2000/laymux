@@ -43,6 +43,7 @@ export async function previewLifecycle(params: Record<string, unknown>) {
   const stages = [
     "ready",
     "downloading",
+    "handoff",
     "checkpoint",
     "interrupting",
     "settling",
@@ -51,6 +52,7 @@ export async function previewLifecycle(params: Record<string, unknown>) {
     "closing",
   ];
   if (!stages.includes(stage)) throw new Error("Unknown lifecycle stage");
+  if (kind === "close" && stage === "handoff") throw new Error("Only updates hand off terminals");
   // Only an explicit close interrupts terminals (ADR-0314).
   if (
     kind === "update" &&

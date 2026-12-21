@@ -102,20 +102,51 @@ describe("LifecycleModal", () => {
     expect(useLifecycleStore.getState().open).toBe(false);
     expect(api.install).not.toHaveBeenCalled();
   });
-  it("shows the channel and that terminals keep running before one explicit install", async () => {
+  it("확인 화면에서는 데몬이 관리하는 터미널만 계속 실행된다고 안내한다", async () => {
     useSettingsStore.setState({
       exit: { interruptTerminals: true, interruptRounds: 3, settleMs: 700 },
     });
     render(<LifecycleModal />);
     expect(screen.getByText("Beta channel")).toBeInTheDocument();
     expect(
-      screen.getByText(/Terminal sessions keep running through the update/),
+      screen.getByText(/Terminal sessions managed by the daemon keep running/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/interrupted/)).toBeNull();
     expect(api.install).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Update and restart" }));
     await waitFor(() => expect(screen.getByText("Updating Laymux")).toBeInTheDocument());
     expect(api.install).toHaveBeenCalledOnce();
+  });
+  it("다운로드부터 인계와 설치까지 저장 단계를 표시하지 않는다", () => {
+    useLifecycleStore.setState({ status: { ...status, operation: "downloading" } });
+    render(<LifecycleModal />);
+    const expectNoSaveSteps = () => {
+      expect(screen.queryByText("Save restore information")).toBeNull();
+      expect(screen.queryByText("Save terminal history")).toBeNull();
+      expect(screen.queryByText(/Skipped saving/)).toBeNull();
+    };
+    expectNoSaveSteps();
+    act(() => useLifecycleStore.getState().receiveStatus({ ...status, operation: "preparing" }));
+    expect(screen.getByRole("progressbar", { name: "Prepare update" })).toBeInTheDocument();
+    const preparation = { stage: "handoff" as const, completed: 1, total: 2 };
+    act(() =>
+      useLifecycleStore
+        .getState()
+        .receiveStatus({ ...status, operation: "preparing", preparation }),
+    );
+    expectNoSaveSteps();
+    expect(screen.getByRole("progressbar", { name: "Prepare terminal handoff" })).toHaveAttribute(
+      "aria-valuenow",
+      "50",
+    );
+    act(() =>
+      useLifecycleStore
+        .getState()
+        .receiveStatus({ ...status, operation: "installing", preparation }),
+    );
+    expectNoSaveSteps();
+    expect(screen.getByText("Prepare terminal handoff")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Install and restart" })).toBeInTheDocument();
   });
   it("keeps a minimized download running and reopens for preparation", async () => {
     api.get.mockResolvedValue({ ...status, operation: "downloading" });
@@ -131,9 +162,19 @@ describe("LifecycleModal", () => {
       }),
     );
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByText("Save restore information")).toBeInTheDocument();
+    expect(screen.getByText("Save terminal history")).toBeInTheDocument();
     fireEvent(screen.getByTestId("lifecycle-modal"), new Event("cancel", { cancelable: true }));
     expect(useLifecycleStore.getState().open).toBe(true);
     expect(api.install).not.toHaveBeenCalled();
+    act(() =>
+      useLifecycleStore.getState().receiveStatus({
+        ...status,
+        operation: "installing",
+        preparation: { stage: "caching", completed: 2, total: 2 },
+      }),
+    );
+    expect(screen.getByText("Save terminal history")).toBeInTheDocument();
   });
   it("does not show invented percentages for installer work", () => {
     useLifecycleStore.setState({ status: { ...status, operation: "installing" } });

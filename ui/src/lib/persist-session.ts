@@ -1,3 +1,9 @@
+import {
+  getMaxCacheChars,
+  truncateFromEnd,
+  withFullOutputSave,
+  activeOutputIds,
+} from "./daemon-update-outputs";
 import { saveSettings, saveTerminalOutputCache, cleanTerminalOutputCache } from "@/lib/tauri-api";
 import type { ExitSettings } from "@/lib/tauri-api";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -30,30 +36,12 @@ import {
 
 export { setBlockPersist } from "@/lib/settings-write-guard";
 
-/** Default maximum serialized terminal output size to cache (256KB). Overridden by profileDefaults.maxOutputCacheKB. */
-const DEFAULT_MAX_CACHE_CHARS = 256 * 1024;
-
-/** Get max cache chars from settings. */
-function getMaxCacheChars(): number {
-  const kb = useSettingsStore.getState().profileDefaults.maxOutputCacheKB;
-  return kb > 0 ? kb * 1024 : DEFAULT_MAX_CACHE_CHARS;
-}
-
-/** Truncate serialized output by dropping oldest lines until it fits within maxChars. */
-export function truncateFromEnd(data: string, maxChars: number): string {
-  if (data.length <= maxChars) return data;
-  const lines = data.split("\n");
-  let total = 0;
-  let startIdx = lines.length;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const lineLen = lines[i].length + (i < lines.length - 1 ? 1 : 0);
-    if (total + lineLen > maxChars) break;
-    total += lineLen;
-    startIdx = i;
-  }
-  if (startIdx >= lines.length) return "";
-  return lines.slice(startIdx).join("\n");
-}
+export {
+  startUpdateOutputCache,
+  cancelUpdateOutputCache,
+  cacheDaemonUpdateOutputs,
+  truncateFromEnd,
+} from "./daemon-update-outputs";
 
 /** True once saveBeforeClose() starts — prevents duplicate persistSession() calls during teardown. */
 let closingDown = false;
@@ -74,6 +62,7 @@ export interface SessionCheckpointOptions {
     | "restart";
   requireConclusive?: boolean;
   terminalIds?: readonly string[];
+  daemonHandoff?: boolean;
   /** Present even for global probe failures without per-terminal details. */
   failedProbes?: CodexProbeFailures;
   /** Only supplied by the user-confirmed desktop close. */
@@ -81,6 +70,7 @@ export interface SessionCheckpointOptions {
 }
 
 export interface SessionCheckpointCommit {
+  observedCwds?: Record<string, string>;
   checkpointCommitId: number;
   frontendMutationRevision: number;
   /** Display-only changes invalidate reuse without restarting attribution collection. */
@@ -169,6 +159,11 @@ function mergeCheckpointOptions(
     failedProbes: next.failedProbes ?? current.failedProbes,
     closeReport: next.closeReport ?? current.closeReport,
     requireConclusive: currentCritical || nextCritical,
+    daemonHandoff:
+      !currentCritical &&
+      !nextCritical &&
+      (current.daemonHandoff || next.daemonHandoff) &&
+      terminalIds?.length === 0,
     terminalIds,
   };
 }
@@ -178,6 +173,11 @@ async function collectStableCheckpoint(options: SessionCheckpointOptions): Promi
   errors: string[];
 }> {
   options.closeReport?.(checkpointDetail({ action: "observe" }));
+  if (options.daemonHandoff && options.reason === "update" && !options.requireConclusive) {
+    const checkpoint = await collectSessionCheckpoint({ daemonHandoff: true });
+    if (checkpoint.cwdLookupFailed) throw new Error("CWD lookup failed during terminal handoff");
+    return { checkpoint, errors: [] };
+  }
   const first = await collectSessionCheckpoint();
   if (!options.requireConclusive) return { checkpoint: first, errors: [] };
   await new Promise((resolve) => setTimeout(resolve, CRITICAL_OBSERVATION_SETTLE_MS));
@@ -202,9 +202,12 @@ async function collectStableCheckpoint(options: SessionCheckpointOptions): Promi
 
 async function persistSessionCore(
   options: SessionCheckpointOptions,
+  previous: SessionCheckpointCommit | undefined,
 ): Promise<{ commit: SessionCheckpointCommit; errors: string[] }> {
   const collectedRevision = frontendMutationRevision;
-  const capturedReceipt = await captureSessionReceipt();
+  const handoff =
+    options.reason === "update" && options.daemonHandoff && !options.requireConclusive;
+  const capturedReceipt = handoff ? undefined : await captureSessionReceipt();
   // Content views keyed by content id: workspace layers (ADR-0297) and dock panes.
   const sourceViews = new Map<string, ViewInstanceConfig>([
     ...useWorkspaceStore
@@ -217,6 +220,23 @@ async function persistSessionCore(
       .map((pane) => [pane.id, pane.view] as const),
   ]);
   const { checkpoint, errors } = await collectStableCheckpoint(options);
+  // ADR-0403. This is a layout revision, never proof of agent attribution.
+  // A native CWD change need not have triggered a frontend store subscription.
+  const cwds = checkpoint.observedCwds;
+  const savedCwds = previous?.observedCwds;
+  if (
+    handoff &&
+    previous &&
+    cwds &&
+    savedCwds &&
+    previous.frontendMutationRevision === collectedRevision &&
+    previous.displayMutationRevision === displayMutationRevision &&
+    !configurationNeedsSave(checkpoint.settings) &&
+    Object.keys(cwds).length === Object.keys(savedCwds).length &&
+    Object.entries(cwds).every(([id, cwd]) => savedCwds[id] === cwd)
+  ) {
+    return { commit: previous, errors: [] };
+  }
   const partial = errors.length > 0 || !!options.failedProbes;
   options.closeReport?.(checkpointDetail({ action: partial ? "partial" : "write" }));
   if (configurationNeedsSave(checkpoint.settings)) {
@@ -234,7 +254,9 @@ async function persistSessionCore(
   );
   checkpoint.settings.workspaces = durable.snapshot.workspaces;
   checkpoint.settings.docks = durable.snapshot.docks;
-  if (partial) lastCommittedCheckpoint = undefined;
+  // The database has advanced even if a trailing pass subsequently fails.
+  // Publish a new reusable commit only after the coordinator succeeds.
+  lastCommittedCheckpoint = undefined;
   const receiptToken =
     capturedReceipt && !partial && !durable.needsRetry
       ? await commitSessionReceipt(capturedReceipt, checkpoint.coverage, durable.revision)
@@ -310,6 +332,7 @@ async function persistSessionCore(
     errors,
     commit: {
       checkpointCommitId: durable.revision,
+      observedCwds: checkpoint.observedCwds,
       frontendMutationRevision: collectedRevision + publicationRevision,
       displayMutationRevision: capturedDisplayRevision,
       coverage: checkpoint.coverage,
@@ -321,13 +344,13 @@ async function persistSessionCore(
 }
 
 async function runCheckpointCoordinator(): Promise<SessionCheckpointCommit> {
-  let commit: SessionCheckpointCommit;
+  let commit = lastCommittedCheckpoint;
   const failures = new Set<string>();
   do {
     trailingCheckpointRequested = false;
     const options = pendingOptions;
     pendingOptions = {};
-    const saved = await persistSessionCore(options);
+    const saved = await persistSessionCore(options, failures.size ? undefined : commit);
     commit = saved.commit;
     for (const error of saved.errors) failures.add(error);
     if (commit.frontendMutationRevision !== frontendMutationRevision) {
@@ -476,7 +499,7 @@ export async function saveBeforeClose(
  * cleanup, then the history cache. Never recollect attribution after Ctrl+C.
  * An update must not use this: the PTY daemon keeps every session across the
  * restart (ADR-0308), so interrupting would end the work the update
- * preserves (ADR-0314). It caches history with `cacheTerminalOutputs` only.
+ * preserves (ADR-0314). Updates use the output cache without this cleanup.
  */
 export async function prepareTerminalExit(
   report?: ProgressReporter,
@@ -491,14 +514,20 @@ export async function cacheTerminalOutputs(
   report?: ProgressReporter,
   cleanOrphans = true,
 ): Promise<void> {
+  return withFullOutputSave(() => saveAllTerminalOutputs(report, cleanOrphans));
+}
+
+async function saveAllTerminalOutputs(
+  report: ProgressReporter | undefined,
+  cleanOrphans: boolean,
+): Promise<void> {
   await report?.({ stage: "caching", completed: 0, total: null });
 
   // When settings had a parse error, don't overwrite the user's original file with defaults.
   // Terminal output caching is still safe — only settings.json persistence is blocked.
   if (isSettingsWriteBlocked()) return;
 
-  const wsState = useWorkspaceStore.getState();
-  const dockState = useDockStore.getState();
+  const activePaneIds = activeOutputIds();
 
   // 1. Serialize and cache terminal outputs
   const serializeMap = getTerminalSerializeMap();
@@ -545,15 +574,6 @@ export async function cacheTerminalOutputs(
   // Failed close may have left the previous layout on disk.
   if (!cleanOrphans) return;
   // Clean orphaned cache files after all cache writes have completed.
-  const activePaneIds: string[] = [];
-  // Output caches belong to content: every stacked layer keeps its own (ADR-0297).
-  for (const ws of wsState.workspaces) {
-    for (const p of ws.panes)
-      for (const layer of p.layers) if (layer.id) activePaneIds.push(layer.id);
-  }
-  for (const d of dockState.docks) {
-    for (const p of d.panes) if (p.id) activePaneIds.push(p.id);
-  }
   try {
     await cleanTerminalOutputCache(activePaneIds);
   } catch (err) {

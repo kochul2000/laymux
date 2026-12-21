@@ -11,13 +11,25 @@ describe("lifecycle progress", () => {
       "closing",
     ]);
   });
-  it("never interrupts terminals for an update (ADR-0314)", () => {
+  it("실제 저장이 필요한 업데이트에서만 두 저장 단계를 표시한다", () => {
     expect(lifecycleSteps("update", { cleanup: true })).toEqual([
       "downloading",
-      "checkpoint",
-      "caching",
+      "preparing",
       "installing",
     ]);
+    expect(lifecycleSteps("update", { preparation: "handoff" })).toEqual([
+      "downloading",
+      "handoff",
+      "installing",
+    ]);
+    for (const preparation of ["checkpoint", "caching"] as const) {
+      expect(lifecycleSteps("update", { preparation, cleanup: true })).toEqual([
+        "downloading",
+        "checkpoint",
+        "caching",
+        "installing",
+      ]);
+    }
     expect(lifecycleSteps("update", { skipPreparation: true })).toEqual([
       "downloading",
       "installing",

@@ -3,7 +3,8 @@ import type {
   TerminalRenderCheckpointTarget,
 } from "./terminal-render-checkpoint";
 
-type SerializeFn = () => string;
+/** 동일한 마운트에서만 비교할 수 있는 출력 버전. 없으면 항상 다시 직렬화한다. */
+export type SerializeFn = (() => string) & { revision?: () => number };
 
 const registry = new Map<string, SerializeFn>();
 
@@ -17,6 +18,10 @@ export function unregisterTerminalSerializer(paneId: string): void {
 
 export function getTerminalSerializeMap(): ReadonlyMap<string, SerializeFn> {
   return new Map(registry);
+}
+
+export function getTerminalSerializer(paneId: string): SerializeFn | undefined {
+  return registry.get(paneId);
 }
 
 export type TerminalRenderCheckpointProvider = (
