@@ -1,15 +1,15 @@
 {
-  "version": "3.23.0",
+  "version": "3.24.0",
   "notes": "",
-  "pub_date": "2026-12-21T07:50:24.814Z",
+  "pub_date": "2026-12-21T09:02:06.147Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVScXFLSnNDdVc4dWZUay9CeUlVUUQycUVUaTg5Rndra0IxbG8rSjJJeFJnc2ZlR0tnbzdtcXJjbWFjNVJYTkZpbWJlellhcG5XdDNDUGt0dUFUZXBEM2NUSDFsbUFISGdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODM5NDIwCWZpbGU6TGF5bXV4XzMuMjMuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246My4yMy4wCnNtRnlwSC9WVEc5QkZCbVJFdWVwQXZrTzh4cXhmT2pqZ2lBY3pFNGdIbjZCeG14S1hNTVZKQU5ialU2THdGUUZHWm5CM1BWZ0ZoZENQTEs3MTlxekJnPT0K",
-      "url": "https://github.com/kochul2000/laymux/releases/download/v3.23.0/Laymux_3.23.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVScXFLSnNDdVc4dWFFS3FQYVlMTzJNUE9VK3UyZTlJUDZWbGUwV093S2h3NVRGOVRWYTQxM0VGdWh4bjFNYlFKWnorZUM4OEs0VlVuNFY4UW5STE95Z2pmS2hsd2hWQ0FNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODQzNzIzCWZpbGU6TGF5bXV4XzMuMjQuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246My4yNC4wCnd0elZwWkczeEhqVHVVam9veFVrblRnOEdtbFBXZVp5OGJQZTZDekwvQ0J5bFRCT3F6OTdnMk04aGRndTY3d2U1N3MzYSsvYzNBZVVHOTVGTGxSVERRPT0K",
+      "url": "https://github.com/kochul2000/laymux/releases/download/v3.24.0/Laymux_3.24.0_x64-setup.exe"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVScXFLSnNDdVc4dWZUay9CeUlVUUQycUVUaTg5Rndra0IxbG8rSjJJeFJnc2ZlR0tnbzdtcXJjbWFjNVJYTkZpbWJlellhcG5XdDNDUGt0dUFUZXBEM2NUSDFsbUFISGdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODM5NDIwCWZpbGU6TGF5bXV4XzMuMjMuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246My4yMy4wCnNtRnlwSC9WVEc5QkZCbVJFdWVwQXZrTzh4cXhmT2pqZ2lBY3pFNGdIbjZCeG14S1hNTVZKQU5ialU2THdGUUZHWm5CM1BWZ0ZoZENQTEs3MTlxekJnPT0K",
-      "url": "https://github.com/kochul2000/laymux/releases/download/v3.23.0/Laymux_3.23.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVScXFLSnNDdVc4dWFFS3FQYVlMTzJNUE9VK3UyZTlJUDZWbGUwV093S2h3NVRGOVRWYTQxM0VGdWh4bjFNYlFKWnorZUM4OEs0VlVuNFY4UW5STE95Z2pmS2hsd2hWQ0FNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODQzNzIzCWZpbGU6TGF5bXV4XzMuMjQuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246My4yNC4wCnd0elZwWkczeEhqVHVVam9veFVrblRnOEdtbFBXZVp5OGJQZTZDekwvQ0J5bFRCT3F6OTdnMk04aGRndTY3d2U1N3MzYSsvYzNBZVVHOTVGTGxSVERRPT0K",
+      "url": "https://github.com/kochul2000/laymux/releases/download/v3.24.0/Laymux_3.24.0_x64-setup.exe"
     }
   }
 }
