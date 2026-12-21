@@ -721,6 +721,8 @@ export interface SessionCheckpointRequest {
   reason: "watchdog" | "update" | "eviction" | "restart";
   requireConclusive: boolean;
   terminalIds?: string[];
+  /** True only for an entirely daemon-owned, nonempty PTY registry after drain. */
+  daemonHandoff?: boolean;
 }
 
 export function onSessionCheckpointRequested(

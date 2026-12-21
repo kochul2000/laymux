@@ -19,6 +19,27 @@ const status = {
   operation: "idle",
 };
 describe("Remote update dialog", () => {
+  it("데몬 인계 진행률을 표시하고 설치까지 실제 인계 단계만 유지한다", () => {
+    const modal = createRemoteUpdateDialog({
+      check: vi.fn(),
+      install: vi.fn(),
+      getCanInstall: () => true,
+    });
+    modal.update({ ...status, operation: "downloading" });
+    expect(document.body.textContent).not.toContain("Save restore information");
+    modal.update({ ...status, operation: "preparing" });
+    expect(document.querySelector(".is-active")).toHaveTextContent("Prepare update");
+    const preparation = { stage: "handoff", completed: 1, total: 4 };
+    modal.update({ ...status, operation: "preparing", preparation });
+    expect(document.querySelector(".is-active")).toHaveTextContent("Prepare terminal handoff");
+    expect(document.querySelector('[role="progressbar"]')).toHaveAttribute("aria-valuenow", "25");
+    modal.update({ ...status, operation: "installing", preparation });
+    expect(document.querySelectorAll(".lifecycle-step")).toHaveLength(3);
+    expect(document.body.textContent).toContain("Prepare terminal handoff");
+    expect(document.body.textContent).not.toContain("Save terminal history");
+    expect(document.body.textContent).not.toContain("Skipped saving");
+    modal.destroy();
+  });
   it("says terminals keep running and never lists a cleanup step for an update", () => {
     const modal = createRemoteUpdateDialog({
       check: vi.fn(),
@@ -28,7 +49,7 @@ describe("Remote update dialog", () => {
     modal.update(status);
     modal.open();
     expect(document.body.textContent).toContain(
-      "Terminal sessions keep running through the update",
+      "Terminal sessions managed by the daemon keep running",
     );
     modal.update({
       ...status,

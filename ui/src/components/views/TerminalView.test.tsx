@@ -11453,6 +11453,27 @@ describe("TerminalView", () => {
       });
     });
 
+    it("파싱과 격자 변경은 데몬 인계용 출력 캐시를 무효화한다", async () => {
+      render(
+        <TerminalView
+          instanceId="t-ser-revision"
+          paneId="pane-ser-revision"
+          profile="PowerShell"
+          syncGroup="default"
+        />,
+      );
+      await vi.waitFor(() => expect(mockOnWriteParsed).toHaveBeenCalled());
+      const serialize = mockRegisterTerminalSerializer.mock.calls.find(
+        ([id]) => id === "pane-ser-revision",
+      )?.[1] as { revision(): number };
+      const before = serialize.revision();
+      mockOnWriteParsed.mock.calls.at(-1)?.[0]();
+      const parsed = serialize.revision();
+      expect(parsed).toBeGreaterThan(before);
+      mockOnResize.mock.calls.at(-1)?.[0]({ cols: 105, rows: 36 });
+      expect(serialize.revision()).toBeGreaterThan(parsed);
+    });
+
     it("registers serializer on mount and unregisters on unmount", async () => {
       const { unmount } = render(
         <TerminalView

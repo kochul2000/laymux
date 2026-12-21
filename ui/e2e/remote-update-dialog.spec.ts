@@ -2,6 +2,34 @@ import { expect, test } from "@playwright/test";
 
 import { installRemoteClientRoutes } from "./remote-client-assets";
 
+test("좁은 화면에서 데몬 인계 중 실제 단계와 진행률만 표시한다", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await installRemoteClientRoutes(page);
+  await page.route("http://remote.test/remote/v1/update", (route) =>
+    route.fulfill({
+      json: {
+        enabled: true,
+        currentVersion: "1.0.0",
+        availableVersion: "1.1.0",
+        channel: "stable",
+        operation: "preparing",
+        preparation: { stage: "handoff", completed: 1, total: 2 },
+      },
+    }),
+  );
+  await page.goto("http://remote.test/remote/");
+  await page.locator("#drawerBack").click();
+  await page.locator("#drawerSettingsButton").click();
+  const dialog = page.locator(".remote-update-dialog");
+  await expect(
+    dialog.getByRole("progressbar", { name: "Prepare terminal handoff" }),
+  ).toHaveAttribute("aria-valuenow", "50");
+  await expect(dialog.locator(".lifecycle-step")).toHaveCount(3);
+  await expect(dialog).not.toContainText("Save restore information");
+  await expect(dialog).not.toContainText("Save terminal history");
+  expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+});
+
 test("언어를 바꿔도 다운로드 진행률과 막대를 보존한다", async ({ page }) => {
   await installRemoteClientRoutes(page);
   await page.route("http://remote.test/remote/v1/update", (route) =>

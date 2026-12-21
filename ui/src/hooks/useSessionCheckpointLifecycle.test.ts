@@ -20,6 +20,7 @@ let nativeListener:
       reason: "watchdog" | "update" | "eviction" | "restart";
       requireConclusive: boolean;
       terminalIds?: string[];
+      daemonHandoff?: boolean;
     }) => void)
   | undefined;
 
@@ -45,6 +46,9 @@ vi.mock("@/lib/persist-session", () => ({
   }),
   prepareTerminalExit: vi.fn().mockResolvedValue(undefined),
   cacheTerminalOutputs: vi.fn().mockResolvedValue(undefined),
+  cacheDaemonUpdateOutputs: vi.fn().mockResolvedValue(undefined),
+  startUpdateOutputCache: vi.fn(),
+  cancelUpdateOutputCache: vi.fn(),
   setPreparingUpdate: vi.fn(),
   markSessionCheckpointMutation: vi.fn(),
   markSessionDisplayMutation: vi.fn(),
@@ -62,6 +66,9 @@ import {
   flushSessionCheckpoint,
   prepareTerminalExit,
   cacheTerminalOutputs,
+  cacheDaemonUpdateOutputs,
+  startUpdateOutputCache,
+  cancelUpdateOutputCache,
   setPreparingUpdate,
   markSessionCheckpointMutation,
   markSessionDisplayMutation,
@@ -209,6 +216,66 @@ describe("useSessionCheckpointLifecycle", () => {
     nativeListener?.({ requestId: 77, reason: "update", requireConclusive: false });
     await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(77, 17));
     expect(captureWindowGeometry).not.toHaveBeenCalled();
+  });
+
+  it("일반 다운로드에서만 출력 준비를 시작하고 실패·강행·해제 때 취소한다", async () => {
+    const { unmount } = renderHook(() => useSessionCheckpointLifecycle(true));
+    const status = vi.mocked(onAppUpdateStatusChanged).mock.calls[0][0];
+    status({ operation: "downloading" } as AppUpdateStatus);
+    expect(startUpdateOutputCache).toHaveBeenCalledOnce();
+    status({ operation: "idle" } as AppUpdateStatus);
+    expect(cancelUpdateOutputCache).toHaveBeenCalledOnce();
+    status({ operation: "downloading", forceInstall: true } as AppUpdateStatus);
+    expect(startUpdateOutputCache).toHaveBeenCalledOnce();
+    unmount();
+    expect(vi.mocked(cancelUpdateOutputCache).mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("데몬 전용 인계는 변경된 출력 반영까지 ACK를 기다리고 전체 캐시를 생략한다", async () => {
+    let finish!: () => void;
+    vi.mocked(cacheDaemonUpdateOutputs).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({
+      requestId: 81,
+      reason: "update",
+      requireConclusive: false,
+      terminalIds: [],
+      daemonHandoff: true,
+    });
+    await vi.waitFor(() => expect(cacheDaemonUpdateOutputs).toHaveBeenCalledOnce());
+    expect(flushSessionCheckpoint).toHaveBeenCalledWith({
+      reason: "update",
+      requireConclusive: false,
+      terminalIds: [],
+      daemonHandoff: true,
+    });
+    expect(cacheTerminalOutputs).not.toHaveBeenCalled();
+    expect(acknowledgeSessionCheckpoint).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(81, 17));
+  });
+
+  it("데몬 인계 중 출력 저장 실패를 설치 성공으로 처리하지 않는다", async () => {
+    vi.mocked(cacheDaemonUpdateOutputs).mockRejectedValueOnce(new Error("disk full"));
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({
+      requestId: 82,
+      reason: "update",
+      requireConclusive: false,
+      terminalIds: [],
+      daemonHandoff: true,
+    });
+    await vi.waitFor(() =>
+      expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+        82,
+        undefined,
+        expect.stringContaining("disk full"),
+      ),
+    );
   });
 
   it("never probes Codex during update even when exit verification is enabled", async () => {

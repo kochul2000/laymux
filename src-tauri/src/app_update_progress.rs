@@ -11,6 +11,7 @@ use tauri::AppHandle;
 /// across the restart (ADR-0308), so only an explicit close runs the Ctrl+C
 /// cleanup (ADR-0314).
 pub enum PreparationStage {
+    Handoff,
     Checkpoint,
     Caching,
 }
@@ -74,12 +75,8 @@ impl UpdateManager {
     pub(super) fn mark_preparing(&self) -> Result<UpdateStatus, String> {
         let mut status = self.status.lock_or_err()?;
         status.operation = UpdateOperation::Preparing;
-        status.preparation = Some(ExitProgress {
-            stage: PreparationStage::Checkpoint,
-            completed: 0,
-            total: None,
-            warning: None,
-        });
+        // The live owner set is authoritative only after the input drain.
+        status.preparation = None;
         Ok(status.clone())
     }
 
@@ -89,7 +86,10 @@ impl UpdateManager {
             return Err("update preparation is not active".into());
         }
         if let Some(previous) = &status.preparation {
-            if progress.stage < previous.stage {
+            if progress.stage < previous.stage
+                || (previous.stage == PreparationStage::Handoff
+                    && progress.stage != PreparationStage::Handoff)
+            {
                 return Err("stale update preparation progress".into());
             }
             if progress.warning.is_none() {
@@ -99,6 +99,25 @@ impl UpdateManager {
         status.preparation = Some(progress);
         Ok(status.clone())
     }
+}
+
+pub(crate) fn begin_scope(
+    app: &AppHandle,
+    state: &AppState,
+    daemon_handoff: bool,
+) -> Result<(), String> {
+    let status = state.app_update.report_preparation(ExitProgress {
+        stage: if daemon_handoff {
+            PreparationStage::Handoff
+        } else {
+            PreparationStage::Checkpoint
+        },
+        completed: 0,
+        total: None,
+        warning: None,
+    })?;
+    super::publish(app, &status);
+    Ok(())
 }
 
 pub fn report(
@@ -132,6 +151,34 @@ mod tests {
         assert!(manager.close_interrupts_terminals());
         assert!(manager.cancel_close());
         assert!(!manager.close_interrupts_terminals());
+    }
+
+    #[test]
+    fn preparation_waits_for_ownership_and_does_not_mix_handoff_with_disk_stages() {
+        let manager = UpdateManager::default();
+        assert!(manager.mark_preparing().unwrap().preparation.is_none());
+        let mut progress = ExitProgress {
+            stage: PreparationStage::Handoff,
+            completed: 0,
+            total: None,
+            warning: None,
+        };
+        let status = manager.report_preparation(progress.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(status).unwrap()["preparation"]["stage"],
+            "handoff"
+        );
+        progress.stage = PreparationStage::Caching;
+        assert!(manager.report_preparation(progress).is_err());
+        assert_eq!(
+            manager
+                .mark_installing()
+                .unwrap()
+                .preparation
+                .unwrap()
+                .stage,
+            PreparationStage::Handoff
+        );
     }
 
     #[test]

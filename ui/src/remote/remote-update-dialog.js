@@ -1,5 +1,10 @@
 import { setRemoteAttribute, t, setRemoteText } from "./remote-i18n.js";
-import { lifecycleCopy, lifecycleSteps, progressPercent } from "../lib/lifecycle-progress.ts";
+import {
+  lifecycleCopy,
+  lifecycleSteps,
+  progressPercent,
+  updateProgress,
+} from "../lib/lifecycle-progress.ts";
 import "../components/ui/lifecycle.css";
 const { document, setTimeout, clearTimeout } = globalThis;
 
@@ -116,13 +121,11 @@ export function createRemoteUpdateDialog({ check, install, getCanInstall }) {
           ),
         );
     } else if (isBusy()) {
-      const progress =
-        status.operation === "downloading"
-          ? { stage: "downloading", completed: status.downloadedBytes, total: status.totalBytes }
-          : status.operation === "installing" || status.forceInstall
-            ? { stage: "installing", completed: 0, total: null }
-            : (status.preparation ?? { stage: "checkpoint", completed: 0, total: null });
-      const steps = lifecycleSteps("update", { skipPreparation: status.forceInstall === true });
+      const progress = updateProgress(status);
+      const steps = lifecycleSteps("update", {
+        skipPreparation: status.forceInstall === true,
+        preparation: status.preparation?.stage,
+      });
       const active = steps.indexOf(progress.stage);
       const list = element("ol", "lifecycle-steps");
       list.setAttribute("aria-live", "polite");

@@ -89,6 +89,7 @@ import {
   persistSession,
   flushSessionCheckpoint,
   markSessionCheckpointMutation,
+  markSessionDisplayMutation,
   saveBeforeClose,
   _resetClosingDown,
   truncateFromEnd,
@@ -2051,6 +2052,84 @@ describe("saveBeforeClose", () => {
       expect(JSON.stringify(write.mock.calls)).not.toContain(error.message);
     },
   );
+
+  const daemonUpdate = {
+    reason: "update",
+    requireConclusive: false,
+    terminalIds: [],
+    daemonHandoff: true,
+  } as const;
+
+  it("데몬 인계 시 동일한 레이아웃과 CWD는 마지막 DB 커밋을 사용하고 귀속 탐색을 생략한다", async () => {
+    const saved = await flushSessionCheckpoint();
+    vi.clearAllMocks();
+    const updated = await flushSessionCheckpoint(daemonUpdate);
+    expect(updated.checkpointCommitId).toBe(saved.checkpointCommitId);
+    expect(saveLocalSession).not.toHaveBeenCalled();
+    expect(getTerminalSessionAttributions).not.toHaveBeenCalled();
+    expect(captureSessionReceipt).not.toHaveBeenCalled();
+    expect(getTerminalCwds).toHaveBeenCalledOnce();
+  });
+
+  it.each(["layout", "display", "cwd", "initial"])(
+    "데몬 인계에서 누락·변경된 %s만 반영하고 다음 준비에서 재사용한다",
+    async (change) => {
+      const ws = useWorkspaceStore.getState();
+      ws.setPaneView(0, { type: "TerminalView" });
+      const id = "terminal-" + ws.workspaces[0].panes[0].id;
+      registerLiveTerminal(id, { type: "shell" });
+      if (change !== "initial") await flushSessionCheckpoint();
+      vi.clearAllMocks();
+      if (change === "layout") markSessionCheckpointMutation();
+      if (change === "display") markSessionDisplayMutation();
+      if (change === "cwd") vi.mocked(getTerminalCwds).mockResolvedValue({ [id]: "/after" });
+      const updated = await flushSessionCheckpoint(daemonUpdate);
+      expect(saveLocalSession).toHaveBeenCalledOnce();
+      expect(getTerminalSessionAttributions).not.toHaveBeenCalled();
+      expect(captureSessionReceipt).not.toHaveBeenCalled();
+      expect(saveLocalSession).toHaveBeenCalledWith(
+        expect.anything(),
+        [expect.objectContaining({ terminalId: id, state: "unknown" })],
+        false,
+        false,
+      );
+      if (change === "cwd")
+        expect(saveLocalSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaces: expect.arrayContaining([
+              expect.objectContaining({
+                panes: expect.arrayContaining([
+                  expect.objectContaining({ view: expect.objectContaining({ lastCwd: "/after" }) }),
+                ]),
+              }),
+            ]),
+          }),
+          expect.anything(),
+          false,
+          false,
+        );
+      expect((await flushSessionCheckpoint(daemonUpdate)).checkpointCommitId).toBe(
+        updated.checkpointCommitId,
+      );
+      expect(saveLocalSession).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("인계 중 CWD 조회가 실패하면 설치를 중단한다", async () => {
+    await flushSessionCheckpoint();
+    vi.mocked(getTerminalCwds).mockRejectedValueOnce(new Error("CWD unavailable"));
+    await expect(flushSessionCheckpoint(daemonUpdate)).rejects.toThrow(/CWD/);
+  });
+
+  it("인계 표시가 잘못된 혼합 요청에도 로컬 세션 보호 검사를 생략하지 않는다", async () => {
+    await flushSessionCheckpoint({
+      ...daemonUpdate,
+      requireConclusive: true,
+      terminalIds: ["local"],
+    });
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(2);
+    expect(saveLocalSession).toHaveBeenCalledOnce();
+  });
 
   it.each(["unchanged", "frontend-change", "backend-change", "failed-save"])(
     "reuses only an unchanged successful commit (%s)",

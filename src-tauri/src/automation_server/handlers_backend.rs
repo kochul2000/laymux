@@ -391,11 +391,11 @@ pub async fn api_docs() -> impl IntoResponse {
             {
                 "method": "POST", "path": "/api/v1/ui/lifecycle",
                 "description": "Dev-only lifecycle preview and desktop close controls. request-close requests a real window close; confirm-close approves it and can end tasks. Other previews never interrupt tasks or install updates. Release returns 403.",
-                "body": { "action": "open | close | request-close | cancel-close | confirm-close (optional)", "dontShowAgain": "boolean (confirm-close only, optional)", "kind": "close | update", "stage": "ready | downloading | checkpoint | interrupting | settling | caching | installing | closing (interrupting and settling are close-only)", "completed": "number (optional)", "total": "number (optional)", "cleanup": "boolean (optional)" }
+                "body": { "action": "open | close | request-close | cancel-close | confirm-close (optional)", "dontShowAgain": "boolean (confirm-close only, optional)", "kind": "close | update", "stage": "ready | downloading | handoff | checkpoint | interrupting | settling | caching | installing | closing (handoff is update-only, interrupting and settling are close-only)", "completed": "number (optional)", "total": "number (optional)", "cleanup": "boolean (optional)" }
             },
             {
                 "method": "POST", "path": "/api/v1/dev/update-handoff",
-                "description": "Dev-only update verification without an installer (ADR-0308, ADR-0323): prepare runs the actual input fence/drain, checkpoint/cache and ACK, then releases the fence without exiting (200 + commit/progress result); installer runs teardown then exits; restart marks the handoff and restarts (202). The latter two do not run preparation. Release returns 403.",
+                "description": "Dev-only update verification without an installer (ADR-0308, ADR-0323, ADR-0403): prepare runs the actual input fence/drain, daemon handoff or full checkpoint/cache and ACK, then releases the fence without exiting (200 + commit/progress result); installer runs teardown then exits; restart marks the handoff and restarts (202). The latter two do not run preparation. Release returns 403.",
                 "body": { "mode": "prepare | installer | restart" }
             },
             {

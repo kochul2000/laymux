@@ -1,7 +1,16 @@
 import type { CloseDetail } from "./close-progress";
+import type { AppUpdateStatus } from "./tauri-api";
 
 export type LifecycleStage =
-  "downloading" | "checkpoint" | "interrupting" | "settling" | "caching" | "installing" | "closing";
+  | "downloading"
+  | "preparing"
+  | "handoff"
+  | "checkpoint"
+  | "interrupting"
+  | "settling"
+  | "caching"
+  | "installing"
+  | "closing";
 export interface ExitProgress {
   stage: LifecycleStage;
   completed: number;
@@ -19,34 +28,45 @@ export function progressPercent(
     ? Math.max(0, Math.min(100, Math.floor((progress.completed / progress.total) * 100)))
     : null;
 }
-/**
- * Only an explicit close runs the optional Ctrl+C cleanup. An update keeps
- * every terminal session alive in the PTY daemon (ADR-0308), so it never
- * interrupts them (ADR-0314).
- */
+
+/** PC와 Remote 모두 입력 차단 후 확정된 실제 인계 경로만 표시한다(ADR-0403). */
+export function updateProgress(status: AppUpdateStatus | null): ExitProgress {
+  if (status?.operation === "downloading") {
+    return { stage: "downloading", completed: status.downloadedBytes, total: status.totalBytes };
+  }
+  if (
+    status?.operation === "installing" ||
+    (status?.forceInstall && status.operation === "preparing")
+  ) {
+    return { stage: "installing", completed: 0, total: null };
+  }
+  return status?.preparation ?? { stage: "preparing", completed: 0, total: null };
+}
+
 export function lifecycleSteps(
   kind: "close" | "update",
   {
     cleanup = false,
     skipPreparation = false,
-  }: { cleanup?: boolean; skipPreparation?: boolean } = {},
+    preparation,
+  }: { cleanup?: boolean; skipPreparation?: boolean; preparation?: LifecycleStage } = {},
 ): LifecycleStage[] {
-  const interrupt = kind === "close" && cleanup;
-  return [
-    ...(kind === "update" ? ["downloading" as const] : []),
-    ...(skipPreparation
-      ? []
-      : [
-          "checkpoint" as const,
-          ...(interrupt ? ["interrupting" as const] : []),
-          "caching" as const,
-        ]),
-    kind === "update" ? "installing" : "closing",
-  ];
+  if (kind === "close") {
+    return cleanup
+      ? ["checkpoint", "interrupting", "caching", "closing"]
+      : ["checkpoint", "caching", "closing"];
+  }
+  if (skipPreparation) return ["downloading", "installing"];
+  if (preparation === "checkpoint" || preparation === "caching") {
+    return ["downloading", "checkpoint", "caching", "installing"];
+  }
+  return ["downloading", preparation === "handoff" ? "handoff" : "preparing", "installing"];
 }
 export const lifecycleCopy = {
   ko: {
     downloading: "업데이트 다운로드 및 검증",
+    preparing: "업데이트 준비",
+    handoff: "터미널 인계 준비",
     checkpoint: "복원 정보 저장",
     interrupting: "터미널 작업 정리",
     settling: "마지막 출력 대기 중",
@@ -58,7 +78,7 @@ export const lifecycleCopy = {
     updateBusy: "Laymux 업데이트 중",
     subtitle: "실행 중인 작업을 정리하고 기록을 저장합니다.",
     ready: "업데이트 후 Laymux가 다시 시작됩니다.",
-    updateKeepsTerminals: "터미널 작업은 업데이트 동안에도 계속 실행됩니다.",
+    updateKeepsTerminals: "데몬이 관리하는 터미널은 업데이트 중에도 계속 실행됩니다.",
     check: "업데이트 확인",
     install: "업데이트 후 재시작",
     later: "나중에",
@@ -85,6 +105,8 @@ export const lifecycleCopy = {
   },
   en: {
     downloading: "Download and verify update",
+    preparing: "Prepare update",
+    handoff: "Prepare terminal handoff",
     checkpoint: "Save restore information",
     interrupting: "Clean up terminal tasks",
     settling: "Waiting for final output",
@@ -96,7 +118,8 @@ export const lifecycleCopy = {
     updateBusy: "Updating Laymux",
     subtitle: "Cleaning up tasks and saving terminal history.",
     ready: "Laymux will restart after the update.",
-    updateKeepsTerminals: "Terminal sessions keep running through the update.",
+    updateKeepsTerminals:
+      "Terminal sessions managed by the daemon keep running through the update.",
     check: "Check for updates",
     install: "Update and restart",
     later: "Later",

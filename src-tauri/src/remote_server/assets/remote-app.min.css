@@ -8,7 +8,7 @@
  * Resume-SHA256: remote/remote-agent-resume.ts=6a477f6ac8cb6f01 lib/agent-resume-link.ts=d66f54e007f5a999 lib/agent-command.ts=8ef3c73d346662c1 lib/pane-link.ts=356aa47479d81087 lib/pane-link-provider.ts=c7aae0671425e8aa remote/remote-pane-links.ts=a8683f2fbad575d4 lib/terminal-url.ts=1e5c8d38be7c4c5c
  * Worktrees-SHA256: remote/remote-worktrees.js=329e8876c034cf27 lib/worktree-presentation.ts=d102740436fa1476 lib/worktree-display.ts=4afa35c66de5134d
  * View-instance-SHA256: 75ab5a9f57eb974b
- * I18n-SHA256: remote/remote-i18n.js=d7b00c61883401f4 remote/remote-messages.json=c9b48010a37b72ab i18n/resolve-language.ts=fcb86a7ef2beca44 lib/lifecycle-progress.ts=25361859d457bfe9
+ * I18n-SHA256: remote/remote-i18n.js=d7b00c61883401f4 remote/remote-messages.json=c9b48010a37b72ab i18n/resolve-language.ts=fcb86a7ef2beca44 lib/lifecycle-progress.ts=046b41deefc52629
  * Path-link-detect-SHA256: 895a4907644464a6
  * Drift from the sources is caught by ui/src/remote/remote-page-bundle.test.ts
  */

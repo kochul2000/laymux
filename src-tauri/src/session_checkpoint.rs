@@ -45,6 +45,8 @@ struct SessionCheckpointRequest {
     require_conclusive: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    daemon_handoff: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -278,7 +280,8 @@ pub async fn request_frontend_checkpoint(
     if reason == "update" {
         return update::request(app, state).await;
     }
-    request_frontend_checkpoint_for_terminals(app, state, reason, require_conclusive, None).await
+    request_frontend_checkpoint_for_terminals(app, state, reason, require_conclusive, None, false)
+        .await
 }
 
 async fn request_frontend_checkpoint_for_terminals(
@@ -287,6 +290,7 @@ async fn request_frontend_checkpoint_for_terminals(
     reason: &'static str,
     require_conclusive: bool,
     terminal_ids: Option<Vec<String>>,
+    daemon_handoff: bool,
 ) -> Result<u64, String> {
     let request_id = state
         .session_checkpoint
@@ -313,6 +317,7 @@ async fn request_frontend_checkpoint_for_terminals(
             reason,
             require_conclusive,
             terminal_ids,
+            daemon_handoff,
         },
     ) {
         let _ = state

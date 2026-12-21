@@ -67,6 +67,7 @@ export function LifecycleProgress({
   ko = false,
   failed = false,
   skipPreparation = false,
+  preparation,
 }: {
   kind: "close" | "update";
   cleanup: boolean;
@@ -74,9 +75,10 @@ export function LifecycleProgress({
   ko?: boolean;
   failed?: boolean;
   skipPreparation?: boolean;
+  preparation?: ExitProgress["stage"];
 }) {
   const copy = lifecycleCopy[ko ? "ko" : "en"];
-  const steps = lifecycleSteps(kind, { cleanup, skipPreparation });
+  const steps = lifecycleSteps(kind, { cleanup, skipPreparation, preparation });
   const active = steps.indexOf(progress.stage === "settling" ? "interrupting" : progress.stage);
   const percent = progress.stage === "interrupting" ? null : progressPercent(progress);
   const closeFailed = kind === "close" && failed;
