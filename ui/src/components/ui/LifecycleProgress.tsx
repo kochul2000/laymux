@@ -4,8 +4,10 @@ import { closeActions } from "@/lib/close-progress";
 import { paneLabel } from "@/lib/codex-checkpoint-error";
 import {
   lifecycleCopy,
+  activeLifecycleStep,
   lifecycleSteps,
   progressPercent,
+  updateLine,
   type ExitProgress,
 } from "@/lib/lifecycle-progress";
 import "./lifecycle.css";
@@ -79,7 +81,7 @@ export function LifecycleProgress({
 }) {
   const copy = lifecycleCopy[ko ? "ko" : "en"];
   const steps = lifecycleSteps(kind, { cleanup, skipPreparation, preparation });
-  const active = steps.indexOf(progress.stage === "settling" ? "interrupting" : progress.stage);
+  const active = steps.indexOf(activeLifecycleStep(progress.stage, skipPreparation));
   const percent = progress.stage === "interrupting" ? null : progressPercent(progress);
   const closeFailed = kind === "close" && failed;
   return (
@@ -105,7 +107,17 @@ export function LifecycleProgress({
             <span>{copy[stage]}</span>
             {index === active && (
               <>
-                {kind === "close" && progress.detail ? (
+                {kind === "update" ? (
+                  <div className="lifecycle-step-detail lifecycle-update-line">
+                    {Object.entries(updateLine(progress, copy, failed)).map(([part, text]) =>
+                      text ? (
+                        <span key={part} className={`lifecycle-${part}`}>
+                          {text}
+                        </span>
+                      ) : null,
+                    )}
+                  </div>
+                ) : progress.detail ? (
                   <CloseLine key={progress.startedAt} progress={progress} ko={ko} failed={failed} />
                 ) : (
                   <div className="lifecycle-step-detail">

@@ -58,6 +58,7 @@ vi.mock("@/lib/persist-session", () => ({
 
 import {
   acknowledgeSessionCheckpoint,
+  reportAppUpdatePreparation,
   onSessionCheckpointRequested,
   onAppUpdateStatusChanged,
   type AppUpdateStatus,
@@ -157,9 +158,43 @@ describe("useSessionCheckpointLifecycle", () => {
     await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(9, 17));
     expect(flushSessionCheckpoint).toHaveBeenCalledWith({
       reason: "update",
+      updateActivity: expect.any(Function),
       requireConclusive: true,
       terminalIds: ["terminal-local-fallback"],
     });
+  });
+
+  it("표시 전용 알림의 실패나 지연은 인계 완료를 막지 않는다", async () => {
+    vi.mocked(reportAppUpdatePreparation)
+      .mockRejectedValueOnce(new Error("display only"))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    vi.mocked(flushSessionCheckpoint).mockImplementationOnce(async (options) => {
+      options?.updateActivity?.("observe");
+      return { checkpointCommitId: 17, frontendMutationRevision: 4, coverage: [] };
+    });
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({
+      requestId: 88,
+      reason: "update",
+      requireConclusive: false,
+      terminalIds: [],
+      daemonHandoff: true,
+    });
+    await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(88, 17));
+    expect(reportAppUpdatePreparation).toHaveBeenCalledWith(
+      88,
+      expect.objectContaining({
+        stage: "handoff",
+        activity: { action: "observe" },
+      }),
+    );
+    expect(reportAppUpdatePreparation).toHaveBeenLastCalledWith(
+      88,
+      expect.objectContaining({
+        stage: "handoff",
+        activity: { action: "display" },
+      }),
+    );
   });
 
   it("saves the current layout on update even when a reusable close receipt exists", async () => {
@@ -249,6 +284,7 @@ describe("useSessionCheckpointLifecycle", () => {
     await vi.waitFor(() => expect(cacheDaemonUpdateOutputs).toHaveBeenCalledOnce());
     expect(flushSessionCheckpoint).toHaveBeenCalledWith({
       reason: "update",
+      updateActivity: expect.any(Function),
       requireConclusive: false,
       terminalIds: [],
       daemonHandoff: true,
@@ -295,6 +331,7 @@ describe("useSessionCheckpointLifecycle", () => {
     await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(42, 17));
     expect(flushSessionCheckpoint).toHaveBeenCalledWith({
       reason: "update",
+      updateActivity: expect.any(Function),
       requireConclusive: false,
       terminalIds: [],
     });
@@ -520,7 +557,11 @@ it("does not ACK success until terminal history saving finishes", async () => {
   nativeListener?.({ requestId: 91, reason: "update", requireConclusive: true });
   await vi.waitFor(() => expect(finish).toBeDefined());
   expect(setPreparingUpdate).toHaveBeenCalledWith(true);
-  expect(cacheTerminalOutputs).toHaveBeenLastCalledWith(expect.any(Function));
+  expect(cacheTerminalOutputs).toHaveBeenLastCalledWith(
+    expect.any(Function),
+    true,
+    expect.objectContaining({ watch: expect.any(Function) }),
+  );
   expect(acknowledgeSessionCheckpoint).not.toHaveBeenCalled();
   finish();
   await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(91, 17));

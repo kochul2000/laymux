@@ -10,6 +10,7 @@ import {
   cancelUpdateOutputCache,
   startUpdateOutputCache,
 } from "./persist-session";
+import { createUpdateActivity } from "./update-activity";
 import { setBlockPersist } from "./settings-write-guard";
 
 const { save, clean, defaults } = vi.hoisted(() => ({
@@ -21,12 +22,12 @@ vi.mock("./tauri-api", () => ({ saveTerminalOutputCache: save, cleanTerminalOutp
 vi.mock("@/stores/workspace-store", () => ({
   useWorkspaceStore: {
     getState: () => ({
-      workspaces: [{ panes: [{ layers: [{ id: "a" }, { id: "b" }] }] }],
+      workspaces: [{ name: "작업", panes: [{ layers: [{ id: "a" }, { id: "b" }] }] }],
     }),
   },
 }));
 vi.mock("@/stores/dock-store", () => ({
-  useDockStore: { getState: () => ({ docks: [{ panes: [{ id: "dock" }] }] }) },
+  useDockStore: { getState: () => ({ docks: [{ position: "left", panes: [{ id: "dock" }] }] }) },
 }));
 vi.mock("@/stores/settings-store", () => ({
   useSettingsStore: { getState: () => ({ profileDefaults: defaults }) },
@@ -61,6 +62,77 @@ describe("데몬 인계 출력 캐시", () => {
     setBlockPersist(false);
     for (const id of getTerminalSerializeMap().keys()) unregisterTerminalSerializer(id);
     vi.useRealTimers();
+  });
+
+  it.each([true, false])(
+    "먼저 시작한 요청이 끝나면 쓰기 중인 레이어와 독만 표시한다 (인계=%s)",
+    async (handoff) => {
+      mount(handoff ? "a" : "terminal-a", "secret");
+      mount("b", "secret");
+      mount("dock", "secret");
+      const resolve: (() => void)[] = [];
+      save.mockImplementation(() => new Promise<void>((done) => resolve.push(done)));
+      const send = vi.fn().mockResolvedValue(undefined);
+      const activity = createUpdateActivity(handoff, send);
+      const writing = handoff
+        ? cacheDaemonUpdateOutputs(activity.report, activity)
+        : cacheTerminalOutputs(activity.report, true, activity);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(save).toHaveBeenCalledTimes(3);
+      const stage = handoff ? "handoff" : "caching";
+      expect(send).toHaveBeenLastCalledWith({
+        stage,
+        completed: 0,
+        total: 3,
+        activity: { action: "outputs", pane: { workspace: "작업", number: 1 } },
+      });
+      resolve[0]();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenLastCalledWith({
+        stage,
+        completed: 1,
+        total: 3,
+        activity: { action: "outputs", pane: { workspace: "작업", number: 2 } },
+      });
+      resolve[1]();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenLastCalledWith({
+        stage,
+        completed: 2,
+        total: 3,
+        activity: { action: "outputs", pane: { dock: "left", number: 1 } },
+      });
+      resolve[2]();
+      await writing;
+      expect(send.mock.calls.at(-1)?.[0].activity?.pane).toBeUndefined();
+      expect(JSON.stringify(send.mock.calls)).not.toContain("secret");
+      expect(JSON.stringify(send.mock.calls)).not.toContain("terminal-a");
+      expect(clean).toHaveBeenCalledTimes(handoff ? 0 : 1);
+    },
+  );
+
+  it("일부 복원 정보 저장 후에도 실패 응답 전 마지막 쓰기 대상을 갱신한다", async () => {
+    mount("a", "first");
+    mount("b", "second");
+    let finish!: () => void;
+    save.mockResolvedValueOnce(undefined).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const send = vi.fn().mockRejectedValue(new Error("알림 실패"));
+    const writing = cacheTerminalOutputs(undefined, true, createUpdateActivity(false, send));
+    await vi.advanceTimersByTimeAsync(0);
+    const current = send.mock.calls.at(-1)?.[0];
+    finish();
+    await writing;
+    expect(current).toEqual({
+      stage: "caching",
+      completed: 1,
+      total: 2,
+      activity: { action: "outputs", pane: { workspace: "작업", number: 2 } },
+    });
+    expect(clean).toHaveBeenCalledOnce();
   });
 
   it("다운로드 중 각 레이어와 독을 분산 저장하고 인계 때 변경된 항목만 직렬화한다", async () => {
@@ -109,6 +181,51 @@ describe("데몬 인계 출력 캐시", () => {
     defaults.maxOutputCacheKB = 1;
     await cacheDaemonUpdateOutputs(vi.fn());
     expect(save).toHaveBeenCalledWith("dock", "end");
+  });
+
+  it.each([true, false])(
+    "사전 쓰기를 기다리는 동안 해당 pane을 알린다 (인계=%s)",
+    async (handoff) => {
+      let release!: () => void;
+      save.mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      mount("b", "before");
+      startUpdateOutputCache();
+      await vi.runAllTimersAsync();
+      expect(save).toHaveBeenCalledWith("b", "before");
+      const send = vi.fn().mockResolvedValue(undefined);
+      const activity = createUpdateActivity(handoff, send);
+      const writing = handoff
+        ? cacheDaemonUpdateOutputs(activity.report, activity)
+        : cacheTerminalOutputs(activity.report, true, activity);
+      const waiting = send.mock.calls.at(-1)?.[0];
+      release();
+      await writing;
+      expect(waiting).toEqual({
+        stage: handoff ? "handoff" : "caching",
+        completed: 0,
+        total: null,
+        activity: { action: "outputs", pane: { workspace: "작업", number: 2 } },
+      });
+      expect(save).toHaveBeenCalledTimes(handoff ? 1 : 2);
+    },
+  );
+
+  it("빈 첫 화면은 기록 저장 중으로 가리키지 않는다", async () => {
+    mount("a", "");
+    mount("b", "live");
+    const send = vi.fn().mockResolvedValue(undefined);
+    const activity = createUpdateActivity(true, send);
+    await cacheDaemonUpdateOutputs(activity.report, activity);
+    expect(save).toHaveBeenCalledOnce();
+    expect(
+      new Set(
+        send.mock.calls.filter(([p]) => p.activity?.pane).map(([p]) => p.activity.pane.number),
+      ),
+    ).toEqual(new Set([2]));
   });
 
   it("진행 중 사전 쓰기보다 늦게 최신 출력을 기록하며 다음 예약은 취소한다", async () => {

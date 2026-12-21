@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { PartialCheckpointError } from "@/lib/session-checkpoint-stability";
+import { createUpdateActivity } from "@/lib/update-activity";
 
 import {
   acknowledgeSessionCheckpoint,
@@ -84,6 +85,12 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
         !request.requireConclusive &&
         request.terminalIds?.length === 0;
       if (updating) setPreparingUpdate(true);
+      const activity = updating
+        ? createUpdateActivity(!!handoff, async (progress) => {
+            if (cancelled) throw new Error("update preparation listener cancelled");
+            await reportAppUpdatePreparation(request.requestId, progress);
+          })
+        : undefined;
       // Update checkpoints observe and save; only explicit close may inject
       // Codex /status. Rust scopes critical validation to PTYs that will end
       // with this GUI, while the snapshot still includes every pane (ADR-0323).
@@ -92,18 +99,17 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
         requireConclusive: request.requireConclusive,
         terminalIds: request.terminalIds,
         ...(handoff && { daemonHandoff: true }),
+        ...(activity && { updateActivity: activity.checkpoint }),
       })
         .then(async (commit) => {
-          if (request.reason === "update") {
+          if (activity) {
             if (cancelled) throw new Error("update preparation listener cancelled");
             setPreparingUpdate(true);
             // Never the explicit-exit Ctrl+C: the PTY daemon keeps every
             // session across the restart (ADR-0308, ADR-0314).
-            const saveOutputs = handoff ? cacheDaemonUpdateOutputs : cacheTerminalOutputs;
-            await saveOutputs(async (progress) => {
-              if (cancelled) throw new Error("update preparation listener cancelled");
-              await reportAppUpdatePreparation(request.requestId, progress);
-            });
+            if (handoff) await cacheDaemonUpdateOutputs(activity.report, activity);
+            else await cacheTerminalOutputs(activity.report, true, activity);
+            activity.display();
             await flushTerminalDisplayContexts();
             if (cancelled) throw new Error("update preparation listener cancelled");
           }
@@ -128,7 +134,7 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
         .catch(async (cause: unknown) => {
           if (updating && !cancelled && cause instanceof PartialCheckpointError) {
             // Preserve history before the failure ACK enables a forced install.
-            await cacheTerminalOutputs().catch((error) => {
+            await cacheTerminalOutputs(undefined, true, activity).catch((error) => {
               console.warn("[session-checkpoint] Partial update cache failed:", error);
             });
           }

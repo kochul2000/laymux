@@ -21,6 +21,7 @@ import { interruptTerminalsOnExit } from "@/lib/interrupt-terminals-on-exit";
 import { isSettingsWriteBlocked } from "@/lib/settings-write-guard";
 import type { ExitProgress, ProgressReporter } from "@/lib/lifecycle-progress";
 import { checkpointDetail } from "./close-progress";
+import type { UpdateObserver } from "./update-activity";
 import { withCodexStatusCheckpoint, type CodexProbeFailures } from "@/lib/codex-status-probe";
 import { captureSessionReceipt, commitSessionReceipt } from "./session-checkpoint-receipt";
 import { saveLocalSession } from "./local-session";
@@ -67,6 +68,7 @@ export interface SessionCheckpointOptions {
   failedProbes?: CodexProbeFailures;
   /** Only supplied by the user-confirmed desktop close. */
   closeReport?: ProgressReporter;
+  updateActivity?: UpdateObserver["checkpoint"];
 }
 
 export interface SessionCheckpointCommit {
@@ -158,6 +160,7 @@ function mergeCheckpointOptions(
         : (next.reason ?? current.reason),
     failedProbes: next.failedProbes ?? current.failedProbes,
     closeReport: next.closeReport ?? current.closeReport,
+    updateActivity: next.updateActivity ?? current.updateActivity,
     requireConclusive: currentCritical || nextCritical,
     daemonHandoff:
       !currentCritical &&
@@ -173,6 +176,7 @@ async function collectStableCheckpoint(options: SessionCheckpointOptions): Promi
   errors: string[];
 }> {
   options.closeReport?.(checkpointDetail({ action: "observe" }));
+  options.updateActivity?.("observe");
   if (options.daemonHandoff && options.reason === "update" && !options.requireConclusive) {
     const checkpoint = await collectSessionCheckpoint({ daemonHandoff: true });
     if (checkpoint.cwdLookupFailed) throw new Error("CWD lookup failed during terminal handoff");
@@ -182,6 +186,7 @@ async function collectStableCheckpoint(options: SessionCheckpointOptions): Promi
   if (!options.requireConclusive) return { checkpoint: first, errors: [] };
   await new Promise((resolve) => setTimeout(resolve, CRITICAL_OBSERVATION_SETTLE_MS));
   options.closeReport?.(checkpointDetail({ action: "recheck" }));
+  options.updateActivity?.("recheck");
   const second = await collectSessionCheckpoint();
   const { unknown, errors } = compareCheckpointObservations(
     first,
@@ -239,6 +244,7 @@ async function persistSessionCore(
   }
   const partial = errors.length > 0 || !!options.failedProbes;
   options.closeReport?.(checkpointDetail({ action: partial ? "partial" : "write" }));
+  options.updateActivity?.(partial ? "partial" : "write");
   if (configurationNeedsSave(checkpoint.settings)) {
     await saveSettings(checkpoint.settings);
     seedSessionConfiguration(checkpoint.settings);
@@ -513,15 +519,19 @@ export async function prepareTerminalExit(
 export async function cacheTerminalOutputs(
   report?: ProgressReporter,
   cleanOrphans = true,
+  activity?: UpdateObserver,
 ): Promise<void> {
-  return withFullOutputSave(() => saveAllTerminalOutputs(report, cleanOrphans));
+  return withFullOutputSave(() => saveAllTerminalOutputs(report, cleanOrphans, activity), activity);
 }
 
 async function saveAllTerminalOutputs(
   report: ProgressReporter | undefined,
   cleanOrphans: boolean,
+  activity?: UpdateObserver,
 ): Promise<void> {
-  await report?.({ stage: "caching", completed: 0, total: null });
+  // 일부 저장 후에는 기존처럼 보고 성공 여부가 실패 ACK나 정리를 바꾸지 않는다.
+  const progress = report ?? activity?.backgroundReport;
+  await progress?.({ stage: "caching", completed: 0, total: null });
 
   // When settings had a parse error, don't overwrite the user's original file with defaults.
   // Terminal output caching is still safe — only settings.json persistence is blocked.
@@ -546,10 +556,12 @@ async function saveAllTerminalOutputs(
         data = truncateFromEnd(data, maxChars);
       }
       if (data.length > 0) {
+        const writing = saveTerminalOutputCache(paneId, data);
+        activity?.watch(paneId, writing, serializeMap.size);
         cachePromises.push(
-          saveTerminalOutputCache(paneId, data).then(async () => {
+          writing.then(async () => {
             completed++;
-            await report?.({ stage: "caching", completed, total: serializeMap.size });
+            await progress?.({ stage: "caching", completed, total: serializeMap.size });
           }),
         );
       } else {
@@ -569,11 +581,12 @@ async function saveAllTerminalOutputs(
       "Terminal history could not be saved. Tasks may already have been interrupted.",
     );
   }
-  await report?.({ stage: "caching", completed, total: serializeMap.size });
+  await progress?.({ stage: "caching", completed, total: serializeMap.size });
 
   // Failed close may have left the previous layout on disk.
   if (!cleanOrphans) return;
   // Clean orphaned cache files after all cache writes have completed.
+  activity?.cleanup();
   try {
     await cleanTerminalOutputCache(activePaneIds);
   } catch (err) {

@@ -1,8 +1,10 @@
 import { setRemoteAttribute, t, setRemoteText } from "./remote-i18n.js";
 import {
   lifecycleCopy,
+  activeLifecycleStep,
   lifecycleSteps,
   progressPercent,
+  updateLine,
   updateProgress,
 } from "../lib/lifecycle-progress.ts";
 import "../components/ui/lifecycle.css";
@@ -126,7 +128,9 @@ export function createRemoteUpdateDialog({ check, install, getCanInstall }) {
         skipPreparation: status.forceInstall === true,
         preparation: status.preparation?.stage,
       });
-      const active = steps.indexOf(progress.stage);
+      const active = steps.indexOf(
+        activeLifecycleStep(progress.stage, status.forceInstall === true),
+      );
       const list = element("ol", "lifecycle-steps");
       list.setAttribute("aria-live", "polite");
       steps.forEach((stage, index) => {
@@ -141,8 +145,10 @@ export function createRemoteUpdateDialog({ check, install, getCanInstall }) {
         body.append(element("span", "", copy[stage]));
         if (index === active) {
           const percent = progressPercent(progress);
-          const detail = element("div", "lifecycle-step-detail");
-          detail.append(element("span", "", percent === null ? "" : `${percent}%`));
+          const detail = element("div", "lifecycle-step-detail lifecycle-update-line");
+          for (const [part, text] of Object.entries(updateLine(progress, copy))) {
+            if (text) detail.append(element("span", `lifecycle-${part}`, text));
+          }
           body.append(detail);
           const track = element("div", "lifecycle-track");
           track.setAttribute("role", "progressbar");

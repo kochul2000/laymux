@@ -48,6 +48,36 @@ beforeEach(() => {
   });
 });
 describe("LifecycleModal", () => {
+  it("업데이트 중 현재 작업과 기록을 저장 중인 pane만 표시한다", () => {
+    const statusChanged = (preparation: AppUpdateStatus["preparation"]) =>
+      act(() =>
+        useLifecycleStore
+          .getState()
+          .receiveStatus({ ...status, operation: "preparing", preparation }),
+      );
+    const view = render(<LifecycleModal />);
+    const line = () => view.container.querySelector(".lifecycle-step-detail");
+    statusChanged({
+      stage: "checkpoint",
+      completed: 0,
+      total: null,
+      activity: { action: "observe" },
+    });
+    expect(line()).toHaveTextContent("Checking folders and conversations");
+    expect(line()).not.toHaveTextContent("%");
+    statusChanged({
+      stage: "caching",
+      completed: 1,
+      total: 4,
+      activity: { action: "outputs", pane: { number: 2, workspace: "mdb-workspace" } },
+    });
+    expect(view.container.querySelectorAll(".lifecycle-step-detail")).toHaveLength(1);
+    for (const text of ["Saving history", "pane 2", "mdb-workspace", "1/4", "25%"])
+      expect(line()).toHaveTextContent(text);
+    statusChanged({ stage: "caching", completed: 4, total: 4, activity: { action: "display" } });
+    expect(line()).toHaveTextContent("Saving display context");
+    expect(line()).not.toHaveTextContent("pane 2");
+  });
   it("종료 시 현재 pane과 세부 작업, 누적 시간을 같은 줄에서 갱신한다", () => {
     vi.useFakeTimers();
     try {
@@ -181,6 +211,16 @@ describe("LifecycleModal", () => {
     render(<LifecycleModal />);
     expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
   });
+  it("강행해도 실제 설치 전까지 입력 처리 대기를 표시한다", () => {
+    useLifecycleStore.setState({
+      status: { ...status, operation: "preparing", forceInstall: true },
+    });
+    render(<LifecycleModal />);
+    expect(screen.getByText("Waiting for terminal input to finish")).toBeInTheDocument();
+    expect(screen.queryByText("Starting the installer")).toBeNull();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(2);
+  });
+
   it("does not claim skipped preparation succeeded during a forced install", () => {
     useLifecycleStore.setState({
       status: { ...status, operation: "installing", forceInstall: true },

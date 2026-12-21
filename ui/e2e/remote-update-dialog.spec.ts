@@ -13,7 +13,15 @@ test("좁은 화면에서 데몬 인계 중 실제 단계와 진행률만 표시
         availableVersion: "1.1.0",
         channel: "stable",
         operation: "preparing",
-        preparation: { stage: "handoff", completed: 1, total: 2 },
+        preparation: {
+          stage: "handoff",
+          completed: 6,
+          total: 12,
+          activity: {
+            action: "outputs",
+            pane: { number: 12, workspace: "mdb-workspace-with-a-long-name-for-mobile" },
+          },
+        },
       },
     }),
   );
@@ -27,6 +35,28 @@ test("좁은 화면에서 데몬 인계 중 실제 단계와 진행률만 표시
   await expect(dialog.locator(".lifecycle-step")).toHaveCount(3);
   await expect(dialog).not.toContainText("Save restore information");
   await expect(dialog).not.toContainText("Save terminal history");
+  const line = dialog.locator(".lifecycle-step-detail");
+  await expect(line.locator(".lifecycle-action")).toHaveText("Saving history");
+  await expect(line.locator(".lifecycle-pane")).toHaveText("pane 12");
+  await expect(line.locator(".lifecycle-count")).toHaveText("6/12");
+  await expect(line.locator(".lifecycle-percent")).toHaveText("50%");
+  await page.locator("#remoteLanguage").evaluate((select: HTMLSelectElement) => {
+    select.value = "ko";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(line.locator(".lifecycle-action")).toHaveText("기록 저장 중");
+  await expect(line.locator(".lifecycle-location")).toHaveText(
+    "mdb-workspace-with-a-long-name-for-mobile",
+  );
+  expect(
+    await line.evaluate((row) =>
+      [...row.children].every(
+        (item) =>
+          item.classList.contains("lifecycle-location") || item.scrollWidth <= item.clientWidth,
+      ),
+    ),
+  ).toBe(true);
+  await page.screenshot({ path: "test-results/remote-update-pane.png" });
   expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 });
 
@@ -58,13 +88,15 @@ test("언어를 바꿔도 다운로드 진행률과 막대를 보존한다", asy
       select.dispatchEvent(new Event("change", { bubbles: true }));
       return {
         bars: document.querySelectorAll('.remote-update-dialog [role="progressbar"]').length,
-        detail: document.querySelector(".remote-update-dialog .lifecycle-step-detail")?.textContent,
+        action: document.querySelector(".remote-update-dialog .lifecycle-action")?.textContent,
+        percent: document.querySelector(".remote-update-dialog .lifecycle-percent")?.textContent,
       };
     });
   await page.screenshot({ path: "test-results/remote-update-language.png" });
-  expect(afterChange).toEqual({ bars: 1, detail: "50%" });
+  expect(afterChange).toEqual({ bars: 1, action: "다운로드 중", percent: "50%" });
   await expect(bar).toHaveAttribute("aria-valuenow", "50");
-  await expect(dialog.locator(".lifecycle-step-detail")).toHaveText("50%");
+  await expect(dialog.locator(".lifecycle-count")).toHaveText("50 B");
+  await expect(dialog.locator(".lifecycle-percent")).toHaveText("50%");
   await expect(bar).toHaveAccessibleName(/[가-힣]/);
 });
 
