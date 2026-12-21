@@ -15,12 +15,9 @@ vi.mock("@xterm/addon-webgl", () => ({
 
 function register(pool: TerminalWebglPool, focused = false) {
   const terminal = { loadAddon: vi.fn<(addon: WebglAddon) => void>() };
-  const handle = pool.register(terminal as unknown as Terminal, () => focused);
+  const handle = pool.register(terminal as unknown as Terminal, focused);
   return {
     ...handle,
-    focus: () => {
-      focused = true;
-    },
     load: terminal.loadAddon,
     addon: () => terminal.loadAddon.mock.calls.at(-1)![0],
   };
@@ -42,7 +39,7 @@ describe("터미널 WebGL 할당", () => {
     const hidden = register(pool);
     const closed = register(pool);
     const last = register(pool);
-    last.focus();
+    last.setFocused(true);
     vi.advanceTimersByTime(0);
     expect(last.load).toHaveBeenCalledTimes(1);
     hidden.setVisible(false);
@@ -59,19 +56,107 @@ describe("터미널 WebGL 할당", () => {
     expect(hidden.load).toHaveBeenCalledTimes(1);
   });
 
-  it("12개가 모두 보이면 새 포커스도 DOM으로 대기하고 빈 자리를 먼저 받는다", () => {
+  it("12개가 모두 보이면 포커스를 얻은 대기자에게만 전경 한 자리를 내준다", () => {
     const pool = new TerminalWebglPool();
     const owners = Array.from({ length: 12 }, () => register(pool));
     vi.runAllTimers();
     const waiting = register(pool);
     const focused = register(pool, true);
-    vi.runAllTimers();
-    expect(WebglAddon).toHaveBeenCalledTimes(12);
-    for (const owner of owners) expect(owner.addon().dispose).not.toHaveBeenCalled();
-    owners[0].dispose();
-    vi.runAllTimers();
+    vi.advanceTimersByTime(149);
+    expect(focused.load).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(focused.load).toHaveBeenCalledTimes(1);
     expect(waiting.load).not.toHaveBeenCalled();
+    expect(owners[0].addon().dispose).toHaveBeenCalledTimes(1);
+    for (const owner of owners.slice(1)) expect(owner.addon().dispose).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    expect(WebglAddon).toHaveBeenCalledTimes(13);
+  });
+
+  it.each([true, false])("스택 전환은 숨은 레이어를 먼저 교체한다 (focus=%s)", (focused) => {
+    const pool = new TerminalWebglPool(2);
+    const neighbor = register(pool);
+    const prev = register(pool);
+    vi.runAllTimers();
+    vi.advanceTimersByTime(500);
+    const next = register(pool, focused);
+    prev.setVisible(false);
+    vi.advanceTimersByTime(0);
+    expect(next.load).toHaveBeenCalledTimes(1);
+    expect(neighbor.addon().dispose).not.toHaveBeenCalled();
+    expect(prev.addon().dispose).toHaveBeenCalledTimes(1);
+    next.setVisible(false);
+    prev.setVisible(true);
+    vi.advanceTimersByTime(149);
+    expect(prev.load).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(prev.load).toHaveBeenCalledTimes(2);
+    expect(neighbor.addon().dispose).not.toHaveBeenCalled();
+  });
+
+  it("잠시 지나간 포커스는 다른 전경을 밀어내지 않고 같은 등급끼리는 교체하지 않는다", () => {
+    const pool = new TerminalWebglPool(1);
+    const owner = register(pool);
+    vi.runAllTimers();
+    const next = register(pool);
+    next.setFocused(true);
+    vi.advanceTimersByTime(100);
+    next.setFocused(false);
+    vi.advanceTimersByTime(300);
+    expect(next.load).not.toHaveBeenCalled();
+    next.setFocused(true);
+    vi.advanceTimersByTime(100);
+    owner.setFocused(true);
+    vi.advanceTimersByTime(500);
+    expect(owner.addon().dispose).not.toHaveBeenCalled();
+    owner.setFocused(false);
+    vi.runAllTimers();
+    expect(next.load).toHaveBeenCalledTimes(1);
+    expect(owner.addon().dispose).toHaveBeenCalledTimes(1);
+    next.setVisible(false);
+    vi.runAllTimers();
+    expect(owner.load).toHaveBeenCalledTimes(2);
+  });
+
+  it("최근 포커스된 전경을 보호하고 밀려난 터미널은 다음 빈 자리를 받는다", () => {
+    const pool = new TerminalWebglPool(2);
+    const recent = register(pool);
+    const older = register(pool);
+    vi.runAllTimers();
+    recent.setFocused(true);
+    recent.setFocused(false);
+    const active = register(pool, true);
+    vi.runAllTimers();
+    expect(active.load).toHaveBeenCalledTimes(1);
+    expect(recent.addon().dispose).not.toHaveBeenCalled();
+    expect(older.addon().dispose).toHaveBeenCalledTimes(1);
+    recent.dispose();
+    vi.runAllTimers();
+    expect(older.load).toHaveBeenCalledTimes(2);
+    expect(active.addon().dispose).not.toHaveBeenCalled();
+  });
+
+  it("전경 교체 직전 숨은 스택이 있으면 표시 관측을 기다리고 그 자리만 회수한다", () => {
+    const pool = new TerminalWebglPool(2);
+    const neighbor = register(pool);
+    const host = document.createElement("div");
+    const element = host.appendChild(document.createElement("div"));
+    const rect = vi
+      .spyOn(host, "getBoundingClientRect")
+      .mockReturnValue({ width: 800, height: 600 } as DOMRect);
+    const prev = { loadAddon: vi.fn(), element };
+    const handle = pool.register(prev as unknown as Terminal, false);
+    vi.runAllTimers();
+    const next = register(pool, true);
+    rect.mockReturnValue({ width: 0, height: 0 } as DOMRect);
+    vi.advanceTimersByTime(200);
+    expect(next.load).not.toHaveBeenCalled();
+    expect(neighbor.addon().dispose).not.toHaveBeenCalled();
+    handle.setVisible(false);
+    vi.advanceTimersByTime(0);
+    expect(next.load).toHaveBeenCalledOnce();
+    expect(prev.loadAddon.mock.calls[0][0].dispose).toHaveBeenCalledOnce();
+    expect(neighbor.addon().dispose).not.toHaveBeenCalled();
   });
 
   it("압력이 있을 때만 실제 숨김 순서로 회수하고 같은 터미널에 다시 부착한다", () => {
@@ -99,22 +184,21 @@ describe("터미널 WebGL 할당", () => {
     expect(oldAddon.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it("빠른 복귀와 수요 취소는 회수를 취소하고 중복 숨김은 유예를 연장하지 않는다", () => {
+  it("생성 간격 안에 스택이 돌아오거나 대기자가 숨으면 교체하지 않는다", () => {
     const pool = new TerminalWebglPool(1);
     const owner = register(pool);
     vi.runAllTimers();
     owner.setVisible(false);
     const next = register(pool);
-    vi.advanceTimersByTime(999);
+    vi.advanceTimersByTime(80);
+    next.setVisible(false);
     owner.setVisible(true);
-    vi.advanceTimersByTime(2_000);
+    vi.runAllTimers();
     expect(owner.addon().dispose).not.toHaveBeenCalled();
     expect(owner.load).toHaveBeenCalledTimes(1);
+    expect(next.load).not.toHaveBeenCalled();
     owner.setVisible(false);
-    vi.advanceTimersByTime(500);
-    owner.setVisible(false);
-    next.setVisible(false);
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(2_000);
     expect(owner.addon().dispose).not.toHaveBeenCalled();
     next.setVisible(true);
     vi.advanceTimersByTime(0);
@@ -185,7 +269,7 @@ describe("터미널 WebGL 할당", () => {
     owner.setVisible(false);
     const host = document.createElement("div");
     const next = { loadAddon: vi.fn(), element: host.appendChild(document.createElement("div")) };
-    pool.register(next as unknown as Terminal, () => true);
+    pool.register(next as unknown as Terminal, true);
     vi.advanceTimersByTime(1_001);
     expect(owner.addon().dispose).not.toHaveBeenCalled();
     expect(next.loadAddon).not.toHaveBeenCalled();
@@ -225,7 +309,7 @@ describe("터미널 WebGL 할당", () => {
     const element = host.appendChild(document.createElement("div"));
     vi.spyOn(host, "getBoundingClientRect").mockReturnValue({ width: 800, height: 600 } as DOMRect);
     const terminal = { loadAddon: vi.fn<(addon: WebglAddon) => void>(), element };
-    const owner = pool.register(terminal as unknown as Terminal, () => false);
+    const owner = pool.register(terminal as unknown as Terminal, false);
     vi.runAllTimers();
     owner.setVisible(false);
     const next = register(pool);

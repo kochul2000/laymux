@@ -11657,7 +11657,7 @@ describe("TerminalView", () => {
         await act(async () => {
           if (scenario === "미완료 resize") resize.width(width);
           resize.width(0);
-          pool.register({ loadAddon: vi.fn() } as unknown as XtermTerminal, () => true);
+          pool.register({ loadAddon: vi.fn() } as unknown as XtermTerminal, true);
           vi.advanceTimersByTime(1_001);
         });
         expect(addon.dispose).toHaveBeenCalledTimes(1);
@@ -11716,6 +11716,53 @@ describe("TerminalView", () => {
       host.appendChild(canvas);
       loseContext();
       expect(terminalRenderMetrics().webglLosses60s).toBe(before + 2);
+    });
+
+    it("크기 변경 없이 포커스가 바뀌면 WebGL만 옮기고 두 터미널을 유지한다", async () => {
+      vi.useFakeTimers();
+      const pool = new TerminalWebglPool(1);
+      const register = vi
+        .spyOn(terminalWebglPool, "register")
+        .mockImplementation(pool.register.bind(pool));
+      const pair = (second: boolean) => (
+        <>
+          <TerminalView
+            instanceId="t-gl-a"
+            profile="PowerShell"
+            syncGroup="g"
+            isFocused={!second}
+          />
+          <TerminalView instanceId="t-gl-b" profile="PowerShell" syncGroup="g" isFocused={second} />
+        </>
+      );
+      try {
+        const { rerender } = render(pair(false));
+        await act(async () => {
+          vi.advanceTimersByTime(500);
+        });
+        expect(WebglAddon).toHaveBeenCalledTimes(1);
+        const [a, b] = createdTerminals as unknown as XtermTerminal[];
+        const first = vi.mocked(WebglAddon).mock.results[0].value;
+        expect(a.loadAddon).toHaveBeenCalledWith(first);
+        rerender(pair(true));
+        await act(async () => {
+          vi.advanceTimersByTime(200);
+        });
+        expect(WebglAddon).toHaveBeenCalledTimes(2);
+        expect(first.dispose).toHaveBeenCalledTimes(1);
+        expect(b.loadAddon).toHaveBeenCalledWith(vi.mocked(WebglAddon).mock.results[1].value);
+        rerender(pair(false));
+        await act(async () => {
+          vi.advanceTimersByTime(200);
+        });
+        expect(a.loadAddon).toHaveBeenCalledWith(vi.mocked(WebglAddon).mock.results[2].value);
+        expect(a.dispose).not.toHaveBeenCalled();
+        expect(b.dispose).not.toHaveBeenCalled();
+        expect(mockCreateTerminalSession).toHaveBeenCalledTimes(2);
+      } finally {
+        register.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it("보이는 터미널 사이에서도 WebGL 생성을 150ms씩 분산한다", async () => {
