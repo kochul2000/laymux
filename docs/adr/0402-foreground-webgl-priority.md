@@ -1,6 +1,6 @@
 # 0402. WebGL이 부족하면 전경 레이어에 우선 배정하고 포커스를 보호한다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 - Source: 사용자의 포커스·전경·스택 우선 요청, [터미널 렌더링](../architecture/data-flow.md), [ADR-0297](0297-pane-stack-slot-layer-model.md)
 - 관계: [ADR-0398](0398-terminal-webgl-pool.md)의 포화 시 회수 순서와 유예 조건을 대체한다.
