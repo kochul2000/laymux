@@ -521,7 +521,7 @@ export async function cacheTerminalOutputs(
   cleanOrphans = true,
   activity?: UpdateObserver,
 ): Promise<void> {
-  return withFullOutputSave(() => saveAllTerminalOutputs(report, cleanOrphans, activity));
+  return withFullOutputSave(() => saveAllTerminalOutputs(report, cleanOrphans, activity), activity);
 }
 
 async function saveAllTerminalOutputs(

@@ -4,6 +4,7 @@ import { closeActions } from "@/lib/close-progress";
 import { paneLabel } from "@/lib/codex-checkpoint-error";
 import {
   lifecycleCopy,
+  activeLifecycleStep,
   lifecycleSteps,
   progressPercent,
   updateLine,
@@ -80,7 +81,7 @@ export function LifecycleProgress({
 }) {
   const copy = lifecycleCopy[ko ? "ko" : "en"];
   const steps = lifecycleSteps(kind, { cleanup, skipPreparation, preparation });
-  const active = steps.indexOf(progress.stage === "settling" ? "interrupting" : progress.stage);
+  const active = steps.indexOf(activeLifecycleStep(progress.stage, skipPreparation));
   const percent = progress.stage === "interrupting" ? null : progressPercent(progress);
   const closeFailed = kind === "close" && failed;
   return (

@@ -211,6 +211,16 @@ describe("LifecycleModal", () => {
     render(<LifecycleModal />);
     expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
   });
+  it("강행해도 실제 설치 전까지 입력 처리 대기를 표시한다", () => {
+    useLifecycleStore.setState({
+      status: { ...status, operation: "preparing", forceInstall: true },
+    });
+    render(<LifecycleModal />);
+    expect(screen.getByText("Waiting for terminal input to finish")).toBeInTheDocument();
+    expect(screen.queryByText("Starting the installer")).toBeNull();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(2);
+  });
+
   it("does not claim skipped preparation succeeded during a forced install", () => {
     useLifecycleStore.setState({
       status: { ...status, operation: "installing", forceInstall: true },

@@ -45,13 +45,18 @@ export function updateProgress(status: AppUpdateStatus | null): ExitProgress {
   if (status?.operation === "downloading") {
     return { stage: "downloading", completed: status.downloadedBytes, total: status.totalBytes };
   }
-  if (
-    status?.operation === "installing" ||
-    (status?.forceInstall && status.operation === "preparing")
-  ) {
+  if (status?.operation === "installing") {
     return { stage: "installing", completed: 0, total: null };
   }
+  if (status?.forceInstall && status.operation === "preparing")
+    return { stage: "preparing", completed: 0, total: null };
   return status?.preparation ?? { stage: "preparing", completed: 0, total: null };
+}
+
+/** 강행해도 설치 직전 입력 처리를 기다린다. 두 단계 구성에서만 설치 행에 표시한다. */
+export function activeLifecycleStep(stage: LifecycleStage, skipPreparation: boolean) {
+  if (stage === "preparing" && skipPreparation) return "installing";
+  return stage === "settling" ? "interrupting" : stage;
 }
 
 export function lifecycleSteps(

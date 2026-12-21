@@ -63,8 +63,12 @@ function enqueue(write: () => Promise<void>) {
   return writing;
 }
 
-export function withFullOutputSave(write: () => Promise<void>): Promise<void> {
+export function withFullOutputSave(
+  write: () => Promise<void>,
+  activity?: UpdateObserver,
+): Promise<void> {
   cancelUpdateOutputCache();
+  if (preparingOutputId) activity?.waitingForOutput(preparingOutputId);
   return enqueue(() => {
     saved = new WeakMap();
     return write();
@@ -80,7 +84,11 @@ function dirty(id: string, limit: number): boolean {
   );
 }
 
-async function saveOutput(id: string, limit: number): Promise<void> {
+async function saveOutput(
+  id: string,
+  limit: number,
+  onWrite?: (write: Promise<void>) => void,
+): Promise<void> {
   const serialize = getTerminalSerializer(id);
   if (!serialize) return;
   // IPC 도중 발생한 출력도 다음 검사에서 잡도록 직렬화 직전에 읽는다.
@@ -90,7 +98,9 @@ async function saveOutput(id: string, limit: number): Promise<void> {
   if (!data && !saved.has(serialize)) return;
   // 실패한 빈 기록도 다시 써야 이전 캐시가 살아나지 않는다.
   saved.set(serialize, { id, revision: null, limit });
-  await saveTerminalOutputCache(id, data);
+  const writing = saveTerminalOutputCache(id, data);
+  onWrite?.(writing);
+  await writing;
   if (revision !== undefined) saved.set(serialize, { id, revision, limit });
 }
 
@@ -98,6 +108,8 @@ interface Download {
   timer?: ReturnType<typeof setTimeout>;
 }
 let download: Download | undefined;
+// 큐에서 한 번에 하나만 실행한다. 취소해도 이미 시작한 쓰기는 끝날 때까지 표시한다.
+let preparingOutputId: string | undefined;
 
 /** 다운로드 중에만 한 번에 한 레이어를 저장한다. 진행 이벤트는 같은 작업을 공유한다. */
 export function startUpdateOutputCache(): void {
@@ -114,7 +126,15 @@ export function startUpdateOutputCache(): void {
       void enqueue(async () => {
         if (download !== current || isSettingsWriteBlocked()) return;
         const limit = getMaxCacheChars();
-        if (dirty(id, limit)) await saveOutput(id, limit);
+        if (dirty(id, limit)) {
+          try {
+            await saveOutput(id, limit, () => {
+              preparingOutputId = id;
+            });
+          } finally {
+            preparingOutputId = undefined;
+          }
+        }
       }).then(next, next);
     }, 1);
   }
@@ -132,15 +152,14 @@ export function cacheDaemonUpdateOutputs(
   activity?: UpdateObserver,
 ): Promise<void> {
   cancelUpdateOutputCache();
+  if (preparingOutputId) activity?.waitingForOutput(preparingOutputId);
   return enqueue(async () => {
     assertSettingsWriteAllowed();
     const limit = getMaxCacheChars();
     const ids = activeOutputIds().filter((id) => dirty(id, limit));
     let completed = 0;
     const writes = ids.map(async (id) => {
-      const writing = saveOutput(id, limit);
-      activity?.watch(id, writing, ids.length);
-      await writing;
+      await saveOutput(id, limit, (writing) => activity?.watch(id, writing, ids.length));
       await report({ stage: "handoff", completed: ++completed, total: ids.length });
     });
     const results = await Promise.allSettled(writes);

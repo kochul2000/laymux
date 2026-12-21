@@ -59,6 +59,9 @@ export function createUpdateActivity(
     checkpoint(action: "observe" | "recheck" | "write" | "partial") {
       show({ action }, true);
     },
+    waitingForOutput(id: string) {
+      show({ action: "outputs", pane: paneLocation(id) });
+    },
     watch(id: string, write: Promise<void>, count: number) {
       total = count;
       pending.add(id);

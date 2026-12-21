@@ -101,7 +101,11 @@ describe("Remote update dialog", () => {
       install: vi.fn(),
       getCanInstall: () => true,
     });
+    modal.update({ ...status, operation: "preparing", forceInstall: true });
+    expect(document.body.textContent).toContain("Waiting for terminal input to finish");
+    expect(document.body.textContent).not.toContain("Starting the installer");
     modal.update({ ...status, operation: "installing", forceInstall: true });
+    expect(document.body.textContent).toContain("Starting the installer");
     expect(document.body.textContent).not.toContain("Save restore information");
     expect(document.body.textContent).not.toContain("Save terminal history");
     expect(document.body.textContent).toContain("Skipped saving restore information");

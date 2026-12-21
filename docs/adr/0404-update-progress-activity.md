@@ -1,6 +1,6 @@
 # 0404. 업데이트 중 진행 화면은 실제 쓰기 대상과 현재 작업을 공유한다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 - Source: PC·Remote에서 진행 중인 작업과 저장 대상 pane을 한 줄로 확인하려는 사용자 요청, [진행 상태 계약](../architecture/api-contracts.md), [ADR-0403](0403-daemon-update-incremental-handoff.md)
 

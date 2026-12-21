@@ -1,6 +1,7 @@
 import { setRemoteAttribute, t, setRemoteText } from "./remote-i18n.js";
 import {
   lifecycleCopy,
+  activeLifecycleStep,
   lifecycleSteps,
   progressPercent,
   updateLine,
@@ -127,7 +128,9 @@ export function createRemoteUpdateDialog({ check, install, getCanInstall }) {
         skipPreparation: status.forceInstall === true,
         preparation: status.preparation?.stage,
       });
-      const active = steps.indexOf(progress.stage);
+      const active = steps.indexOf(
+        activeLifecycleStep(progress.stage, status.forceInstall === true),
+      );
       const list = element("ol", "lifecycle-steps");
       list.setAttribute("aria-live", "polite");
       steps.forEach((stage, index) => {

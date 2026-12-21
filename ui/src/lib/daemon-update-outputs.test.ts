@@ -183,6 +183,51 @@ describe("데몬 인계 출력 캐시", () => {
     expect(save).toHaveBeenCalledWith("dock", "end");
   });
 
+  it.each([true, false])(
+    "사전 쓰기를 기다리는 동안 해당 pane을 알린다 (인계=%s)",
+    async (handoff) => {
+      let release!: () => void;
+      save.mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      mount("b", "before");
+      startUpdateOutputCache();
+      await vi.runAllTimersAsync();
+      expect(save).toHaveBeenCalledWith("b", "before");
+      const send = vi.fn().mockResolvedValue(undefined);
+      const activity = createUpdateActivity(handoff, send);
+      const writing = handoff
+        ? cacheDaemonUpdateOutputs(activity.report, activity)
+        : cacheTerminalOutputs(activity.report, true, activity);
+      const waiting = send.mock.calls.at(-1)?.[0];
+      release();
+      await writing;
+      expect(waiting).toEqual({
+        stage: handoff ? "handoff" : "caching",
+        completed: 0,
+        total: null,
+        activity: { action: "outputs", pane: { workspace: "작업", number: 2 } },
+      });
+      expect(save).toHaveBeenCalledTimes(handoff ? 1 : 2);
+    },
+  );
+
+  it("빈 첫 화면은 기록 저장 중으로 가리키지 않는다", async () => {
+    mount("a", "");
+    mount("b", "live");
+    const send = vi.fn().mockResolvedValue(undefined);
+    const activity = createUpdateActivity(true, send);
+    await cacheDaemonUpdateOutputs(activity.report, activity);
+    expect(save).toHaveBeenCalledOnce();
+    expect(
+      new Set(
+        send.mock.calls.filter(([p]) => p.activity?.pane).map(([p]) => p.activity.pane.number),
+      ),
+    ).toEqual(new Set([2]));
+  });
+
   it("진행 중 사전 쓰기보다 늦게 최신 출력을 기록하며 다음 예약은 취소한다", async () => {
     let release!: () => void;
     save.mockReturnValueOnce(
