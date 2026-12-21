@@ -1846,7 +1846,7 @@ Windows child wait와 PID tree kill은 handshake로 상호 배제한다. kill cl
 
 업데이트 검증 대상은 fence/drain 뒤 Rust의 실제 PTY handle 종료 책임으로 결정한다([ADR-0323](../adr/0323-update-checkpoint-follows-pty-ownership.md)). `is_backend_owned()`인 데몬 PTY는 재결합하므로 대화 ID 확정을 요구하지 않는다. GUI 소유 PTY ID만 내부 요청의 `terminalIds`에 싣고, 이 목록이 비면 `requireConclusive=false`, 하나라도 있으면 true다. GUI 소유 PTY가 하나라도 있으면 읽기 기반 귀속의 기존 critical 검증에 실패할 때 설치를 중단한다. 이 경우와 PTY가 하나도 없을 때는 전체 레이아웃·CWD·관측한 복원 정보와 출력 캐시를 저장한다. 업데이트는 Codex 상태 확인과 종료용 receipt 재사용을 호출하지 않는다.
 
-**데몬 전용 인계([ADR-0403](../adr/0403-daemon-update-incremental-handoff.md)).** Rust가 실제 PTY가 하나 이상이고 모두 데몬 소유임을 확인하면 `daemonHandoff=true`를 보낸다. `persist-session`의 기존 저장 조정기는 프로세스·WSL 귀속 재탐색을 생략하고 Rust 메모리에서 CWD만 읽는다. 설정과 레이아웃·표시 변경 번호, CWD가 같으면 마지막 DB 커밋을 재사용한다. 최초이거나 바뀌면 최신 상태를 저장하고, 실행 중 터미널의 에이전트 ID는 미확인으로 두어 SQLite의 기존 복원 규칙을 적용한다. CWD 조회나 저장 실패는 오류 ACK로 설치를 멈춘다. 이 인계는 종료용 대화 확정 증거를 새로 만들지 않는다.
+**데몬 전용 인계([ADR-0403](../adr/0403-daemon-update-incremental-handoff.md)).** Rust가 실제 PTY가 하나 이상이고 모두 데몬 소유임을 확인하면 `daemonHandoff=true`를 보낸다. `persist-session`의 기존 저장 조정기는 프로세스·WSL 귀속 재탐색을 생략하고 Rust 메모리에서 CWD만 읽는다. 설정과 레이아웃·표시 변경 번호, CWD가 같으면 마지막 DB 커밋을 재사용한다. 저장 도중 인계 요청이 합류하면 직전 저장 결과를 후속 처리에 넘기며, 후속 처리가 실패해도 이미 교체한 과거 커밋을 반환하지 않는다. 최초이거나 바뀌면 최신 상태를 저장하고, 실행 중 터미널의 에이전트 ID는 미확인으로 두어 SQLite의 기존 복원 규칙을 적용한다. CWD 조회나 저장 실패는 오류 ACK로 설치를 멈춘다. 이 인계는 종료용 대화 확정 증거를 새로 만들지 않는다.
 
 일반 다운로드 중 `daemon-update-outputs`는 실제 workspace 레이어·dock pane별로 출력을 나누어 저장한다. 같은 인스턴스의 중복 등록 키와 퀵 터미널은 제외한다. 인계할 때는 미리 저장한 작업을 멈추고 진행 중인 파일 쓰기를 기다린다. 같은 직렬화 함수·출력 변경 번호·저장 한도의 성공 기록은 건너뛰고 나머지를 저장한다. 실패한 쓰기는 성공으로 재사용하지 않는다. 일반 전체 저장과 직렬화해 오래된 쓰기가 나중에 덮지 못하게 한다. 고아 정리는 다음 기동 때 수행한다.
 

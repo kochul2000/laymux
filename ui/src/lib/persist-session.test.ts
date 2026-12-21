@@ -2115,6 +2115,34 @@ describe("saveBeforeClose", () => {
     },
   );
 
+  it("일반 저장에 데몬 인계가 합류하면 모든 요청에 가장 최근에 기록한 DB 번호를 돌려준다", async () => {
+    const old = await flushSessionCheckpoint();
+    registerLiveTerminal("terminal-latest", { type: "shell" });
+    const normal = flushSessionCheckpoint({ reason: "watchdog" });
+    const update = flushSessionCheckpoint(daemonUpdate);
+    const [first, second] = await Promise.all([normal, update]);
+    expect(first.checkpointCommitId).toBe(old.checkpointCommitId + 1);
+    expect(second).toEqual(first);
+    expect(second.coverage).toEqual([expect.objectContaining({ terminalId: "terminal-latest" })]);
+    expect((await flushSessionCheckpoint(daemonUpdate)).checkpointCommitId).toBe(
+      first.checkpointCommitId,
+    );
+    expect(saveLocalSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("후속 인계의 CWD 조회가 실패해도 다음 준비가 오래된 커밋 번호를 재사용하지 않는다", async () => {
+    const old = await flushSessionCheckpoint();
+    vi.mocked(getTerminalCwds)
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("CWD unavailable"));
+    const normal = flushSessionCheckpoint({ reason: "watchdog" });
+    const update = flushSessionCheckpoint(daemonUpdate);
+    await expect(Promise.all([normal, update])).rejects.toThrow(/CWD/);
+    const retry = await flushSessionCheckpoint(daemonUpdate);
+    expect(retry.checkpointCommitId).toBeGreaterThan(old.checkpointCommitId);
+    expect(retry.checkpointCommitId).toBe(nextLocalRevision - 1);
+  });
+
   it("인계 중 CWD 조회가 실패하면 설치를 중단한다", async () => {
     await flushSessionCheckpoint();
     vi.mocked(getTerminalCwds).mockRejectedValueOnce(new Error("CWD unavailable"));

@@ -1,6 +1,6 @@
 # 0403. 데몬 전용 업데이트는 바뀐 레이아웃과 출력만 인계한다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 - Source: 데몬 인계 때 복원 정보·터미널 기록의 중복 저장을 생략해 달라는 사용자 요청, [ADR-0307](0307-pty-daemon-adoption-screen-redraw.md), [데이터 흐름](../architecture/data-flow.md)
 - 관계: [ADR-0314](0314-update-never-interrupts-terminals.md)·[ADR-0323](0323-update-checkpoint-follows-pty-ownership.md)의 업데이트 공통 저장 절차를 데몬 전용 인계에서 일부 대체한다.

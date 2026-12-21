@@ -202,6 +202,7 @@ async function collectStableCheckpoint(options: SessionCheckpointOptions): Promi
 
 async function persistSessionCore(
   options: SessionCheckpointOptions,
+  previous: SessionCheckpointCommit | undefined,
 ): Promise<{ commit: SessionCheckpointCommit; errors: string[] }> {
   const collectedRevision = frontendMutationRevision;
   const handoff =
@@ -221,7 +222,6 @@ async function persistSessionCore(
   const { checkpoint, errors } = await collectStableCheckpoint(options);
   // ADR-0403. This is a layout revision, never proof of agent attribution.
   // A native CWD change need not have triggered a frontend store subscription.
-  const previous = lastCommittedCheckpoint;
   const cwds = checkpoint.observedCwds;
   const savedCwds = previous?.observedCwds;
   if (
@@ -254,7 +254,9 @@ async function persistSessionCore(
   );
   checkpoint.settings.workspaces = durable.snapshot.workspaces;
   checkpoint.settings.docks = durable.snapshot.docks;
-  if (partial) lastCommittedCheckpoint = undefined;
+  // The database has advanced even if a trailing pass subsequently fails.
+  // Publish a new reusable commit only after the coordinator succeeds.
+  lastCommittedCheckpoint = undefined;
   const receiptToken =
     capturedReceipt && !partial && !durable.needsRetry
       ? await commitSessionReceipt(capturedReceipt, checkpoint.coverage, durable.revision)
@@ -342,13 +344,13 @@ async function persistSessionCore(
 }
 
 async function runCheckpointCoordinator(): Promise<SessionCheckpointCommit> {
-  let commit: SessionCheckpointCommit;
+  let commit = lastCommittedCheckpoint;
   const failures = new Set<string>();
   do {
     trailingCheckpointRequested = false;
     const options = pendingOptions;
     pendingOptions = {};
-    const saved = await persistSessionCore(options);
+    const saved = await persistSessionCore(options, failures.size ? undefined : commit);
     commit = saved.commit;
     for (const error of saved.errors) failures.add(error);
     if (commit.frontendMutationRevision !== frontendMutationRevision) {
