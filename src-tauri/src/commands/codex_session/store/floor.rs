@@ -29,8 +29,23 @@ pub(super) fn first_row(
     now: Instant,
     scan: impl FnOnce() -> Result<i64, String>,
 ) -> Result<i64, String> {
-    let Some(path) = path else { return scan() };
-    let Ok(created) = path.metadata().and_then(|m| m.created()) else {
+    with_creation_time(
+        connection,
+        path.map(|p| (p, p.metadata().and_then(|m| m.created()).ok())),
+        uuid,
+        now,
+        scan,
+    )
+}
+
+fn with_creation_time(
+    connection: &Connection,
+    database: Option<(&Path, Option<SystemTime>)>,
+    uuid: &str,
+    now: Instant,
+    scan: impl FnOnce() -> Result<i64, String>,
+) -> Result<i64, String> {
+    let Some((path, Some(created))) = database else {
         return scan();
     };
     // Codex가 자동 증가 키로 추가하는 스키마에서만 기존 번호가 하한이다.

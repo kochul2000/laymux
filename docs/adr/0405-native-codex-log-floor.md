@@ -1,6 +1,6 @@
 # 0405. 네이티브 Codex 턴 표시에서 검증한 첫 로그 행을 다시 사용한다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
 - Source: 사용자 유휴 사용량 진단, [ADR-0238](0238-codex-lifecycle-storage-checkpoint.md), [ADR-0258](0258-codex-retained-loop-session-attribution.md), [작업 상태](../architecture/data-flow.md). 두 ADR의 네이티브 표시 조회 비용을 줄인다.
 
