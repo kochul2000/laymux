@@ -56,3 +56,38 @@ laymux_is_codex_app_server() {
 laymux_is_agent_helper() {
   laymux_is_claude_chrome_host "$1" "$2" || laymux_is_claude_daemon "$1" "$2" || laymux_is_codex_app_server "$1" "$2"
 }
+
+# Read both identifiers from one environment. An embedded newline in a value
+# must not manufacture a second record. Never pass the token to an external
+# command as an argument, or return it to the host.
+laymux_read_environment() {
+  unset terminal_id hook_token home codex_home grok_home
+  env_lines=$(LC_ALL=C tr '\000\n' '\n\001' < "$1/environ" 2>/dev/null) || return 1
+  while IFS='=' read -r key value; do
+    case "$key" in
+      LX_TERMINAL_ID) [ "${terminal_id+x}" = x ] || terminal_id=$value ;;
+      LX_AGENT_HOOK_TOKEN) [ "${hook_token+x}" = x ] || hook_token=$value ;;
+      HOME) [ "${home+x}" = x ] || home=$value ;;
+      CODEX_HOME) [ "${codex_home+x}" = x ] || codex_home=$value ;;
+      GROK_HOME) [ "${grok_home+x}" = x ] || grok_home=$value ;;
+    esac
+  done <<EOF
+$env_lines
+EOF
+  unset env_lines
+  return 0
+}
+
+# Only candidates need a digest. A missing or invalid UUID or failed digest
+# leaves this candidate unverified, never a proven foreign PTY.
+laymux_owner_digest() {
+  owner=
+  case "$hook_token" in
+    *[!0-9a-f-]*) return 0 ;;
+    ????????-????-4???-[89ab]???-????????????) ;;
+    *) return 0 ;;
+  esac
+  if digest=$(printf '%s' "$hook_token" | sha256sum 2>/dev/null); then
+    owner=${digest%% *}
+  fi
+}

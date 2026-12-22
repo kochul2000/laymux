@@ -393,20 +393,25 @@ pub(crate) fn get_terminal_session_attributions_scoped(
         )
     };
     #[cfg(windows)]
-    let (claude, mut codex, grok) = std::thread::scope(|scope| {
+    let ((claude, mut codex, grok), guest) = std::thread::scope(|scope| {
         let ids = terminals.keys().cloned().collect();
-        let guest = (selected.is_none() && !observation.is_reusable())
-            .then(|| scope.spawn(move || crate::wsl_liveness::refresh_selected(state, &ids)));
+        let guest = (selected.is_none() && !observation.is_reusable()).then(|| {
+            scope.spawn(move || {
+                let started = std::time::Instant::now();
+                (crate::wsl_liveness::observe_selected(state, &ids), started)
+            })
+        });
         let result = lookup();
-        if let Some(guest) = guest {
-            guest
-                .join()
-                .map_err(|_| "WSL control liveness observer panicked".to_string())?;
-        }
-        result
+        let guest = guest
+            .map(|task| task.join())
+            .transpose()
+            .map_err(|_| "WSL control liveness observer panicked".to_string())?;
+        result.map(|lookups| (lookups, guest))
     })?;
     #[cfg(not(windows))]
     let (claude, mut codex, grok) = lookup()?;
+    #[cfg(not(windows))]
+    let guest: Option<(crate::wsl_liveness::WslLivenessSnapshot, std::time::Instant)> = None;
     let unverified_codex = if selected.is_none() {
         status::merge(state, observation, &mut terminals, &mut codex)?
     } else {
@@ -421,9 +426,14 @@ pub(crate) fn get_terminal_session_attributions_scoped(
         .filter(|(id, _)| selected.is_none_or(|ids| ids.contains(*id)))
         .map(|(id, handle)| (id.clone(), handle.clone()))
         .collect();
-    let liveness = liveness::collect(&observed_handles, [&claude, &codex, &grok], || {
-        crate::process_tree::session_processes(state, observation).unwrap_or_default()
-    });
+    let liveness = liveness::collect(
+        &observed_handles,
+        [&claude, &codex, &grok],
+        guest
+            .as_ref()
+            .map(|(snapshot, started)| (snapshot, started.elapsed())),
+        || crate::process_tree::session_processes(state, observation).unwrap_or_default(),
+    );
     let observations: Vec<(String, u64, PtyAppLiveness)> = terminals
         .into_iter()
         .map(|(terminal_id, generation)| {

@@ -762,6 +762,10 @@ pub(crate) async fn create_terminal_session_inner(
         // started with.
         if let Some(token) = metadata.get(PTY_DAEMON_METADATA_AGENT_HOOK_TOKEN) {
             session.agent_hook_token = token.clone();
+        } else if spawned_pty.handle.is_wsl_backed() {
+            // A freshly generated token cannot disprove ownership of a child
+            // we did not spawn. Keep such an adoption unverified.
+            session.agent_hook_token.clear();
         }
         tracing::info!(terminal_id = %id, "adopted a running PTY daemon session");
     }

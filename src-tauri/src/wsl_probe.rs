@@ -16,6 +16,7 @@
 //! the freshness each caller needs (ADR-0335).
 
 mod default_distro;
+pub(crate) mod owner;
 pub mod snapshot;
 
 use std::time::{Duration, Instant};
@@ -43,6 +44,7 @@ pub(crate) fn with_agent_role_probe(script: &str) -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct WslTerminalTargets {
     pub targets: Vec<(String, Option<String>)>,
+    pub(crate) owners: owner::Owners,
     /// At least one WSL-backed pane could not be assigned a trustworthy distro.
     pub lookup_failed: bool,
 }
@@ -62,6 +64,7 @@ pub(crate) fn wsl_terminal_targets_scoped(
     scope: Option<&std::collections::HashSet<String>>,
 ) -> Result<WslTerminalTargets, AppError> {
     let terminals = state.terminals.lock_or_err()?;
+    let mut owners = owner::Owners::default();
     let mut unresolved_default = Vec::new();
     let mut targets = Vec::new();
     let mut lookup_failed = false;
@@ -90,6 +93,7 @@ pub(crate) fn wsl_terminal_targets_scoped(
         if needs_default {
             unresolved_default.push(targets.len());
         }
+        owners.register_session(terminal_id, session);
         targets.push((terminal_id.clone(), distro));
     }
     drop(terminals);
@@ -105,6 +109,7 @@ pub(crate) fn wsl_terminal_targets_scoped(
     }
     Ok(WslTerminalTargets {
         targets,
+        owners,
         lookup_failed,
     })
 }

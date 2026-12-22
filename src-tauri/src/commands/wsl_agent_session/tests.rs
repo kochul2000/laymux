@@ -80,6 +80,7 @@ fn process(pid: u32, ppid: u32, name: &str) -> WslProcessEntry {
         ppid,
         name: name.into(),
         is_helper: false,
+        owner: String::new(),
         home: "/home/user".into(),
         codex_home: None,
         grok_home: None,
@@ -91,10 +92,10 @@ fn process(pid: u32, ppid: u32, name: &str) -> WslProcessEntry {
 fn codex_servers_do_not_own_a_shell_or_hide_live_tuis() {
     let entries = parse_probe_output(
         concat!(
-            "LAYMUX_WSL_AGENT_PROBE_V3\n",
-            "P\tterminal-pane-a\t10\t1\tbash\t/home/user\t\t\t0\n",
-            "P\tterminal-pane-a\t20\t1\tcodex\t/home/user\t\t\t1\n",
-            "P\tterminal-pane-a\t21\t20\tcodex\t/home/user\t\t\t1\n",
+            "LAYMUX_WSL_AGENT_PROBE_V4\n",
+            "P\tterminal-pane-a\t10\t1\tbash\t/home/user\t\t\t0\t\n",
+            "P\tterminal-pane-a\t20\t1\tcodex\t/home/user\t\t\t1\t\n",
+            "P\tterminal-pane-a\t21\t20\tcodex\t/home/user\t\t\t1\t\n",
             "LAYMUX_WSL_AGENT_PROBE_END\n",
         )
         .as_bytes(),
@@ -123,8 +124,8 @@ fn codex_servers_do_not_own_a_shell_or_hide_live_tuis() {
 fn live_codex_without_rollout_is_not_mistaken_for_an_absent_agent() {
     let entries = parse_probe_output(
         concat!(
-            "LAYMUX_WSL_AGENT_PROBE_V3\n",
-            "P\tterminal-pane-a\t20\t10\tcodex\t/home/user\t\t\t0\n",
+            "LAYMUX_WSL_AGENT_PROBE_V4\n",
+            "P\tterminal-pane-a\t20\t10\tcodex\t/home/user\t\t\t0\t\n",
             "LAYMUX_WSL_AGENT_PROBE_END\n",
         )
         .as_bytes(),
@@ -140,9 +141,9 @@ fn live_codex_without_rollout_is_not_mistaken_for_an_absent_agent() {
 #[test]
 fn parses_bounded_probe_rows_and_optional_roots() {
     let output = concat!(
-        "LAYMUX_WSL_AGENT_PROBE_V3\n",
-        "P\tterminal-pane-a\t10\t1\tbash\t/home/user\t\t\t0\n",
-        "P\tterminal-pane-a\t20\t10\tcodex\t/home/user\t/opt/codex\t\t0\n",
+        "LAYMUX_WSL_AGENT_PROBE_V4\n",
+        "P\tterminal-pane-a\t10\t1\tbash\t/home/user\t\t\t0\t\n",
+        "P\tterminal-pane-a\t20\t10\tcodex\t/home/user\t/opt/codex\t\t0\t\n",
         "R\tterminal-pane-a\t20\t/opt/codex/sessions/2026/08/02/rollout-a.jsonl\n",
         "LAYMUX_WSL_AGENT_PROBE_END\n",
     );
@@ -160,11 +161,11 @@ fn parses_bounded_probe_rows_and_optional_roots() {
 fn malformed_or_incomplete_probe_output_fails_closed() {
     assert!(parse_probe_output(b"terminal-pane-a\t20\t10\tcodex\n").is_err());
     assert!(parse_probe_output(
-        b"LAYMUX_WSL_AGENT_PROBE_V3\nP\tterminal-pane-a\tbad\t10\tcodex\t/home/u\t\t\t0\nLAYMUX_WSL_AGENT_PROBE_END\n"
+        b"LAYMUX_WSL_AGENT_PROBE_V4\nP\tterminal-pane-a\tbad\t10\tcodex\t/home/u\t\t\t0\t\nLAYMUX_WSL_AGENT_PROBE_END\n"
     )
     .is_err());
     assert!(parse_probe_output(
-        b"LAYMUX_WSL_AGENT_PROBE_V3\nR\tterminal-pane-a\t20\t/orphan.jsonl\nLAYMUX_WSL_AGENT_PROBE_END\n"
+        b"LAYMUX_WSL_AGENT_PROBE_V4\nR\tterminal-pane-a\t20\t/orphan.jsonl\nLAYMUX_WSL_AGENT_PROBE_END\n"
     )
     .is_err());
 }
@@ -175,9 +176,9 @@ fn chrome_host_role_resolves_the_reported_live_pane_without_guessing_by_session_
     // /proc/environ. Both Claude processes therefore have depth zero here.
     let entries = parse_probe_output(
         concat!(
-            "LAYMUX_WSL_AGENT_PROBE_V3\n",
-            "P\tterminal-pane-repro\t2718444\t2641428\tclaude\t/home/user\t\t\t1\n",
-            "P\tterminal-pane-repro\t997318\t984482\tclaude\t/home/user\t\t\t0\n",
+            "LAYMUX_WSL_AGENT_PROBE_V4\n",
+            "P\tterminal-pane-repro\t2718444\t2641428\tclaude\t/home/user\t\t\t1\t\n",
+            "P\tterminal-pane-repro\t997318\t984482\tclaude\t/home/user\t\t\t0\t\n",
             "LAYMUX_WSL_AGENT_PROBE_END\n",
         )
         .as_bytes(),
@@ -243,7 +244,7 @@ fn shallower_chrome_host_does_not_hide_a_conversation_or_shorten_its_descendants
 #[test]
 fn missing_or_invalid_helper_evidence_is_not_a_valid_probe() {
     for suffix in ["", "\t", "\t2", "\thelper"] {
-        let output = format!("LAYMUX_WSL_AGENT_PROBE_V3\nP\tt\t20\t10\tclaude\t/home/user\t\t{suffix}\nLAYMUX_WSL_AGENT_PROBE_END\n");
+        let output = format!("LAYMUX_WSL_AGENT_PROBE_V4\nP\tt\t20\t10\tclaude\t/home/user\t\t{suffix}\t\nLAYMUX_WSL_AGENT_PROBE_END\n");
         assert!(parse_probe_output(output.as_bytes()).is_err());
     }
 }
