@@ -89,3 +89,29 @@ it("rejects an in-flight result across a replaced PTY or a new input", async () 
   await vi.advanceTimersByTimeAsync(0);
   expect(useTerminalStore.getState().instances[0].agentHook).toBeUndefined();
 });
+
+it("같은 검증 시각의 훅과 빈 응답은 중복 반영하지 않고 삭제와 재검증은 반영한다", async () => {
+  useSettingsStore.getState().setCodex({ stateDetection: "hooks" });
+  const read = () => useTerminalStore.getState().instances;
+  const verified = { ...event, verifiedAtMs: Date.now(), observedAtMs: Date.now() };
+  const empty = read();
+  vi.mocked(getAgentHookStates).mockResolvedValue({});
+  stop = subscribeAgentHookStates();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(read()).toBe(empty);
+  vi.mocked(getAgentHookStates).mockResolvedValue({ pane: verified });
+  await vi.advanceTimersByTimeAsync(2000);
+  const active = read();
+  expect(active[0].agentHook).toBeDefined();
+  vi.mocked(getAgentHookStates).mockResolvedValue({ pane: { ...verified } });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(read()).toBe(active);
+  vi.mocked(getAgentHookStates).mockResolvedValue({
+    pane: { ...verified, verifiedAtMs: Date.now() },
+  });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(read()[0].agentHook?.verifiedAt).toBe(14000);
+  vi.mocked(getAgentHookStates).mockResolvedValue({});
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(read()[0].agentHook).toBeUndefined();
+});

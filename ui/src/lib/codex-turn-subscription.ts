@@ -9,6 +9,8 @@ import { correctTerminalInputFromAgent } from "./terminal-input-history";
 
 const POLL_MS = 1000;
 const STALE_MS = 6000;
+const IDLE_POLL_MS = 3000;
+const STABLE_POLLS = 4;
 
 function isCodex(instance: TerminalInstance): boolean {
   return (
@@ -29,6 +31,7 @@ export function subscribeCodexTurnStates(): () => void {
   let refreshPending = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
+  let stablePolls = 0;
   let epoch = 0;
   const epochs = new Map(
     useTerminalStore.getState().instances.map((instance) => [instance.id, ++epoch]),
@@ -51,10 +54,24 @@ export function subscribeCodexTurnStates(): () => void {
     }, delay);
   }
 
+  function wake() {
+    if (stablePolls >= STABLE_POLLS) {
+      clearTimeout(timer);
+      timer = undefined;
+      if (inFlight) refreshPending = true;
+    }
+    stablePolls = 0;
+    schedule(0);
+  }
+
   async function poll() {
     if (disposed || inFlight) return;
     const targets = useTerminalStore.getState().instances.filter(isCodex);
-    if (targets.length === 0) return;
+    if (targets.length === 0) {
+      stablePolls = 0;
+      return;
+    }
+    let unchanged = 0;
     inFlight = true;
     refreshPending = false;
     const stamps = new Map(
@@ -111,6 +128,29 @@ export function subscribeCodexTurnStates(): () => void {
         const taskId = snapshot.turnId ?? "idle";
         const deferred = current.deferredTaskInput;
         const changedTask = task?.source !== source || task?.taskId !== taskId;
+        const previous = current.codexTurn;
+        const settled =
+          snapshot.state !== "running" &&
+          !changedTask &&
+          previous?.state === snapshot.state &&
+          sourceKey(previous) === source &&
+          previous.turnId === snapshot.turnId &&
+          previous.submittedInput?.text === snapshot.submittedInput?.text &&
+          previous.submittedInput?.timestamp === snapshot.submittedInput?.timestamp &&
+          task?.observation === "confirmed" &&
+          task.expiresAfter === undefined &&
+          task.state === (snapshot.state === "idle" ? "idle" : "ended") &&
+          (!current.agentHook || task.observedAt > current.agentHook.snapshot.observedAtMs);
+        if (settled) {
+          if (snapshot.submittedInput) correctTerminalInputFromAgent(id, snapshot.submittedInput);
+          if (
+            !current.outputActive &&
+            current.task?.observation === "confirmed" &&
+            (current.task?.state === "idle" || current.task?.state === "ended")
+          )
+            unchanged++;
+          continue;
+        }
         // A prompt can precede the first lifecycle lookup. Only the local, current
         // PTY/app scope may be rebound; a previous concrete session never transfers.
         const restoredWaiting =
@@ -152,12 +192,17 @@ export function subscribeCodexTurnStates(): () => void {
           observeTaskInput(id, true);
       }
     } catch {
+      unchanged = 0;
       if (!disposed) for (const id of stamps.keys()) if (currentTarget(id)) unknown(id);
     } finally {
       clearTimeout(expiry);
       expiry = undefined;
       inFlight = false;
-      schedule(refreshPending ? 0 : POLL_MS);
+      stablePolls =
+        !refreshPending && unchanged === targets.length
+          ? Math.min(STABLE_POLLS, stablePolls + 1)
+          : 0;
+      schedule(refreshPending ? 0 : stablePolls >= STABLE_POLLS ? IDLE_POLL_MS : POLL_MS);
     }
   }
 
@@ -176,6 +221,7 @@ export function subscribeCodexTurnStates(): () => void {
             current.sessionReady !== old.sessionReady ||
             current.taskEpoch !== old.taskEpoch))
       ) {
+        if ((current && isCodex(current)) || (old && isCodex(old))) wake();
         if (current) epochs.set(id, ++epoch);
         else epochs.delete(id);
         if (current?.codexTurn)
@@ -186,10 +232,14 @@ export function subscribeCodexTurnStates(): () => void {
         old &&
         isCodex(current) &&
         (current.lastUserInputAt !== old.lastUserInputAt ||
-          current.lastInputSubmissionAt !== old.lastInputSubmissionAt)
+          current.lastInputSubmissionAt !== old.lastInputSubmissionAt ||
+          (!old.outputActive && current.outputActive) ||
+          (old.task?.observation !== "stale" && current.task?.observation === "stale") ||
+          (current.agentHook !== old.agentHook &&
+            (current.agentHook?.task.state === "running" ||
+              current.agentHook?.task.state === "waiting")))
       ) {
-        // A submitted local command is not a new task; invalidate in-flight reads only.
-        schedule(0);
+        wake();
       }
     }
     if (state.instances.some(isCodex)) schedule(0);
@@ -199,6 +249,7 @@ export function subscribeCodexTurnStates(): () => void {
     if (!useTerminalStore.getState().instances.some((i) => ids.includes(i.id) && isCodex(i)))
       return;
     refreshPending = true;
+    stablePolls = 0;
     clearTimeout(timer);
     timer = undefined;
     schedule(0);
