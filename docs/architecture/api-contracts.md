@@ -2457,6 +2457,8 @@ pub fn get_terminal_summaries_inner(
 
 퀵 터미널은 다음 생성부터 terminal.quickTerminalProfile(빈 문자열이면 현재 프로필, 없으면 기본 프로필)과 terminal.quickTerminalInheritCwd(기본 true)를 적용한다. 직접 고른 프로필이 우선한다.
 
+[ADR-0409](../adr/0409-quick-terminal-daemon-handoff.md)에 따라 Tauri `create_terminal_session`의 `quickExit` 채널은 프로필 시작 명령을 생략하고 실제 자식 종료 코드를 전달한다. 데몬 연결이 끊겼을 때는 종료로 보고하지 않고 출력 재연결 시 채널을 유지한다. 선택 인자 `resumeQuick: true`는 이 채널과 함께 사용하며 같은 퀵 ID·프로필의 분리된 데몬 세션에만 붙는다. 대상이 없거나 채택에 실패하면 생성 없이 실패한다. 일반 생성과 재결합 모두 업데이트 대상은 실제 PTY 소유권으로 판단한다.
+
 ### 분할·stack 프로필 설정 (ADR-0361)
 
 분할 CWD에는 별도 `terminal.useMainWorktreeCwdOnSplit: boolean`(기본 true, 적용 `nextUse`)이 있다([ADR-0363](../adr/0363-split-stack-main-worktree-cwd.md)). `create_terminal_session`의 선택적 `inheritCwdFromProfile`은 원본 프로필 이름이며, 분할·stack의 일회성 CWD 요청에서만 전달한다. Rust는 해당 프로필의 Git 환경에서 linked worktree의 원본과 같은 하위 경로(없으면 원본 루트)를 선택한다. 원본·비저장소·조회 실패·SSH는 원래 CWD를 유지한다. 표식 없는 명시 CWD와 복원·재시작은 변환하지 않는다. 새 설정은 기존 프로필 상속 토글과 독립이다.

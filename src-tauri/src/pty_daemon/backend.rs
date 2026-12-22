@@ -64,6 +64,69 @@ pub struct DaemonAdoption {
     pub missed_output: Arc<MissedOutput>,
 }
 
+/// ADR-0409. A WebView hint must never spawn a replacement, retire a different
+/// child or pick the newest of conflicting candidates.
+fn quick_adoption(
+    catalogs: &[&[SessionInfo]],
+    terminal_id: &str,
+    profile: &str,
+) -> Option<(usize, String)> {
+    let raw = terminal_id.strip_prefix(crate::constants::QUICK_TERMINAL_ID_PREFIX)?;
+    let uuid = uuid::Uuid::parse_str(raw).ok()?;
+    if uuid.get_version_num() != 4 || uuid.to_string() != raw {
+        return None;
+    }
+    let mut matching = catalogs.iter().enumerate().flat_map(|(index, sessions)| {
+        sessions
+            .iter()
+            .filter(move |session| session.terminal_id == terminal_id)
+            .map(move |session| (index, session))
+    });
+    let (index, session) = matching.next()?;
+    if matching.next().is_some()
+        || session.attached
+        || session.exited
+        || session.terminating
+        || session.metadata.get(PTY_DAEMON_METADATA_PROFILE)?.as_str() != profile
+    {
+        return None;
+    }
+    Some((index, session.session_id.clone()))
+}
+
+/// Find the original shell without starting a daemon or using a cached listing.
+/// The daemon atomically checks the live child again when claiming the session.
+pub(crate) fn resume_quick_backend(terminal_id: &str, profile: &str) -> Result<PtyBackend, String> {
+    if !is_enabled() {
+        return Err("Quick terminal handoff requires the PTY daemon".into());
+    }
+    let root = DaemonRoot::for_current_build()?;
+    let mut live = Vec::new();
+    for generation in launcher::live_generations(&root, |_| true)? {
+        if let launcher::GenerationState::Ready(endpoint) = generation.state {
+            if let Ok(sessions) = list_sessions(&endpoint) {
+                live.push((endpoint, sessions));
+            }
+        }
+    }
+    let listings: Vec<_> = live
+        .iter()
+        .map(|(_, sessions)| sessions.as_slice())
+        .collect();
+    let (index, session_id) = quick_adoption(&listings, terminal_id, profile)
+        .ok_or("No detached quick terminal matches this handoff")?;
+    let endpoint = live.swap_remove(index).0;
+    super::presence::keep(&endpoint);
+    Ok(PtyBackend::Daemon {
+        endpoint: endpoint.clone(),
+        adopt: Some(DaemonAdoption {
+            endpoint,
+            session_id,
+            missed_output: Arc::default(),
+        }),
+    })
+}
+
 /// The backend a user terminal should use.
 ///
 /// New sessions always go to the current build's daemon generation
@@ -359,6 +422,39 @@ mod tests {
         let choice = choose_adoption(&[&current, &earlier], "pane-a", "PS");
         assert_eq!(choice.adopt, Some((0, "new".into())));
         assert_eq!(choice.stale, vec![(1, "old".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn quick_hint_matches_one_live_detached_child_across_builds() {
+        let id = "quick-11111111-2222-4333-8444-555555555555";
+        let running = info("original", id, 1, "WSL");
+        let unrelated = info("other", "terminal-pane-a", 2, "WSL");
+        let catalogs = &[&[unrelated][..], std::slice::from_ref(&running)];
+        assert_eq!(
+            quick_adoption(catalogs, id, "WSL"),
+            Some((1, "original".into()))
+        );
+        assert_eq!(quick_adoption(catalogs, id, "PowerShell"), None);
+        assert_eq!(quick_adoption(catalogs, "terminal-pane-a", "WSL"), None);
+        assert_eq!(quick_adoption(&[], id, "WSL"), None);
+        let duplicate = info("another", id, 3, "WSL");
+        assert_eq!(
+            quick_adoption(&[&[duplicate], &[running.clone()]], id, "WSL"),
+            None
+        );
+        for (attached, exited, terminating) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let invalid = SessionInfo {
+                attached,
+                exited,
+                terminating,
+                ..running.clone()
+            };
+            assert_eq!(quick_adoption(&[&[invalid]], id, "WSL"), None);
+        }
     }
 
     #[test]

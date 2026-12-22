@@ -477,6 +477,7 @@ impl DaemonServer {
             },
             move |data| output_session.deliver_output(&data),
             PtyLifecycleHooks {
+                require_adoption: false,
                 on_reader_end: Some(Box::new(move || {
                     let (server, session) = reader_end;
                     session.mark_reader_ended();

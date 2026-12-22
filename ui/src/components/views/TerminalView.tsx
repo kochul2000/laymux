@@ -743,6 +743,7 @@ function getOverlayCaretMetrics(
 
 interface TerminalViewProps {
   onQuickExit?: (reason: "exit" | "spawnFailed") => void;
+  resumeQuick?: boolean;
   instanceId: string;
   paneId?: string;
   profile: string;
@@ -786,6 +787,7 @@ interface TerminalFitRequest {
 
 export function TerminalView({
   onQuickExit,
+  resumeQuick,
   instanceId,
   paneId,
   profile,
@@ -6396,8 +6398,16 @@ export function TerminalView({
 
     // Start PTY session immediately (don't wait for cache restore or a visual
     // surface). Cache restore runs in parallel so the shell starts booting ASAP.
-    if (!cancelled) {
-      const startupArgs: [string?, ReturnType<typeof terminalStartupColors>?, (() => void)?] =
+    let createRequested = false;
+    const createSession = () => {
+      if (cancelled) return;
+      createRequested = true;
+      const startupArgs: [
+        string?,
+        ReturnType<typeof terminalStartupColors>?,
+        (() => void)?,
+        boolean?,
+      ] =
         startupOverride && !viewerStartup && (lastAgentFresh === "codex" || safeCodexSessionId)
           ? [isRestartStart ? restartCwdSourceProfile : undefined, terminalStartupColors(theme)]
           : isRestartStart && restartCwdSourceProfile
@@ -6407,6 +6417,7 @@ export function TerminalView({
         startupArgs[2] = () => {
           if (!cancelled) onQuickExit("exit");
         };
+        if (resumeQuick) startupArgs[3] = true;
       }
       createTerminalSession(
         instanceId,
@@ -6454,7 +6465,10 @@ export function TerminalView({
         .finally(() => {
           if (isRestartStart && !cancelled) onUserRestartConsumed?.();
         });
-    }
+    };
+    // StrictMode의 첫 이펙트에서 퀵 셸을 생성·채택하고 곧바로 닫는 일을 막는다.
+    if (onQuickExit) queueMicrotask(createSession);
+    else createSession();
 
     // Wait for container to have actual dimensions before opening terminal.
     // xterm.js viewport gets height 0 if opened in a zero-sized container,
@@ -6763,7 +6777,7 @@ export function TerminalView({
       unlistenOutput?.();
       unlistenOutputV3?.();
       unlistenOutputFailStopped?.();
-      closeTerminalSession(instanceId).catch(() => {});
+      if (createRequested) closeTerminalSession(instanceId).catch(() => {});
       paneLinkSubscriptions.forEach((unsubscribe) => unsubscribe());
       paneLinkUnderlines.dispose();
       terminal.dispose();

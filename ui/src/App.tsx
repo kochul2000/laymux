@@ -30,6 +30,7 @@ const SettingsRecoveryModal = lazy(() =>
 );
 import { closeTerminalSession } from "@/lib/tauri-api";
 import { useTerminalStore } from "@/stores/terminal-store";
+import { clearQuickTerminalHandoff } from "@/stores/quick-terminal-store";
 import { RemoteControlOverlay } from "@/components/layout/RemoteControlOverlay";
 import { LocalMobileModeOverlay } from "@/components/layout/LocalMobileModeOverlay";
 import { useAutoRemoteAccessPrompt } from "@/hooks/useAutoRemoteAccessPrompt";
@@ -135,7 +136,11 @@ export function App() {
             } else if (!saved) await progress.finish("forced");
             return proceed;
           },
-          destroy: () => appWindow.destroy(),
+          destroy: () => {
+            // 명시적 종료 승인 뒤에만 지운다. 업데이트·종료 취소에서는 인계가 필요하다.
+            clearQuickTerminalHandoff();
+            return appWindow.destroy();
+          },
           close: () => appWindow.close(),
           saveBeforeClose: async () => {
             saved = false;

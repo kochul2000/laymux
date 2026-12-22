@@ -3680,6 +3680,34 @@ describe("TerminalView", () => {
     expect(mockLoadTerminalOutputCache).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "StrictMode에서 퀵 셸을 한 번만 생성하거나 채택한다 (인계 %s)",
+    async (resumeQuick) => {
+      const { StrictMode } = await import("react");
+      const onQuickExit = vi.fn();
+      const { unmount } = render(
+        <StrictMode>
+          <TerminalView
+            instanceId="quick-adopt"
+            profile="WSL"
+            syncGroup=""
+            onQuickExit={onQuickExit}
+            resumeQuick={resumeQuick}
+          />
+        </StrictMode>,
+      );
+      await vi.waitFor(() => expect(mockCreateTerminalSession).toHaveBeenCalled());
+      expect(mockCreateTerminalSession).toHaveBeenCalledOnce();
+      expect(mockCloseTerminalSession).not.toHaveBeenCalled();
+      const args = mockCreateTerminalSession.mock.calls[0];
+      expect(args[12]).toBe(resumeQuick ? true : undefined);
+      args[11]();
+      expect(onQuickExit).toHaveBeenCalledWith("exit");
+      unmount();
+      expect(mockCloseTerminalSession).toHaveBeenCalledExactlyOnceWith("quick-adopt");
+    },
+  );
+
   it("퀵 터미널 셸 생성 거부를 소유자에게 알려 다음 요청이 재시도할 수 있다", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const onQuickExit = vi.fn();

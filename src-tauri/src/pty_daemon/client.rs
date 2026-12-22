@@ -20,7 +20,7 @@ use portable_pty::{
     PtyReadEvent, PtySize, PtySystem, SlavePty,
 };
 
-use super::client_queue::{DaemonReader, DaemonReaderControl, Shared, CONNECTION_LOST_EXIT_CODE};
+use super::client_queue::{DaemonReader, DaemonReaderControl, Shared};
 use super::control::{connect_authenticated, terminate_by_id};
 use super::transport::{self, Stream};
 use super::wire::{
@@ -380,7 +380,7 @@ fn pump(
             }
             Ok(Some(Frame::Control(DaemonMessage::Exit { exit_code }))) => {
                 child_exited = true;
-                shared.publish_exit(exit_code);
+                shared.publish_exit(Ok(exit_code));
             }
             Ok(Some(Frame::Control(DaemonMessage::Error { message }))) => {
                 tracing::warn!(%session_id, %message, "PTY daemon reported an error");
@@ -397,7 +397,7 @@ fn pump(
                     )));
                 }
                 if !child_exited {
-                    shared.publish_exit(CONNECTION_LOST_EXIT_CODE);
+                    shared.publish_exit(Err(io::ErrorKind::ConnectionAborted));
                 }
                 return;
             }
@@ -552,14 +552,15 @@ impl Child for DaemonChild {
         Ok(self
             .connection
             .shared
-            .exit_code()
+            .exit_code()?
             .map(ExitStatus::with_exit_code))
     }
 
     fn wait(&mut self) -> io::Result<ExitStatus> {
-        Ok(ExitStatus::with_exit_code(
-            self.connection.shared.wait_exit(),
-        ))
+        self.connection
+            .shared
+            .wait_exit()
+            .map(ExitStatus::with_exit_code)
     }
 
     fn process_id(&self) -> Option<u32> {

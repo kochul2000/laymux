@@ -1937,7 +1937,7 @@ Pane control bar의 **Restart View**는 이 앱 시작 복원 흐름의 명시�
 
 출력 캐시는 과거 로그와 scrollback을 복원하기 위한 데이터이므로 normal buffer만 저장한다. 종료 시점에 Claude Code·vim 같은 TUI가 alternate buffer를 사용 중이어도 그 일시적인 전체 화면과 mouse/bracketed-paste 같은 live terminal mode는 새 PTY 세션으로 넘기지 않는다. 이전 버전이 alternate buffer 활성 상태에서 저장한 캐시는 normal buffer 직렬화 뒤에 `DECSET 1049` suffix가 붙어 있으므로, 복원 시 `normalBufferOnly`가 해당 suffix를 제거한다. 이를 제거하지 않으면 새 xterm이 alternate buffer에 고정되어 `baseY=0`으로 남고 scrollback과 scrollbar가 사라진다.
 
-퀵 터미널은 quick-terminal-store가 일회성 ID와 표시 상태를 소유한다. 숨길 때 TerminalView를 마운트한 채 유지한다. pane과 SyncGroup을 공유하지 않고 출력과 세션을 복원하지 않는다. create_terminal_session의 선택 채널 quickExit(u32)가 있으면 시작 명령을 생략하고 로컬 PTY의 자식 종료를 해당 생성자에 전달한다. 종료·프로필 교체 시 기존 뷰를 제거하고 앱 종료 시 데몬에 남기지 않는다.
+퀵 터미널은 quick-terminal-store가 일회성 ID와 표시 상태를 소유한다. 숨길 때 TerminalView를 마운트한 채 유지한다. pane과 SyncGroup을 공유하지 않으며 출력 캐시와 레이아웃 복원에서 제외한다. [ADR-0409](../adr/0409-quick-terminal-daemon-handoff.md)에 따라 일반 셸과 같은 PTY 데몬을 사용한다. WebView의 localStorage에는 ID·프로필·표시 여부만 두고, 재기동 시 최소화된 경우에도 해당 데몬 셸을 다시 연결한다. 힌트만으로 새 셸을 시작하지 않는다. 명시적으로 닫거나 프로필을 교체하거나 앱을 정상 종료하면 자식을 정리한다. 데몬 비활성·시작 실패로 로컬에서 생성한 경우 기존 전체 저장 보호를 유지한다.
 
 퀵 터미널에서 방향 탐색은 기존 선택을 기준으로 하되 삭제·클리어 등 배경 pane을 조작하는 단축키는 동작하지 않는다. Remote를 위한 메모리 체크포인트는 유지하고 종료 시 디스크 출력 캐시 등록은 생략한다.
 

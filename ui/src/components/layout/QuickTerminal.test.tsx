@@ -6,13 +6,34 @@ import { clipboardWriteText } from "@/lib/tauri-api";
 import { QuickButton, QuickTerminal } from "./QuickTerminal";
 
 vi.mock("@/components/views/TerminalView", () => ({
-  TerminalView: () => <input className="terminal-surface" data-testid="shell" />,
+  TerminalView: ({ resumeQuick, instanceId }: { resumeQuick?: boolean; instanceId: string }) => (
+    <input
+      className="terminal-surface"
+      data-testid="shell"
+      data-adopt={resumeQuick ? instanceId : undefined}
+    />
+  ),
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@/lib/tauri-api", () => ({ clipboardWriteText: vi.fn().mockResolvedValue(undefined) }));
 
 beforeEach(() => {
   useQuickTerminalStore.setState(useQuickTerminalStore.getInitialState());
+});
+
+it("최소화한 채 인계받는 셸도 즉시 마운트하고 다시 표시할 때 재사용한다", () => {
+  const id = "quick-" + crypto.randomUUID();
+  useQuickTerminalStore.setState({ session: { id, profile: "WSL", resumeQuick: true } });
+  render(<QuickTerminal />);
+  const shell = screen.getByTestId("shell");
+  expect(shell).not.toBeVisible();
+  expect(shell).toHaveAttribute("data-adopt", id);
+  act(() => useQuickTerminalStore.getState().show());
+  expect(screen.getByTestId("shell")).toBe(shell);
+  fireEvent.click(screen.getByTitle("terminal.quickClose"));
+  expect(localStorage.getItem("laymux.quickTerminal.handoff")).toBeNull();
+  act(() => useQuickTerminalStore.getState().show());
+  expect(screen.getByTestId("shell")).not.toHaveAttribute("data-adopt");
 });
 
 it("배지와 재지정한 복사 키는 축약하지 않은 현재 셸 ID를 복사한다", async () => {

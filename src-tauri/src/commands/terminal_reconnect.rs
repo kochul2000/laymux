@@ -54,6 +54,7 @@ pub(crate) async fn reconnect_terminal_session_inner(
         Some(generation),
         None,
         None,
+        false,
     )
     .await?;
     state

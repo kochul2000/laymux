@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // Mock @tauri-apps/api/core
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+  Channel: class {},
 }));
 
 // Mock @tauri-apps/api/event
@@ -71,6 +72,29 @@ beforeEach(() => {
 
 describe("tauri-api", () => {
   describe("createTerminalSession", () => {
+    it("퀵 터미널 인계 요청에만 기존 자식 채택을 강제한다", async () => {
+      for (const resumeQuick of [true, false]) {
+        await createTerminalSession(
+          "quick-session",
+          "WSL",
+          80,
+          24,
+          "",
+          false,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          vi.fn(),
+          resumeQuick,
+        );
+        const args = mockInvoke.mock.calls.at(-1)![1];
+        expect(args).toHaveProperty("quickExit");
+        if (resumeQuick) expect(args).toHaveProperty("resumeQuick", true);
+        else expect(args).not.toHaveProperty("resumeQuick");
+      }
+    });
     it("passes the ephemeral initial-theme reply pair separately from the launch command", async () => {
       const colors = {
         foreground: "\x1b]10;rgb:f0f0/f0f0/f0f0\x1b\\",

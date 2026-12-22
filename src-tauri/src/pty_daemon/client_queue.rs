@@ -14,16 +14,14 @@ use portable_pty::{
 use crate::constants::PTY_DAEMON_CLIENT_QUEUE_BYTES;
 use crate::lock_ext::MutexExt;
 
-/// Exit code reported when the daemon connection is lost before the child's
-/// real exit status arrived. The child may still be running in the daemon.
-pub(super) const CONNECTION_LOST_EXIT_CODE: u32 = 1;
-
 /// Reader queue and exit slot shared by the pump, reader and child.
 #[derive(Default)]
 pub(super) struct Shared {
     queue: Mutex<Queue>,
     queue_changed: Condvar,
-    exit: Mutex<Option<u32>>,
+    // 연결이 끊긴 경우 데몬에서 셸은 여전히 실행 중일 수 있다.
+    // 모든 종료 코드(1 포함)를 실제 자식 종료에만 사용한다.
+    exit: Mutex<Option<Result<u32, io::ErrorKind>>>,
     exit_changed: Condvar,
 }
 
@@ -133,33 +131,30 @@ impl Shared {
         self.queue_changed.notify_all();
     }
 
-    pub(super) fn publish_exit(&self, exit_code: u32) {
+    pub(super) fn publish_exit(&self, result: Result<u32, io::ErrorKind>) {
         if let Ok(mut exit) = self.exit.lock_or_err() {
             if exit.is_none() {
-                *exit = Some(exit_code);
+                *exit = Some(result);
             }
         }
         self.exit_changed.notify_all();
     }
 
-    pub(super) fn exit_code(&self) -> Option<u32> {
-        self.exit.lock_or_err().ok().and_then(|exit| *exit)
+    pub(super) fn exit_code(&self) -> io::Result<Option<u32>> {
+        let exit = *self.exit.lock_or_err().map_err(io::Error::other)?;
+        exit.transpose().map_err(io::Error::from)
     }
 
-    /// A poisoned exit slot reports the connection-lost status instead of
-    /// waiting forever.
-    pub(super) fn wait_exit(&self) -> u32 {
-        let Ok(mut exit) = self.exit.lock_or_err() else {
-            return CONNECTION_LOST_EXIT_CODE;
-        };
+    pub(super) fn wait_exit(&self) -> io::Result<u32> {
+        let mut exit = self.exit.lock_or_err().map_err(io::Error::other)?;
         loop {
-            if let Some(code) = *exit {
-                return code;
+            if let Some(result) = *exit {
+                return result.map_err(io::Error::from);
             }
-            exit = match self.exit_changed.wait(exit) {
-                Ok(exit) => exit,
-                Err(_) => return CONNECTION_LOST_EXIT_CODE,
-            };
+            exit = self
+                .exit_changed
+                .wait(exit)
+                .map_err(|_| io::Error::other("PTY daemon exit slot is poisoned"))?;
         }
     }
 }

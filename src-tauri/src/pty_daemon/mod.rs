@@ -44,6 +44,7 @@ mod startup_colors_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use backend::resume_quick_backend;
 pub use backend::{is_enabled, session_key, terminal_backend, DaemonAdoption, DaemonEndpoint};
 pub use client::{DaemonPtySystem, MissedOutput};
 pub use control::{list_sessions, terminate_session};

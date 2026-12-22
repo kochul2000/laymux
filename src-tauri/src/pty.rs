@@ -176,6 +176,8 @@ pub(crate) fn chunked_write_to_guarded(
 /// Handle to a running PTY process, providing write and resize capabilities.
 #[derive(Clone)]
 pub struct PtyHandle {
+    /// Bound to this mount, including its output reconnects (ADR-0409).
+    pub(crate) quick_exit: Option<Arc<dyn Fn(u32) + Send + Sync>>,
     pub(crate) daemon_reconnect_control: Option<Arc<crate::pty_daemon::ReconnectControl>>,
     pub(crate) display_context_owner: Option<crate::pty_daemon::DisplayContextOwner>,
     checkpoint_input_revision: Arc<AtomicU64>,
@@ -330,6 +332,7 @@ impl PtyHandle {
     ) -> Self {
         let master = Arc::new(Mutex::new(None));
         Self {
+            quick_exit: None,
             daemon_reconnect_control: None,
             display_context_owner: None,
             checkpoint_input_revision: Arc::new(AtomicU64::new(0)),

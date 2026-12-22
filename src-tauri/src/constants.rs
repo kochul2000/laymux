@@ -7,6 +7,7 @@ pub const AUTOMATION_FAILURE_INJECTION_DELAY: Duration = Duration::from_millis(3
 pub const WSL_CODEX_PROBE_FILE: &str = "laymux-wsl-codex-probe";
 
 /// Terminal ids are `terminal-{paneId}` for grid and dock panes alike.
+pub const QUICK_TERMINAL_ID_PREFIX: &str = "quick-";
 pub const TERMINAL_ID_PREFIX: &str = "terminal-";
 pub const FILE_VIEWER_TERMINAL_ID_PREFIX: &str = "terminal-global-file-viewer:";
 

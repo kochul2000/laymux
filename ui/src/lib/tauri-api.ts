@@ -78,6 +78,7 @@ export async function createTerminalSession(
   inheritCwdFromProfile?: string,
   startupColors?: TerminalStartupColors,
   onQuickExit?: () => void,
+  resumeQuick?: boolean,
 ): Promise<TerminalSessionResult> {
   const quickExit = onQuickExit ? new Channel<number>(onQuickExit) : undefined;
   const startupCommandOverride = typeof startup === "string" ? startup : null;
@@ -96,6 +97,7 @@ export async function createTerminalSession(
       viewer,
       ...(inheritCwdFromProfile ? { inheritCwdFromProfile } : {}),
       ...(quickExit ? { quickExit } : {}),
+      ...(resumeQuick ? { resumeQuick: true } : {}),
       ...(startupColors ? { startupColors } : {}),
     }),
   );

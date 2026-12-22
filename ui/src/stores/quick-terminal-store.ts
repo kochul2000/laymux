@@ -8,7 +8,7 @@ import { useTerminalStore } from "./terminal-store";
 import { useWorkspaceStore } from "./workspace-store";
 
 type Launch = { profile: string; cwd?: string };
-type Session = Launch & { id: string; failed?: boolean };
+export type QuickSession = Launch & { id: string; failed?: boolean; resumeQuick?: boolean };
 
 function currentTerminal(): Launch | undefined {
   const { focusedDock, focusedDockPaneId, getDock } = useDockStore.getState();
@@ -58,7 +58,7 @@ interface QuickState {
   pinned: boolean;
   togglePin: () => void;
   leave: () => void;
-  session: Session | null;
+  session: QuickSession | null;
   ensureRemote: (source?: Launch) => string;
   visible: boolean;
   focused: boolean;
@@ -87,6 +87,38 @@ function start(requested?: string) {
 }
 
 const pinnedKey = "laymux.quickTerminal.pinned";
+const handoffKey = "laymux.quickTerminal.handoff";
+const quickId = /^quick-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function clearQuickTerminalHandoff() {
+  try {
+    localStorage.removeItem(handoffKey);
+  } catch {
+    // 저장소가 막혀도 창을 닫을 수 있어야 한다.
+  }
+}
+
+// 데몬이 보유한 기존 자식을 찾을 힌트다. 실패해도 이 정보로 셸을 새로 만들지 않는다.
+function readHandoff() {
+  try {
+    const raw = localStorage.getItem(handoffKey);
+    if (raw === null) return;
+    const { id, profile, visible } = JSON.parse(raw);
+    if (
+      typeof id === "string" &&
+      quickId.test(id) &&
+      typeof profile === "string" &&
+      profile.trim() &&
+      typeof visible === "boolean"
+    ) {
+      return { session: { id, profile, resumeQuick: true }, visible };
+    }
+  } catch {
+    // 손상되었거나 읽을 수 없는 힌트는 버린다.
+  }
+  clearQuickTerminalHandoff();
+}
+
 function readPinned() {
   try {
     return localStorage.getItem(pinnedKey) === "true";
@@ -95,6 +127,7 @@ function readPinned() {
   }
 }
 
+const handoff = readHandoff();
 export const useQuickTerminalStore = create<QuickState>((set, get) => ({
   pinned: readPinned(),
   togglePin: () => {
@@ -109,7 +142,7 @@ export const useQuickTerminalStore = create<QuickState>((set, get) => ({
   leave: () => {
     if (get().visible && !get().pinned) get().hide();
   },
-  session: null,
+  session: handoff?.session ?? null,
   ensureRemote: (source) => {
     const current = get().session;
     if (current && !current.failed) return current.id;
@@ -117,8 +150,8 @@ export const useQuickTerminalStore = create<QuickState>((set, get) => ({
     set({ session });
     return session.id;
   },
-  visible: false,
-  focused: false,
+  visible: handoff?.visible ?? false,
+  focused: handoff?.visible ?? false,
   pending: null,
   show: () => set(get().session ? { visible: true, focused: true } : start()),
   hide: () =>
@@ -144,7 +177,20 @@ export const useQuickTerminalStore = create<QuickState>((set, get) => ({
     const { session, visible } = get();
     if (session?.id !== id) return;
     // PC에서 보던 오류 메시지는 최소화할 때까지 유지한다.
-    if (reason === "spawnFailed" && visible) set({ session: { ...session, failed: true } });
+    if (reason === "spawnFailed" && visible && !session.resumeQuick)
+      set({ session: { ...session, failed: true } });
     else set({ session: null, visible: false, focused: false, pending: null });
   },
 }));
+
+useQuickTerminalStore.subscribe(({ session, visible }, previous) => {
+  if (session === previous.session && visible === previous.visible) return;
+  if (!session || session.failed) return clearQuickTerminalHandoff();
+  const { id, profile } = session;
+  try {
+    localStorage.setItem(handoffKey, JSON.stringify({ id, profile, visible }));
+  } catch {
+    // 쓰기 실패 시 이전 프로필의 셸을 가리키는 힌트를 남기지 않는다.
+    clearQuickTerminalHandoff();
+  }
+});

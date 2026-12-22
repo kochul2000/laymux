@@ -26,6 +26,8 @@ use crate::pty::{
 #[cfg(unix)]
 use crate::terminal_protocol::TerminalProtocolState;
 
+mod quick_exit_tests;
+
 fn wait_detached(endpoint: &DaemonEndpoint, session_id: &str) {
     let deadline = Instant::now() + TIMEOUT;
     loop {
