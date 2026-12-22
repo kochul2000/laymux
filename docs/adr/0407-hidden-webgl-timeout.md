@@ -1,6 +1,6 @@
 # 0407. 오래 숨긴 터미널의 WebGL 애드온을 회수한다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
 - Source: 사용자 유휴 메모리 개선 요청, [렌더러 할당](../architecture/data-flow.md). [ADR-0398](0398-terminal-webgl-pool.md)과 [ADR-0402](0402-foreground-webgl-priority.md)의 대기자가 없을 때 숨은 애드온을 계속 유지하는 조건을 대체한다.
 
