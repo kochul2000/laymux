@@ -14,14 +14,17 @@ pub(super) use selection::SelectionProbe;
 
 use crate::commands::claude_session::is_valid_session_id;
 use crate::constants::{
-    CODEX_SESSION_DIRECTORY_DEPTH, CODEX_SESSION_META_MAX_BYTES, CODEX_SQLITE_BUSY_TIMEOUT,
-    CODEX_SQLITE_STATE_PREFIX,
+    CODEX_SESSION_META_MAX_BYTES, CODEX_SQLITE_BUSY_TIMEOUT, CODEX_SQLITE_STATE_PREFIX,
 };
+
+mod display;
+pub(super) use display::DisplayStores;
 
 pub(super) struct CodexSessionStore {
     codex_home: PathBuf,
     sqlite_home: PathBuf,
     guest: bool,
+    display_paths: Option<std::sync::OnceLock<Result<Vec<PathBuf>, String>>>,
 }
 
 pub(super) struct ResolvedSession {
@@ -40,13 +43,7 @@ impl CodexSessionStore {
             Some(true) => Ok(false),
             Some(false) => Err("Codex status belongs to an auxiliary thread".into()),
             None => {
-                let mut paths = Vec::new();
-                collect_rollout_paths_checked(
-                    &self.sessions_dir(),
-                    CODEX_SESSION_DIRECTORY_DEPTH,
-                    id,
-                    &mut paths,
-                )?;
+                let paths = self.rollout_matches(id)?;
                 if paths.is_empty() {
                     Ok(true)
                 } else {
@@ -61,6 +58,7 @@ impl CodexSessionStore {
             codex_home,
             sqlite_home,
             guest: false,
+            display_paths: None,
         }
     }
 
@@ -69,6 +67,7 @@ impl CodexSessionStore {
             sqlite_home: codex_home.clone(),
             codex_home,
             guest: true,
+            display_paths: None,
         }
     }
 
@@ -134,13 +133,7 @@ impl CodexSessionStore {
             None => {}
         }
         if selection.can_be_fresh {
-            let mut paths = Vec::new();
-            collect_rollout_paths_checked(
-                &self.sessions_dir(),
-                CODEX_SESSION_DIRECTORY_DEPTH,
-                &id,
-                &mut paths,
-            )?;
+            let paths = self.rollout_matches(&id)?;
             if paths.is_empty() {
                 // A state row with a missing rollout is an I/O error in validation,
                 // never fresh. Invalid/auxiliary files also cannot get here.
@@ -184,13 +177,7 @@ impl CodexSessionStore {
                 return Ok(Some(state_path));
             }
         }
-        let mut paths = Vec::new();
-        collect_rollout_paths_checked(
-            &self.sessions_dir(),
-            CODEX_SESSION_DIRECTORY_DEPTH,
-            session_id,
-            &mut paths,
-        )?;
+        let mut paths = self.rollout_matches(session_id)?;
         Ok((paths.len() == 1).then(|| paths.remove(0)))
     }
 }

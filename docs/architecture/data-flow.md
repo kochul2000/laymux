@@ -1364,6 +1364,8 @@ Codex `/review`는 하위 턴의 시작과 부모 턴의 완료를 같은 rollou
 
 `useSyncEvents`가 `subscribeCodexTurnStates`를 시작한다. 한 번에 한 요청을 보내고 응답 후 1초 뒤 다시 조회한다. 6초 지연·오류·불완전 기록은 마지막 유효 작업과 알림 이력을 보존한 지연 관측을 전달한다. pane generation·앱 epoch·제출 입력이 요청 시작 때와 다르면 늦은 응답을 버린다. 새 입력은 재조회를 유도하지만 /status 같은 로컬 명령을 새 턴으로 합성하지 않는다. source는 generation·selectionKey·sessionId, taskId는 turnId이며 새 source의 종료·입력 대기는 무알림 복원이다. /review 부모 턴 처리는 Rust reader의 ADR-0249 계약을 유지한다. 백엔드는 대상 worker의 귀속·진단을 메모리에서 읽고 rollout만 매번 읽는다([ADR-0362](../adr/0362-hook-driven-activity-fallback.md)). 새 실행·대화 변경은 대상 관측을 요청한다. 표시 조회의 캐시 부재·만료는 프로세스 스캔을 시작하지 않는다.
 
+WSL Codex 턴 표시 조회는 요청 하나에서 같은 Codex 홈의 rollout 파일 목록을 최초 검색 때 한 번만 열거한다. 제목 접두어·세션 ID·턴 경로 검색은 같은 목록과 열거 오류를 공유한다. 중복 후보를 거부하고 파일 헤더와 턴 내용은 다시 읽는다. 요청이 끝나면 목록을 버리며 다음 조회, 세션 저장, 종료 확인에는 재사용하지 않는다.
+
 [ADR-0255](../adr/0255-codex-delayed-observation-recovery.md)에 따라 6초는 지연 관측의 기준이며 정상 응답의 폐기 기한이 아니다. 응답이 늦어도 기존 실행 범위 검사를 통과하면 반영한다. 6초보다 느린 조회가 연속되어도 이전 완료에 고정되지 않으며, 요청을 겹치지 않고 응답 후 다음 조회를 예약한다.
 
 #### 데이터 흐름 (PTY 콜백의 두 검출기)

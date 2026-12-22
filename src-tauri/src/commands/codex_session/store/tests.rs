@@ -1,5 +1,6 @@
 use super::*;
 
+mod display;
 mod retained_loops;
 mod retention_matrix;
 

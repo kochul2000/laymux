@@ -183,6 +183,7 @@ fn lookup_with_observer(
             let mut process_rows =
                 wsl::read_rows_batch(state, &lookup.attributions, observation, deadline);
             failed_terminal_ids.extend(lookup.failed_terminal_ids);
+            let mut display = store::DisplayStores::default();
             for (terminal_id, process) in lookup.attributions {
                 rollout_absence.insert(
                     terminal_id.clone(),
@@ -199,17 +200,21 @@ fn lookup_with_observer(
                                 let home = process
                                     .codex_home_dir()
                                     .ok_or_else(|| "invalid WSL Codex home".to_owned())?;
-                                let store = CodexSessionStore::for_guest(home);
+                                let fresh;
+                                let store = if task_state
+                                    && matches!(observation, GuestObservation::Reusable)
+                                {
+                                    display.guest(home)
+                                } else {
+                                    fresh = CodexSessionStore::for_guest(home);
+                                    &fresh
+                                };
                                 let session = store.probe_process_rows(&rows)?;
                                 let session =
-                                    resolve(&terminal_id, &store, Some(&process.distro), session)?;
+                                    resolve(&terminal_id, store, Some(&process.distro), session)?;
                                 if let Some(session) = &session {
-                                    conversations.remember_checkpoint(
-                                        &terminal_id,
-                                        &store,
-                                        session,
-                                    );
-                                    observe(&terminal_id, &store, session);
+                                    conversations.remember_checkpoint(&terminal_id, store, session);
+                                    observe(&terminal_id, store, session);
                                 }
                                 Ok(session)
                             });
