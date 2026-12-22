@@ -458,3 +458,51 @@ describe("Codex turn observation", () => {
     expect(instance().codexTurn?.turnId).toBe("new");
   });
 });
+
+describe("유휴 Codex 재조회", () => {
+  it("안정적인 종료는 재발행하지 않고 3초마다 확인하며 입력 즉시 깨어난다", async () => {
+    vi.mocked(getCodexTurnStates).mockImplementation(async () => ({ pane: snapshot("completed") }));
+    stop = subscribeCodexTurnStates();
+    await vi.advanceTimersByTimeAsync(0);
+    const settled = instance();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(instance()).toBe(settled);
+    const calls = vi.mocked(getCodexTurnStates).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(getCodexTurnStates).toHaveBeenCalledTimes(calls + 2);
+    result(snapshot("running", "b"));
+    useTerminalStore.getState().updateInstanceInfo("pane", { lastUserInputAt: Date.now() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(instance().task?.state).toBe("running");
+    result(snapshot("completed", "b"));
+    await tick();
+    expect(instance().task?.state).toBe("ended");
+  });
+  it("진입 재확인과 관측 실패는 느린 조회를 해제한다", async () => {
+    result(snapshot("idle"));
+    stop = subscribeCodexTurnStates();
+    await vi.advanceTimersByTimeAsync(6000);
+    result(snapshot("unknown"));
+    requestTaskStateRefresh(["pane"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(instance().task?.observation).toBe("stale");
+    result(snapshot("idle"));
+    await tick();
+    expect(instance().task?.observation).toBe("confirmed");
+  });
+  it("작업 중인 다른 pane은 1초 확인을 유지한다", async () => {
+    const state = useTerminalStore.getState();
+    state.registerInstance({ id: "other", workspaceId: "ws", profile: "ps", syncGroup: "s" });
+    state.updateInstanceInfo("other", {
+      sessionReady: true,
+      activity: { type: "interactiveApp", name: "Codex" },
+    });
+    vi.mocked(getCodexTurnStates).mockResolvedValue({
+      pane: snapshot("completed"),
+      other: snapshot("running"),
+    });
+    stop = subscribeCodexTurnStates();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(getCodexTurnStates).toHaveBeenCalledTimes(9);
+  });
+});

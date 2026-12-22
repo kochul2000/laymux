@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useTerminalStore } from "@/stores/terminal-store";
 import { getAgentHookStates, type HookProvider } from "./agent-hooks-api";
@@ -42,7 +43,12 @@ export function subscribeAgentHookStates(): () => void {
           continue;
         const snapshot = states[current.id];
         const enabled = snapshot && providers().includes(snapshot.provider);
-        useTerminalStore.getState().observeAgentHook(current.id, enabled ? snapshot : undefined);
+        const next = enabled ? snapshot : undefined;
+        const previous = current.agentHook?.snapshot;
+        // 검증 시각이 없는 구버전 응답은 도착 자체가 신선도 근거다.
+        if (!next && !previous) continue;
+        if (next?.verifiedAtMs !== undefined && shallow(previous, next)) continue;
+        useTerminalStore.getState().observeAgentHook(current.id, next);
       }
     } catch {
       if (!disposed) useTerminalStore.getState().refreshTaskDetection();
