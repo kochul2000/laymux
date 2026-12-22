@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 mod diagnostics;
+mod floor;
 mod retained;
 mod selection;
 mod title;
@@ -110,7 +111,7 @@ impl CodexSessionStore {
         max_age_hours: Option<u64>,
     ) -> Result<Option<ResolvedSession>, String> {
         Ok(self
-            .probe_selection_for_pid_checked(pid, max_age_hours)?
+            .probe_selection_for_pid_checked(pid, max_age_hours, false)?
             .into_session())
     }
 

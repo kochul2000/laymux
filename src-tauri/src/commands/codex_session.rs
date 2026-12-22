@@ -149,7 +149,11 @@ fn lookup_with_observer(
         // Native candidates are observed, but have no WSL missing-FD evidence.
         rollout_absence.insert(terminal_id.clone(), false);
         match store
-            .probe_selection_for_pid_checked(*pid, session_max_age_hours)
+            .probe_selection_for_pid_checked(
+                *pid,
+                session_max_age_hours,
+                task_state && observation.is_reusable(),
+            )
             .and_then(|selected| resolve(terminal_id, &store, None, selected))
         {
             Ok(Some(session)) => {

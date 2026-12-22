@@ -3,6 +3,7 @@ use rusqlite::{Connection, OptionalExtension};
 pub(super) fn find_process_uuid_checked(
     connection: &Connection,
     pid: u32,
+    display_db: Option<&std::path::Path>,
 ) -> Result<Option<(String, i64)>, String> {
     let pattern = format!("pid:{pid}:*");
     // Threadless logs can be pruned before thread-bound startup/turn logs.
@@ -23,16 +24,24 @@ pub(super) fn find_process_uuid_checked(
     let Some(process_uuid) = process_uuid else {
         return Ok(None);
     };
-    let first_log_id = connection
-        .query_row(
-            "SELECT MIN(id)
+    let first_log_id = super::floor::first_row(
+        connection,
+        display_db,
+        &process_uuid,
+        std::time::Instant::now(),
+        || {
+            connection
+                .query_row(
+                    "SELECT MIN(id)
              FROM logs NOT INDEXED
              WHERE process_uuid = ?1
              LIMIT 1",
-            [&process_uuid],
-            |row| row.get(0),
-        )
-        .map_err(|error| format!("failed to query Codex process start: {error}"))?;
+                    [&process_uuid],
+                    |row| row.get(0),
+                )
+                .map_err(|error| format!("failed to query Codex process start: {error}"))
+        },
+    )?;
     Ok(Some((process_uuid, first_log_id)))
 }
 
