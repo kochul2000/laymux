@@ -116,6 +116,15 @@ pub(crate) fn spawn_pty_on_with_startup_colors<F>(
 where
     F: Fn(Vec<u8>) -> PtyOutputControl + Send + 'static,
 {
+    // 새 프로세스를 실행할 수 없는 복귀 요청은 셸 초기화 파일도 만들지 않는다.
+    if hooks.require_adoption
+        && matches!(
+            backend,
+            PtyBackend::Local | PtyBackend::Daemon { adopt: None, .. }
+        )
+    {
+        return Err("No daemon session available for required adoption".into());
+    }
     let size = PtySize {
         rows: session.config.rows,
         cols: session.config.cols,
@@ -163,8 +172,13 @@ where
     }
     env_plan.apply_to_command(&mut cmd);
 
-    // Set starting directory if configured
-    let start_dir = plan_start_dir(&session.config.starting_directory, &cmd_path);
+    // A quick handoff has no saved CWD. The profile default says nothing
+    // about a running child; wait for its own OSC 7 (ADR-0409).
+    let start_dir = if hooks.require_adoption {
+        StartDirPlan::None
+    } else {
+        plan_start_dir(&session.config.starting_directory, &cmd_path)
+    };
     match &start_dir {
         StartDirPlan::WslCd(dir) => {
             // WSL terminal with Unix path: inject --cd flag before existing args
@@ -213,7 +227,7 @@ where
                         startup_colors: None,
                     },
                     on_output,
-                    PtyLifecycleHooks::default(),
+                    hooks,
                 )?,
                 metadata,
             )
@@ -231,10 +245,9 @@ where
             None,
         ),
         PtyBackend::Daemon { endpoint, adopt } => {
-            // Adoption is claimed atomically by the daemon and may be
-            // refused (another client won the race, or the session started
-            // terminating); a refused adoption starts a new child instead.
-            let adopted = adopt.as_ref().and_then(|adoption| {
+            // 일반 창은 채택이 거부되면 새 자식을 시작한다. 퀵 터미널의 인계는
+            // 원래 셸이 사라졌거나 다른 클라이언트가 먼저 붙으면 실패해야 한다.
+            let adopted = if let Some(adoption) = adopt {
                 // The session may belong to an earlier daemon generation
                 // (ADR-0308); it stays with the daemon that runs it.
                 let system = crate::pty_daemon::DaemonPtySystem::adopt(
@@ -242,20 +255,30 @@ where
                     adoption.session_id.clone(),
                     Arc::clone(&adoption.missed_output),
                 );
+                if hooks.require_adoption {
+                    // 연결 수립 중 실패해도 master drop으로 이전 셸을 끝내지 않는다.
+                    system.reconnect_control().preserve();
+                }
                 match open_and_spawn(&system, size, cmd.clone()) {
                     Ok(opened) => {
                         display_context_owner = Some(system.display_context_owner());
                         daemon_reconnect_control = Some(system.reconnect_control());
                         system.adopted_metadata().map(|metadata| (opened, metadata))
-                    },
+                    }
+                    Err(error) if hooks.require_adoption => return Err(error),
                     Err(error) => {
                         tracing::warn!(terminal_id = %session.id, %error, "PTY daemon adoption refused; starting a new session");
                         None
                     }
                 }
-            });
+            } else {
+                None
+            };
             let (opened, metadata, kill_owner) = match adopted {
                 Some((opened, metadata)) => (opened, Some(metadata), ChildKillOwner::Backend),
+                None if hooks.require_adoption => {
+                    return Err("Missing metadata from required daemon adoption".into());
+                }
                 None => {
                     let system = crate::pty_daemon::DaemonPtySystem::spawn(
                         endpoint.clone(),
@@ -313,7 +336,7 @@ where
                         .flatten(),
                 },
                 on_output,
-                PtyLifecycleHooks::default(),
+                hooks,
             )?;
             (handle, metadata)
         }
@@ -399,6 +422,8 @@ pub(crate) struct SpawnOptions {
 /// to its attached client.
 #[derive(Default)]
 pub(crate) struct PtyLifecycleHooks {
+    /// 인계된 퀵 터미널은 원래 데몬 세션에만 붙을 수 있다.
+    pub require_adoption: bool,
     /// Runs on the reader thread after the last output callback returned.
     pub on_reader_end: Option<Box<dyn FnOnce() + Send>>,
     /// Runs on the wait thread once the child exit has been published.
@@ -516,9 +541,12 @@ where
     // now-dead shell and not an unrelated process.
     thread::spawn(move || {
         let mut child = child;
+        // 프록시 연결만 끊긴 경우에도 기존 세대의 대기와 정리는 끝낸다.
+        // 실제 종료를 확인하지 못한 퀵 터미널은 재연결 가능해야 한다.
         let exit_code = match child.wait() {
-            Ok(status) => status.exit_code(),
-            Err(_) => 1,
+            Ok(status) => Some(status.exit_code()),
+            Err(_) if options.kill_owner == ChildKillOwner::Backend => None,
+            Err(_) => Some(1),
         };
         if let Err(error) = publish_child_exit(&exited_handshake, &exited_signal) {
             // Dropping the process handle after a poisoned handshake could
@@ -528,7 +556,7 @@ where
             std::mem::forget(child);
         }
         // `child` drops here; Windows may recycle the PID after this point.
-        if let Some(on_child_exit) = on_child_exit {
+        if let (Some(on_child_exit), Some(exit_code)) = (on_child_exit, exit_code) {
             on_child_exit(exit_code);
         }
     });
@@ -549,6 +577,7 @@ where
     let master = Arc::new(Mutex::new(Some(pair.master)));
     let control = PtyControlWorker::spawn(writer, Arc::clone(&master), adopted)?;
     let handle = PtyHandle {
+        quick_exit: None,
         daemon_reconnect_control: None,
         display_context_owner: None,
         checkpoint_input_revision: Arc::new(AtomicU64::new(0)),

@@ -262,6 +262,8 @@ describe("App", () => {
   });
 
   it("종료 확인 중 중복 닫기를 합치며 취소 후 다시 확인하고 승인해야 정리를 시작한다", async () => {
+    const quickKey = "laymux.quickTerminal.handoff";
+    localStorage.setItem(quickKey, "open");
     const appWindow = getCurrentWindow();
     vi.mocked(appWindow.onCloseRequested).mockClear();
     vi.mocked(appWindow.destroy).mockClear();
@@ -286,6 +288,7 @@ describe("App", () => {
       await closing;
     });
     expect(appWindow.destroy).not.toHaveBeenCalled();
+    expect(localStorage.getItem(quickKey)).toBe("open");
     await act(async () => {
       closing = Promise.resolve(
         handler({ preventDefault: vi.fn() } as Parameters<typeof handler>[0]),
@@ -299,6 +302,7 @@ describe("App", () => {
     expect(beginAppClose).toHaveBeenCalledOnce();
     expect(saveBeforeClose).toHaveBeenCalledOnce();
     expect(appWindow.destroy).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(quickKey)).toBeNull();
   });
 
   it("닫기를 확정할 때의 작업 중단 설정을 준비와 정리에 함께 사용한다", async () => {

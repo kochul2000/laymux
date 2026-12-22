@@ -3680,6 +3680,90 @@ describe("TerminalView", () => {
     expect(mockLoadTerminalOutputCache).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "StrictMode에서 퀵 셸을 한 번만 생성하거나 채택한다 (인계 %s)",
+    async (resumeQuick) => {
+      const { StrictMode } = await import("react");
+      const onQuickExit = vi.fn();
+      const { unmount } = render(
+        <StrictMode>
+          <TerminalView
+            instanceId="quick-adopt"
+            profile="WSL"
+            syncGroup=""
+            onQuickExit={onQuickExit}
+            resumeQuick={resumeQuick}
+          />
+        </StrictMode>,
+      );
+      await vi.waitFor(() => expect(mockCreateTerminalSession).toHaveBeenCalled());
+      expect(mockCreateTerminalSession).toHaveBeenCalledOnce();
+      expect(mockCloseTerminalSession).not.toHaveBeenCalled();
+      const args = mockCreateTerminalSession.mock.calls[0];
+      expect(args[12]).toBe(resumeQuick ? true : undefined);
+      args[11]();
+      expect(onQuickExit).toHaveBeenCalledWith("exit");
+      unmount();
+      expect(mockCloseTerminalSession).toHaveBeenCalledExactlyOnceWith("quick-adopt");
+    },
+  );
+
+  it("퀵 셸 채택이 거절된 뒤 화면이 사라져도 다른 소유자의 셸은 닫지 않는다", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onQuickExit = vi.fn();
+    try {
+      mockCreateTerminalSession.mockRejectedValueOnce(new Error("already attached"));
+      const { unmount } = render(
+        <TerminalView
+          instanceId="quick-owned"
+          profile="WSL"
+          syncGroup=""
+          onQuickExit={onQuickExit}
+          resumeQuick
+        />,
+      );
+      await vi.waitFor(() => expect(onQuickExit).toHaveBeenCalledWith("spawnFailed"));
+      unmount();
+      expect(mockCloseTerminalSession).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    "퀵 셸 채택 도중 화면이 사라지면 늦은 성공에만 닫는다 (성공 %s)",
+    async (adopted) => {
+      const onQuickExit = vi.fn();
+      let finish!: () => void;
+      mockCreateTerminalSession.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finish = () =>
+            adopted
+              ? resolve({ initialExecutionHost: "unknown" })
+              : reject(new Error("already attached"));
+        }),
+      );
+      const { unmount } = render(
+        <TerminalView
+          instanceId="quick-pending"
+          profile="WSL"
+          syncGroup=""
+          onQuickExit={onQuickExit}
+          resumeQuick
+        />,
+      );
+      await act(async () => Promise.resolve());
+      expect(mockCreateTerminalSession).toHaveBeenCalledOnce();
+      unmount();
+      expect(mockCloseTerminalSession).not.toHaveBeenCalled();
+      await act(async () => finish());
+      expect(onQuickExit).not.toHaveBeenCalled();
+      if (adopted)
+        expect(mockCloseTerminalSession).toHaveBeenCalledExactlyOnceWith("quick-pending");
+      else expect(mockCloseTerminalSession).not.toHaveBeenCalled();
+    },
+  );
+
   it("퀵 터미널 셸 생성 거부를 소유자에게 알려 다음 요청이 재시도할 수 있다", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const onQuickExit = vi.fn();

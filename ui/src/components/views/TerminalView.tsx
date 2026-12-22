@@ -743,6 +743,7 @@ function getOverlayCaretMetrics(
 
 interface TerminalViewProps {
   onQuickExit?: (reason: "exit" | "spawnFailed") => void;
+  resumeQuick?: boolean;
   instanceId: string;
   paneId?: string;
   profile: string;
@@ -786,6 +787,7 @@ interface TerminalFitRequest {
 
 export function TerminalView({
   onQuickExit,
+  resumeQuick,
   instanceId,
   paneId,
   profile,
@@ -6396,8 +6398,16 @@ export function TerminalView({
 
     // Start PTY session immediately (don't wait for cache restore or a visual
     // surface). Cache restore runs in parallel so the shell starts booting ASAP.
-    if (!cancelled) {
-      const startupArgs: [string?, ReturnType<typeof terminalStartupColors>?, (() => void)?] =
+    let createRequested = false;
+    const createSession = () => {
+      if (cancelled) return;
+      createRequested = true;
+      const startupArgs: [
+        string?,
+        ReturnType<typeof terminalStartupColors>?,
+        (() => void)?,
+        boolean?,
+      ] =
         startupOverride && !viewerStartup && (lastAgentFresh === "codex" || safeCodexSessionId)
           ? [isRestartStart ? restartCwdSourceProfile : undefined, terminalStartupColors(theme)]
           : isRestartStart && restartCwdSourceProfile
@@ -6407,6 +6417,7 @@ export function TerminalView({
         startupArgs[2] = () => {
           if (!cancelled) onQuickExit("exit");
         };
+        if (resumeQuick) startupArgs[3] = true;
       }
       createTerminalSession(
         instanceId,
@@ -6424,7 +6435,11 @@ export function TerminalView({
           initialExecutionHost = createdSession.initialExecutionHost ?? "unknown";
           stabilizeNativeWindowsOutput = shouldStabilizeInitialExecutionHost(initialExecutionHost);
           terminalSessionReady = true;
-          if (cancelled) return;
+          if (cancelled) {
+            // 채택 결과를 기다리던 중 닫힌 퀵 뷰는 늦게 얻은 셸만 정리한다.
+            if (resumeQuick) closeTerminalSession(instanceId).catch(() => {});
+            return;
+          }
           firstSessionStartRef.current = false;
           if (remoteReturnResizeDirtyRef.current) startRemoteResizeSync();
           useTerminalStore.getState().updateInstanceInfo(instanceId, {
@@ -6454,7 +6469,10 @@ export function TerminalView({
         .finally(() => {
           if (isRestartStart && !cancelled) onUserRestartConsumed?.();
         });
-    }
+    };
+    // StrictMode의 첫 이펙트에서 퀵 셸을 생성·채택하고 곧바로 닫는 일을 막는다.
+    if (onQuickExit) queueMicrotask(createSession);
+    else createSession();
 
     // Wait for container to have actual dimensions before opening terminal.
     // xterm.js viewport gets height 0 if opened in a zero-sized container,
@@ -6763,7 +6781,9 @@ export function TerminalView({
       unlistenOutput?.();
       unlistenOutputV3?.();
       unlistenOutputFailStopped?.();
-      closeTerminalSession(instanceId).catch(() => {});
+      // 재결합 힌트의 ID만으로 다른 소유자의 셸을 닫지 않는다.
+      if (createRequested && (!resumeQuick || terminalSessionReady))
+        closeTerminalSession(instanceId).catch(() => {});
       paneLinkSubscriptions.forEach((unsubscribe) => unsubscribe());
       paneLinkUnderlines.dispose();
       terminal.dispose();

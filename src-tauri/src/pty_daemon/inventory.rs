@@ -7,7 +7,7 @@
 //! session carries the attach epoch seen in the listing, so a session that
 //! was re-adopted in the meantime is left alone.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -20,11 +20,12 @@ use crate::constants::{
     FILE_VIEWER_TERMINAL_ID_PREFIX, PTY_DAEMON_METADATA_PROFILE, TERMINAL_ID_PREFIX,
 };
 use crate::local_state::{LocalSessionSnapshot, LocalStateStore};
+use crate::lock_ext::MutexExt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PtySessionState {
-    /// Attached by one of this GUI's panes.
+    /// Held by this GUI, including a temporarily disconnected output proxy.
     Pane,
     /// No client, but a pane of the saved layout (a workspace not opened yet,
     /// a dock) will adopt it when it mounts. Never ended from here.
@@ -110,7 +111,7 @@ pub struct TerminateDetachedResult {
 /// Terminals this GUI owns or may still adopt.
 pub struct KnownTerminals {
     /// This GUI's live panes.
-    pub panes: HashSet<String>,
+    pub panes: HashMap<String, Option<super::DisplayContextOwner>>,
     /// Terminals the saved layout restores when their workspace or dock
     /// mounts.
     pub layout: HashSet<String>,
@@ -126,10 +127,35 @@ pub struct KnownTerminals {
 }
 
 impl KnownTerminals {
+    pub(crate) fn live_panes(
+        handles: &HashMap<String, crate::pty::PtyHandle>,
+    ) -> HashMap<String, Option<super::DisplayContextOwner>> {
+        handles
+            .iter()
+            .map(|(id, handle)| (id.clone(), handle.display_context_owner.clone()))
+            .collect()
+    }
+
+    // A hidden terminal reconnects only when shown. Never sweep the exact
+    // session the GUI can still claim, even when the transport is gone.
+    fn retains_child(&self, endpoint: &DaemonEndpoint, session: &SessionInfo) -> bool {
+        let Some(Some(owner)) = self.panes.get(&session.terminal_id) else {
+            return false;
+        };
+        owner.session_id == session.session_id
+            && owner.endpoint.endpoint == endpoint.endpoint
+            && owner.endpoint.token == endpoint.token
+            // A poisoned owner cannot authorize destructive cleanup.
+            && owner.epoch.lock_or_err().map_or(true, |epoch| *epoch == Some(session.attach_epoch))
+    }
+
     /// Live panes, adoption history and the saved layout. A layout that
     /// cannot be read is an error: without it a session waiting for its
     /// pane would look detached.
-    pub fn load(panes: HashSet<String>, adoption_seen: HashSet<String>) -> Result<Self, String> {
+    pub fn load(
+        panes: HashMap<String, Option<super::DisplayContextOwner>>,
+        adoption_seen: HashSet<String>,
+    ) -> Result<Self, String> {
         let path = crate::local_state::state_path().map_err(String::from)?;
         let snapshot = LocalStateStore::new(path)
             .load_session()
@@ -180,11 +206,12 @@ pub fn inventory(known: &KnownTerminals) -> Result<PtySessionInventory, String> 
         };
         match live.state {
             GenerationState::Ready(endpoint) => match listed(&endpoint) {
-                Ok(sessions) => {
-                    inventory
-                        .sessions
-                        .extend(classify(sessions, &live.generation, known))
-                }
+                Ok(sessions) => inventory.sessions.extend(classify(
+                    sessions,
+                    &live.generation,
+                    &endpoint,
+                    known,
+                )),
                 Err(error) => {
                     tracing::warn!(generation = %live.generation, %error, "PTY daemon generation did not list its sessions");
                     inventory
@@ -217,7 +244,7 @@ pub fn terminate(
     let Some(endpoint) = running_daemon(daemon)? else {
         return Ok(TerminateOutcome::Gone);
     };
-    let entry = classify(listed(&endpoint)?, daemon, known)
+    let entry = classify(listed(&endpoint)?, daemon, &endpoint, known)
         .into_iter()
         .find(|entry| entry.session_id == session_id);
     match entry {
@@ -263,7 +290,9 @@ pub fn terminate_detached(
             Some(endpoint) => Ok(Some((listed(&endpoint)?, endpoint))),
             None => Ok(None),
         }) {
-            Ok(Some((sessions, endpoint))) => (classify(sessions, daemon, known), endpoint),
+            Ok(Some((sessions, endpoint))) => {
+                (classify(sessions, daemon, &endpoint, known), endpoint)
+            }
             // Gone with its daemon.
             Ok(None) => continue,
             Err(error) => {
@@ -353,6 +382,7 @@ fn layout_terminal_ids(snapshot: &LocalSessionSnapshot) -> HashSet<String> {
 fn classify(
     sessions: Vec<SessionInfo>,
     daemon: &str,
+    endpoint: &DaemonEndpoint,
     known: &KnownTerminals,
 ) -> Vec<PtySessionEntry> {
     let mut entries: Vec<_> = sessions
@@ -361,11 +391,13 @@ fn classify(
             let state = if session.exited || session.terminating {
                 PtySessionState::Ending
             } else if session.attached {
-                if known.panes.contains(&session.terminal_id) {
+                if known.panes.contains_key(&session.terminal_id) {
                     PtySessionState::Pane
                 } else {
                     PtySessionState::OtherClient
                 }
+            } else if known.retains_child(endpoint, &session) {
+                PtySessionState::Pane
             } else if known.adopts
                 && known.restores(&session.terminal_id)
                 && !known.adoption_seen.contains(&session.terminal_id)
@@ -417,10 +449,61 @@ mod tests {
         KnownTerminals {
             adoption_seen: HashSet::new(),
             adopts: true,
-            panes: panes.iter().map(|id| id.to_string()).collect(),
+            panes: panes.iter().map(|id| (id.to_string(), None)).collect(),
             layout: layout.iter().map(|id| id.to_string()).collect(),
             file_viewer_open: false,
         }
+    }
+
+    fn endpoint() -> DaemonEndpoint {
+        DaemonEndpoint {
+            endpoint: "test-endpoint".into(),
+            token: "test-instance".into(),
+        }
+    }
+
+    #[test]
+    fn sweep_protects_only_the_reconnectable_child_of_a_hidden_quick_terminal() {
+        let id = "quick-11111111-2222-4333-8444-555555555555";
+        let mut known = known(&[id], &[]);
+        known.adoption_seen.insert(id.into());
+        let owner = super::super::DisplayContextOwner {
+            endpoint: endpoint(),
+            session_id: "floating#1".into(),
+            epoch: std::sync::Arc::new(std::sync::Mutex::new(Some(3))),
+            unsupported: Default::default(),
+        };
+        known.panes.insert(id.into(), Some(owner.clone()));
+        let classify_one = |info, endpoint: &DaemonEndpoint| {
+            classify(vec![info], "g3-000000000000", endpoint, &known)[0].state
+        };
+        let detached = session("floating#1", id, false, false);
+        assert_eq!(
+            classify_one(detached.clone(), &endpoint()),
+            PtySessionState::Pane
+        );
+        assert_eq!(
+            classify_one(session("floating#2", id, false, false), &endpoint()),
+            PtySessionState::Detached
+        );
+        let mut other = endpoint();
+        other.token.push('2');
+        assert_eq!(
+            classify_one(detached.clone(), &other),
+            PtySessionState::Detached
+        );
+        let mut newer = detached.clone();
+        newer.attach_epoch += 1;
+        assert_eq!(
+            classify_one(newer.clone(), &endpoint()),
+            PtySessionState::Detached
+        );
+        *owner.epoch.lock().unwrap() = Some(4);
+        assert_eq!(classify_one(newer, &endpoint()), PtySessionState::Pane);
+        assert_eq!(
+            classify_one(session("floating#1", id, false, true), &endpoint()),
+            PtySessionState::Ending
+        );
     }
 
     #[test]
@@ -435,6 +518,7 @@ mod tests {
                 session("e#1", "pane-e", false, false),
             ],
             "g3-000000000000",
+            &endpoint(),
             &known(&["pane-a"], &["pane-a", "pane-e"]),
         );
         let states: Vec<_> = entries
@@ -468,12 +552,12 @@ mod tests {
         let mut known = known(&[], &[]);
         known.file_viewer_open = true;
         assert_eq!(
-            classify(sessions(), "g3-000000000000", &known)[0].state,
+            classify(sessions(), "g3-000000000000", &endpoint(), &known)[0].state,
             PtySessionState::AwaitingPane
         );
         known.file_viewer_open = false;
         assert_eq!(
-            classify(sessions(), "g3-000000000000", &known)[0].state,
+            classify(sessions(), "g3-000000000000", &endpoint(), &known)[0].state,
             PtySessionState::Detached
         );
     }
@@ -483,21 +567,21 @@ mod tests {
         let sessions = || vec![session("e#1", "pane-e", false, false)];
         let mut known = known(&[], &["pane-e"]);
         assert_eq!(
-            classify(sessions(), "g3-000000000000", &known)[0].state,
+            classify(sessions(), "g3-000000000000", &endpoint(), &known)[0].state,
             PtySessionState::AwaitingPane
         );
         // Its pane was created once already (and adopted something else or
         // spawned fresh): this session will never be adopted.
         known.adoption_seen.insert("pane-e".into());
         assert_eq!(
-            classify(sessions(), "g3-000000000000", &known)[0].state,
+            classify(sessions(), "g3-000000000000", &endpoint(), &known)[0].state,
             PtySessionState::Detached
         );
         // A GUI that does not use the daemon adopts nothing.
         known.adoption_seen.clear();
         known.adopts = false;
         assert_eq!(
-            classify(sessions(), "g3-000000000000", &known)[0].state,
+            classify(sessions(), "g3-000000000000", &endpoint(), &known)[0].state,
             PtySessionState::Detached
         );
     }
@@ -555,10 +639,11 @@ mod daemon_tests {
             let entries = classify(
                 sessions,
                 "g3-000000000000",
+                &daemon.endpoint,
                 &KnownTerminals {
                     adoption_seen: HashSet::new(),
                     adopts: true,
-                    panes: HashSet::new(),
+                    panes: HashMap::new(),
                     layout: HashSet::new(),
                     file_viewer_open: false,
                 },

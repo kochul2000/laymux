@@ -27,7 +27,7 @@ pub struct TerminatePtySessionRequest {
 
 /// This GUI's live panes, adoption history and the saved layout's terminals.
 fn known_terminals(state: &AppState) -> Result<KnownTerminals, String> {
-    let panes = state.pty_handles.lock_or_err()?.keys().cloned().collect();
+    let panes = KnownTerminals::live_panes(&*state.pty_handles.lock_or_err()?);
     let adoption_seen = state.pty_daemon_adoption_seen.lock_or_err()?.clone();
     KnownTerminals::load(panes, adoption_seen)
 }

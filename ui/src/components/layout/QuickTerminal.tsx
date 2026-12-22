@@ -11,7 +11,7 @@ import {
   TerminalPromptIcon,
   XIcon,
 } from "@/components/ui/icons";
-import { useQuickTerminalStore } from "@/stores/quick-terminal-store";
+import { type QuickSession, useQuickTerminalStore } from "@/stores/quick-terminal-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { matchesKeybinding, useResolvedKeybinding } from "@/lib/keybinding-registry";
 import { clipboardWriteText } from "@/lib/tauri-api";
@@ -153,7 +153,7 @@ export function QuickTerminal() {
   return session ? <FloatingShell key={session.id} session={session} /> : null;
 }
 
-function FloatingShell({ session }: { session: { id: string; profile: string; cwd?: string } }) {
+function FloatingShell({ session }: { session: QuickSession }) {
   const {
     visible,
     hide,
@@ -334,6 +334,7 @@ function FloatingShell({ session }: { session: { id: string; profile: string; cw
           isFocused={visible && focused && !pending}
           isUserRestart
           restartCwd={session.cwd}
+          resumeQuick={session.resumeQuick}
           onQuickExit={(reason) => close(session.id, reason)}
         />
       </div>

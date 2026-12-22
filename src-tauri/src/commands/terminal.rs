@@ -207,6 +207,17 @@ fn initial_execution_host_for_terminal(
     )
 }
 
+// A daemon can replay the same Exit to a reconnecting output proxy.
+// The old and new observers share one notification for this shell.
+fn quick_exit_notifier(channel: tauri::ipc::Channel<u32>) -> Arc<dyn Fn(u32) + Send + Sync> {
+    let sent = std::sync::Once::new();
+    Arc::new(move |code| {
+        sent.call_once(|| {
+            let _ = channel.send(code);
+        });
+    })
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn create_terminal_session(
@@ -223,6 +234,7 @@ pub async fn create_terminal_session(
     viewer: Option<super::ViewerStartupRequest>,
     startup_colors: Option<crate::terminal::StartupColorReplies>,
     quick_exit: Option<tauri::ipc::JavaScriptChannelId>,
+    resume_quick: Option<bool>,
     webview: tauri::Webview,
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
@@ -245,6 +257,7 @@ pub async fn create_terminal_session(
         None,
         startup_colors,
         quick_exit.map(|id| id.channel_on(webview)),
+        resume_quick.unwrap_or(false),
     )
     .await
 }
@@ -268,7 +281,11 @@ pub(crate) async fn create_terminal_session_inner(
     reconnect_generation: Option<u64>,
     startup_colors: Option<crate::terminal::StartupColorReplies>,
     quick_exit: Option<tauri::ipc::Channel<u32>>,
+    resume_quick: bool,
 ) -> Result<TerminalSession, String> {
+    if resume_quick && (quick_exit.is_none() || reconnect_generation.is_some()) {
+        return Err("Quick terminal handoff requires its exit channel".into());
+    }
     let _checkpoint_permit = state.session_checkpoint.begin_terminal_creation(&id).await;
     // Do not claim while queued behind a finalized close checkpoint: that
     // checkpoint's cleanup must be able to acquire this same lifecycle claim.
@@ -408,10 +425,8 @@ pub(crate) async fn create_terminal_session_inner(
     // A daemon keeps sessions this long with no GUI (ADR-0312); its
     // presence connection reports a changed value.
     crate::pty_daemon::set_grace_minutes(settings.terminal.pty_daemon_grace_minutes);
-    let backend = if quick_exit.is_some() {
-        // ADR-0394: 일회성 셸은 GUI와 함께 종료하며 재결합하지 않는다.
-        pty::PtyBackend::Local
-    } else if let Some(generation) = reconnect_generation {
+    let mut quick_exit = quick_exit.map(quick_exit_notifier);
+    let backend = if let Some(generation) = reconnect_generation {
         let handle = state
             .pty_handles
             .lock_or_err()?
@@ -421,6 +436,7 @@ pub(crate) async fn create_terminal_session_inner(
         if handle.terminal_generation() != generation {
             return Err("Terminal generation changed before reconnect".into());
         }
+        quick_exit = handle.quick_exit.clone();
         let owner = handle
             .display_context_owner
             .clone()
@@ -430,11 +446,22 @@ pub(crate) async fn create_terminal_session_inner(
             missed_output: Arc::default(),
         }
     } else {
+        // Quick IDs are unique per shell. Only a startup handoff may adopt
+        // one, and a failed handoff must never create a different child.
+        let allow_adopt = allow_adopt && quick_exit.is_none();
         tokio::task::spawn_blocking(move || {
-            crate::pty_daemon::terminal_backend(&backend_terminal_id, &backend_profile, allow_adopt)
+            if resume_quick {
+                crate::pty_daemon::resume_quick_backend(&backend_terminal_id, &backend_profile)
+            } else {
+                Ok(crate::pty_daemon::terminal_backend(
+                    &backend_terminal_id,
+                    &backend_profile,
+                    allow_adopt,
+                ))
+            }
         })
         .await
-        .map_err(|error| format!("PTY backend selection panicked: {error}"))?
+        .map_err(|error| format!("PTY backend selection panicked: {error}"))??
     };
     let codex_startup_color_probe = startup_plan
         .arm_native_windows_codex_color_probe
@@ -746,11 +773,10 @@ pub(crate) async fn create_terminal_session_inner(
         terminal_generation,
         startup_colors,
         pty::PtyLifecycleHooks {
-            on_child_exit: quick_exit.map(|channel| {
-                Box::new(move |code| {
-                    let _ = channel.send(code);
-                }) as Box<dyn FnOnce(u32) + Send>
-            }),
+            require_adoption: resume_quick,
+            on_child_exit: quick_exit
+                .clone()
+                .map(|notify| Box::new(move |code| notify(code)) as Box<dyn FnOnce(u32) + Send>),
             ..Default::default()
         },
         on_output,
@@ -800,11 +826,12 @@ pub(crate) async fn create_terminal_session_inner(
     // a CWD at all — leaving every follower (sync-group `cd`, `GitHubView`,
     // MCP summaries) without a directory for the whole session.
     session.cwd = spawned_pty.resolved_cwd;
-    let pty_handle = spawned_pty
+    let mut pty_handle = spawned_pty
         .handle
         .with_codex_startup_color_probe(codex_startup_color_probe)
         .with_bootstrap_da_reply(bootstrap_da_reply)
         .with_session_restore(session_restore);
+    pty_handle.quick_exit = quick_exit;
 
     // Startup output can fail before the spawned handle is published. The
     // callback has already stopped its reader and marked this exact generation;
@@ -2850,6 +2877,19 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn quick_exit_is_delivered_once_across_reconnected_proxies() {
+        let (tx, rx) = mpsc::channel();
+        let first = quick_exit_notifier(tauri::ipc::Channel::new(move |_| {
+            tx.send(()).unwrap();
+            Ok(())
+        }));
+        let reconnected = first.clone();
+        first(1);
+        reconnected(1);
+        assert_eq!(rx.try_iter().count(), 1);
+    }
 
     #[test]
     fn a_closed_osc_gate_keeps_stream_order_until_it_opens() {
