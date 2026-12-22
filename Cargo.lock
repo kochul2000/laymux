@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "laymux"
-version = "3.25.2"
+version = "3.26.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
