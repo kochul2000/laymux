@@ -32,6 +32,10 @@ fn observe(
                 "/bin/sh"
             }
             .into(),
+            starting_directory: std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
             cols: 80,
             rows: 24,
             ..Default::default()
@@ -48,6 +52,14 @@ fn observe(
     let spawned = spawn_pty_on_with_startup_colors(backend, &session, 1, None, hooks, |_| {
         PtyOutputControl::Continue
     })?;
+    if require_adoption {
+        assert!(
+            spawned.resolved_cwd.is_none(),
+            "프로필 기본 폴더를 기존 셸의 현재 경로로 보고하면 안 된다"
+        );
+    } else {
+        assert!(spawned.resolved_cwd.is_some());
+    }
     Ok((spawned.handle, rx))
 }
 

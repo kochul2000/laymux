@@ -6435,7 +6435,11 @@ export function TerminalView({
           initialExecutionHost = createdSession.initialExecutionHost ?? "unknown";
           stabilizeNativeWindowsOutput = shouldStabilizeInitialExecutionHost(initialExecutionHost);
           terminalSessionReady = true;
-          if (cancelled) return;
+          if (cancelled) {
+            // 채택 결과를 기다리던 중 닫힌 퀵 뷰는 늦게 얻은 셸만 정리한다.
+            if (resumeQuick) closeTerminalSession(instanceId).catch(() => {});
+            return;
+          }
           firstSessionStartRef.current = false;
           if (remoteReturnResizeDirtyRef.current) startRemoteResizeSync();
           useTerminalStore.getState().updateInstanceInfo(instanceId, {
@@ -6777,7 +6781,9 @@ export function TerminalView({
       unlistenOutput?.();
       unlistenOutputV3?.();
       unlistenOutputFailStopped?.();
-      if (createRequested) closeTerminalSession(instanceId).catch(() => {});
+      // 재결합 힌트의 ID만으로 다른 소유자의 셸을 닫지 않는다.
+      if (createRequested && (!resumeQuick || terminalSessionReady))
+        closeTerminalSession(instanceId).catch(() => {});
       paneLinkSubscriptions.forEach((unsubscribe) => unsubscribe());
       paneLinkUnderlines.dispose();
       terminal.dispose();

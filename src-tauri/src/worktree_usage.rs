@@ -81,7 +81,7 @@ pub fn collect_usage(state: &AppState) -> Result<UsageSnapshot, AppError> {
         }
         .map(str::to_owned);
     }
-    let panes = state.pty_handles.lock_or_err()?.keys().cloned().collect();
+    let panes = KnownTerminals::live_panes(&*state.pty_handles.lock_or_err()?);
     let adoption_seen = state.pty_daemon_adoption_seen.lock_or_err()?.clone();
     let known = KnownTerminals {
         panes,

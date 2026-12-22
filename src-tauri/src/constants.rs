@@ -6,8 +6,9 @@ pub const AUTOMATION_FAILURE_INJECTION_DELAY: Duration = Duration::from_millis(3
 /// Static Linux x64 companion, staged beside the Windows application.
 pub const WSL_CODEX_PROBE_FILE: &str = "laymux-wsl-codex-probe";
 
-/// Terminal ids are `terminal-{paneId}` for grid and dock panes alike.
+/// One random identifier per floating shell, retained during daemon handoff.
 pub const QUICK_TERMINAL_ID_PREFIX: &str = "quick-";
+/// Terminal ids are `terminal-{paneId}` for grid and dock panes alike.
 pub const TERMINAL_ID_PREFIX: &str = "terminal-";
 pub const FILE_VIEWER_TERMINAL_ID_PREFIX: &str = "terminal-global-file-viewer:";
 

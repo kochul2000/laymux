@@ -172,8 +172,13 @@ where
     }
     env_plan.apply_to_command(&mut cmd);
 
-    // Set starting directory if configured
-    let start_dir = plan_start_dir(&session.config.starting_directory, &cmd_path);
+    // A quick handoff has no saved CWD. The profile default says nothing
+    // about a running child; wait for its own OSC 7 (ADR-0409).
+    let start_dir = if hooks.require_adoption {
+        StartDirPlan::None
+    } else {
+        plan_start_dir(&session.config.starting_directory, &cmd_path)
+    };
     match &start_dir {
         StartDirPlan::WslCd(dir) => {
             // WSL terminal with Unix path: inject --cd flag before existing args
