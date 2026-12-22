@@ -35,6 +35,12 @@ fn assert_live_wsl_attribution(provider: &str, expected_state: SessionAttributio
         },
     );
     terminal.initial_execution_host = crate::terminal::InitialExecutionHost::Wsl;
+    terminal.diagnostic_wsl_owner = Some(
+        crate::wsl_liveness::diagnostic_owners(&distro)
+            .remove(&terminal_id)
+            .filter(|digest| !digest.is_empty())
+            .expect("live diagnostic needs one unambiguous PTY owner"),
+    );
     terminal.wsl_distro = Some(distro);
     state
         .terminals

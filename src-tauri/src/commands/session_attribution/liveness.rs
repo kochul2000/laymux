@@ -7,6 +7,10 @@ use std::collections::HashMap;
 pub(super) fn collect(
     handles: &HashMap<String, PtyHandle>,
     lookups: [&ProviderSessionLookup; 3],
+    guest: Option<(
+        &crate::wsl_liveness::WslLivenessSnapshot,
+        std::time::Duration,
+    )>,
     mut snapshot: impl FnMut() -> Vec<ProcessEntry>,
 ) -> HashMap<String, PtyAppLiveness> {
     let native = handles
@@ -23,7 +27,7 @@ pub(super) fn collect(
                 guest_liveness(
                     id,
                     lookups,
-                    crate::wsl_liveness::liveness(id, handle.terminal_generation()),
+                    crate::wsl_liveness::for_observation(id, handle.terminal_generation(), guest),
                 )
             } else {
                 crate::process_tree::classify(handle.child_pid(), &native)
@@ -75,7 +79,7 @@ mod tests {
             .collect();
         let empty = ProviderSessionLookup::default();
         let mut calls = 0;
-        let observed = collect(&handles, [&empty; 3], || {
+        let observed = collect(&handles, [&empty; 3], None, || {
             calls += 1;
             vec![ProcessEntry {
                 pid: 1,
@@ -90,7 +94,7 @@ mod tests {
         );
         assert_eq!(observed["pane-1"], PtyAppLiveness::Running("Codex"));
         assert_eq!(observed["pane-16"], PtyAppLiveness::NoneAlive);
-        assert!(collect(&handles, [&empty; 3], Vec::new)
+        assert!(collect(&handles, [&empty; 3], None, Vec::new)
             .values()
             .all(|v| *v == PtyAppLiveness::Unknown));
     }
@@ -114,7 +118,7 @@ mod tests {
             ..Default::default()
         };
         let empty = ProviderSessionLookup::default();
-        let result = collect(&handles, [&claude, &codex, &empty], || {
+        let result = collect(&handles, [&claude, &codex, &empty], None, || {
             panic!("guest-only lookup must not enumerate Windows")
         });
         assert_eq!(result["live"], PtyAppLiveness::Running("Codex"));

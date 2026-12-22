@@ -24,6 +24,7 @@ fn replay_frontend_wsl_polling_load() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(60);
     let state = AppState::new();
+    let mut owners = crate::wsl_liveness::diagnostic_owners(&distro);
     for terminal_id in &panes {
         let mut terminal = crate::terminal::TerminalSession::new(
             terminal_id.clone(),
@@ -34,6 +35,7 @@ fn replay_frontend_wsl_polling_load() {
             },
         );
         terminal.initial_execution_host = crate::terminal::InitialExecutionHost::Wsl;
+        terminal.diagnostic_wsl_owner = Some(owners.remove(terminal_id).unwrap_or_default());
         terminal.wsl_distro = Some(distro.clone());
         state
             .terminals

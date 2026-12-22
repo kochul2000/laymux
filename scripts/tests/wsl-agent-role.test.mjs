@@ -2,6 +2,7 @@
 // 실제 프로덕션 sh 프로브를 격리한 /proc 픽스처에 실행한다.
 // Windows: LAYMUX_TEST_WSL_DISTRO를 지정하거나 기본 Ubuntu-22.04 사용.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -51,7 +52,7 @@ function fixtureScript(entries) {
     const directory = `"$fixture_root/${entry.pid}"`;
     commands.push(`mkdir -p ${directory}/fd`);
     const files = {
-      environ: `${entry.hasMarker ? `LX_TERMINAL_ID=${marker}\0` : ''}HOME=/home/test\0`,
+      environ: `${entry.hasMarker ? `LX_TERMINAL_ID=${marker}\0` : ''}${entry.token ? `LX_AGENT_HOOK_TOKEN=${entry.token}\0` : ''}HOME=/home/test\0`,
       comm: `${entry.name}\n`,
       status: `Name:\t${entry.name}\n${entry.state === null ? '' : `State:\t${entry.state ?? 'S (sleeping)'}\n`}PPid:\t${entry.ppid}\n`,
     };
@@ -119,7 +120,7 @@ function livePids(entries) {
 function assertRole(rows, pid, expected) {
   const row = rows.find((item) => Number(item[2]) === pid);
   assert.ok(row, `PID ${pid}의 부모 연결 행이 사라짐`);
-  assert.equal(row.length, 9, 'V3 P 행에는 마지막 helper 역할 필드가 필요함');
+  assert.equal(row.length, 10, 'V4 P 행에는 역할과 PTY 지문 필드가 필요함');
   assert.equal(row[8], expected, `PID ${pid}의 helper 역할`);
 }
 
@@ -312,3 +313,42 @@ for (const [description, name, args] of [
     assertRole(attributionRows(entries), 20, '0');
   });
 }
+
+test('같은 pane의 다른 PTY는 토큰 원문 없이 구별하고 환경 값의 개행은 마커가 아니다', () => {
+  const token = 'f924ba6a-baa6-40b5-a436-704464ce7821';
+  const other = '15668a99-244e-45e5-95c1-8e3974fb72fd';
+  const entries = [
+    ...ancestorFixtures(),
+    { ...processFixture(20, 11, 'codex'), token },
+    { ...processFixture(21, 11, 'claude'), token: other },
+    { ...processFixture(22, 11, 'grok'), token: 'invalid\nLX_AGENT_HOOK_TOKEN=' + token },
+  ];
+  for (const kind of ['attribution', 'liveness']) {
+    const rows = runProbe(kind, entries);
+    assert.ok(!JSON.stringify(rows).includes(token));
+    assert.ok(!JSON.stringify(rows).includes(other));
+    const owner = (pid) => rows.find((row) => Number(row[2]) === pid).at(-1);
+    assert.equal(owner(20), createHash('sha256').update(token).digest('hex'));
+    assert.equal(owner(21), createHash('sha256').update(other).digest('hex'));
+    assert.notEqual(owner(22), owner(20));
+  }
+});
+
+test('잘못된 토큰은 다른 PTY의 소유 증거가 되지 않는다', () => {
+  const invalid = [
+    '0000000--0000-4000-8000-000000000000',
+    '00000000-0000-4000-8000-000000000000=',
+    '00000000-0000-4000-8000-000000000000==',
+    '00000000-0000-4000-8000-00000000000A',
+    '00000000-0000-4000-0000-000000000000',
+    '00000000-0000-1000-8000-000000000000',
+  ];
+  const entries = [
+    ...ancestorFixtures(),
+    ...invalid.map((token, i) => ({ ...processFixture(40 + i, 11, 'codex'), token })),
+  ];
+  for (const kind of ['attribution', 'liveness']) {
+    const rows = runProbe(kind, entries);
+    invalid.forEach((_, i) => assert.equal(rows.find((row) => Number(row[2]) === 40 + i).at(-1), ''));
+  }
+});

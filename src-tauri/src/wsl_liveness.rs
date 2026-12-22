@@ -30,7 +30,7 @@ use crate::state::AppState;
 /// argv and every other value comes from the guest's own `/proc`.
 #[cfg(windows)]
 const WSL_LIVENESS_PROBE: &str = r#"
-printf 'LAYMUX_WSL_LIVENESS_PROBE_V1\n'
+printf 'LAYMUX_WSL_LIVENESS_PROBE_V2\n'
 for proc in /proc/[0-9]*; do
   IFS= read -r name < "$proc/comm" 2>/dev/null || continue
   case "$name" in
@@ -45,12 +45,10 @@ for proc in /proc/[0-9]*; do
   depth=0
   current=$pid
   while [ "$depth" -lt 64 ]; do
-    if [ -r "/proc/$current/environ" ]; then
-      if [ -z "$terminal_id" ]; then
-        terminal_id=$(tr '\000' '\n' < "/proc/$current/environ" 2>/dev/null | sed -n 's/^LX_TERMINAL_ID=//p' | head -n 1)
+    if [ -z "$terminal_id" ]; then
+      if [ ! -r "/proc/$current/environ" ] || ! laymux_read_environment "/proc/$current"; then
+        unreadable=1
       fi
-    elif [ -z "$terminal_id" ]; then
-      unreadable=1
     fi
     parent=
     if [ -r "/proc/$current/status" ]; then
@@ -64,7 +62,8 @@ for proc in /proc/[0-9]*; do
     depth=$((depth + 1))
   done
   if [ -n "$terminal_id" ]; then
-    printf 'A\t%s\t%s\t%s\t%s\n' "$terminal_id" "$pid" "$name" "$depth"
+    laymux_owner_digest
+    printf 'A\t%s\t%s\t%s\t%s\t%s\n' "$terminal_id" "$pid" "$name" "$depth" "$owner"
   elif [ "$unreadable" = "1" ]; then
     printf 'U\t%s\t%s\n' "$pid" "$name"
   fi
@@ -72,7 +71,7 @@ done
 printf 'LAYMUX_WSL_LIVENESS_PROBE_END\n'
 "#;
 
-const PROBE_HEADER: &str = "LAYMUX_WSL_LIVENESS_PROBE_V1";
+const PROBE_HEADER: &str = "LAYMUX_WSL_LIVENESS_PROBE_V2";
 const PROBE_END: &str = "LAYMUX_WSL_LIVENESS_PROBE_END";
 
 /// One `claude` / `codex` process seen in a guest, attributed to the pane whose
@@ -135,6 +134,17 @@ pub fn liveness(terminal_id: &str, generation: u64) -> PtyAppLiveness {
     )
 }
 
+pub(crate) fn for_observation(
+    id: &str,
+    generation: u64,
+    observation: Option<(&WslLivenessSnapshot, Duration)>,
+) -> PtyAppLiveness {
+    match observation {
+        Some((snapshot, age)) => decide(snapshot, age, id, generation),
+        None => liveness(id, generation),
+    }
+}
+
 /// Freshness policy, split out so the asymmetry is testable without a clock.
 pub fn decide(
     snapshot: &WslLivenessSnapshot,
@@ -174,16 +184,16 @@ pub fn forget(terminal_id: &str) {
     }
 }
 
-fn publish_selected(snapshot: WslLivenessSnapshot, selected: &HashSet<String>) {
+fn publish_selected(snapshot: &WslLivenessSnapshot, selected: &HashSet<String>) {
     if let Ok(mut guard) = CACHE.lock_or_err() {
         let now = Instant::now();
         for id in selected {
             guard.remove(id);
         }
-        for (id, (generation, app)) in snapshot.verdicts {
-            if selected.contains(&id) {
+        for (id, &(generation, app)) in &snapshot.verdicts {
+            if selected.contains(id) {
                 guard.insert(
-                    id,
+                    id.clone(),
                     CacheEntry {
                         taken_at: now,
                         generation,
@@ -235,8 +245,25 @@ pub fn refresh(state: &AppState) {
 
 #[cfg(windows)]
 pub(crate) fn refresh_selected(state: &AppState, selected: &HashSet<String>) {
+    observe_selected(state, selected);
+}
+
+/// Keep a checkpoint's own result even if a concurrent display refresh
+/// replaces the shared cache before provider I/O completes.
+#[cfg(windows)]
+pub(crate) fn observe_selected(
+    state: &AppState,
+    selected: &HashSet<String>,
+) -> WslLivenessSnapshot {
+    let snapshot = scan_selected(state, selected);
+    publish_selected(&snapshot, selected);
+    snapshot
+}
+
+#[cfg(windows)]
+fn scan_selected(state: &AppState, selected: &HashSet<String>) -> WslLivenessSnapshot {
     if selected.is_empty() {
-        return;
+        return WslLivenessSnapshot::default();
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
     static PASS: AtomicUsize = AtomicUsize::new(0);
@@ -253,27 +280,17 @@ pub(crate) fn refresh_selected(state: &AppState, selected: &HashSet<String>) {
             Ok(targets) => targets,
             Err(error) => {
                 tracing::warn!(%error, "WSL liveness target resolution failed");
-                return;
+                return WslLivenessSnapshot::default();
             }
         };
     if targets.targets.is_empty() {
-        publish_selected(WslLivenessSnapshot::default(), selected);
-        return;
+        return WslLivenessSnapshot::default();
     }
     if targets.lookup_failed {
         tracing::warn!("one or more WSL liveness targets could not resolve a distribution");
     }
 
-    // A verdict is only meaningful for the PTY generation it observed, so a pane
-    // whose handle is gone (closing, already torn down) is left out entirely.
-    let generations = match pty_generations(state) {
-        Ok(generations) => generations,
-        Err(error) => {
-            tracing::warn!(%error, "WSL liveness generation lookup failed");
-            return;
-        }
-    };
-
+    let generations = targets.generations;
     let mut by_distro: HashMap<String, Vec<String>> = HashMap::new();
     for (terminal_id, distro) in targets.targets {
         // A pane whose distribution cannot be resolved gets no verdict; the
@@ -303,13 +320,14 @@ pub(crate) fn refresh_selected(state: &AppState, selected: &HashSet<String>) {
             out_of_budget += 1;
             continue;
         };
+        let mut unverified = HashSet::new();
         let reading = match crate::wsl_probe::run_probe_script(
             &distro,
             &crate::wsl_probe::with_agent_role_probe(WSL_LIVENESS_PROBE),
             "laymux-wsl-liveness-probe",
             timeout,
         )
-        .and_then(|stdout| parse_probe_output(&stdout))
+        .and_then(|stdout| parse_owned_probe(&stdout, &targets.owners, &mut unverified))
         {
             Ok(reading) => reading,
             Err(error) => {
@@ -330,7 +348,7 @@ pub(crate) fn refresh_selected(state: &AppState, selected: &HashSet<String>) {
         }
         let (apps, ambiguous) = resolve_rows(reading.rows);
         for terminal_id in terminal_ids {
-            if ambiguous.contains(&terminal_id) {
+            if unverified.contains(&terminal_id) || ambiguous.contains(&terminal_id) {
                 continue;
             }
             let Some(generation) = generations.get(&terminal_id).copied() else {
@@ -346,7 +364,7 @@ pub(crate) fn refresh_selected(state: &AppState, selected: &HashSet<String>) {
             "WSL liveness pass ran out of budget; distributions left without a verdict"
         );
     }
-    publish_selected(snapshot, selected);
+    snapshot
 }
 
 /// Current PTY generation per terminal. Taken after `terminals` is released so
@@ -373,6 +391,28 @@ fn app_from_comm(name: &str) -> Option<&'static str> {
 /// (timeout kill, distribution shutting down) fails instead of publishing a
 /// partial guest view as an authoritative negative.
 pub fn parse_probe_output(output: &[u8]) -> Result<WslProbeReading, String> {
+    parse_rows(output, |_, _| true)
+}
+
+#[cfg(any(windows, test))]
+fn parse_owned_probe(
+    output: &[u8],
+    owners: &crate::wsl_probe::owner::Owners,
+    unverified: &mut HashSet<String>,
+) -> Result<WslProbeReading, String> {
+    parse_rows(output, |id, digest| match owners.owns(id, digest) {
+        Ok(owned) => owned,
+        Err(_) => {
+            unverified.insert(id.to_owned());
+            false
+        }
+    })
+}
+
+fn parse_rows(
+    output: &[u8],
+    mut include: impl FnMut(&str, &str) -> bool,
+) -> Result<WslProbeReading, String> {
     let text = std::str::from_utf8(output).map_err(|_| "WSL liveness output was not UTF-8")?;
     let lines: Vec<&str> = text.lines().collect();
     if lines.first().copied() != Some(PROBE_HEADER) || lines.last().copied() != Some(PROBE_END) {
@@ -385,14 +425,14 @@ pub fn parse_probe_output(output: &[u8]) -> Result<WslProbeReading, String> {
     {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields.as_slice() {
-            ["A", terminal_id, pid, name, depth] => {
+            ["A", terminal_id, pid, name, depth, owner] => {
                 let Some(app) = app_from_comm(name) else {
                     return Err("WSL liveness row named an unexpected process".into());
                 };
                 if terminal_id.is_empty() {
                     return Err("WSL liveness row had no terminal marker".into());
                 }
-                reading.rows.push(WslAgentRow {
+                let row = WslAgentRow {
                     terminal_id: (*terminal_id).to_string(),
                     pid: pid
                         .parse::<u32>()
@@ -403,7 +443,10 @@ pub fn parse_probe_output(output: &[u8]) -> Result<WslProbeReading, String> {
                     depth: depth
                         .parse::<u32>()
                         .map_err(|_| "WSL liveness row had an invalid depth".to_string())?,
-                });
+                };
+                if include(terminal_id, owner) {
+                    reading.rows.push(row);
+                }
             }
             ["U", pid, name] => {
                 if app_from_comm(name).is_none() {
@@ -419,6 +462,31 @@ pub fn parse_probe_output(output: &[u8]) -> Result<WslProbeReading, String> {
         }
     }
     Ok(reading)
+}
+
+/// A read-only diagnostic has no daemon metadata. Seed its synthetic PTYs
+/// from a separate observation, refusing to guess between distinct owners.
+#[cfg(all(windows, test))]
+pub(crate) fn diagnostic_owners(distro: &str) -> HashMap<String, String> {
+    let bytes = crate::wsl_probe::run_probe_script(
+        distro,
+        &crate::wsl_probe::with_agent_role_probe(WSL_LIVENESS_PROBE),
+        "laymux-wsl-liveness-probe",
+        crate::constants::WSL_LIVENESS_PROBE_TIMEOUT,
+    )
+    .unwrap();
+    let mut owners = HashMap::<String, String>::new();
+    parse_rows(&bytes, |id, digest| {
+        let seen = owners
+            .entry(id.to_string())
+            .or_insert_with(|| digest.to_string());
+        if seen != digest {
+            seen.clear();
+        }
+        false
+    })
+    .unwrap();
+    owners
 }
 
 /// Reduce rows to one app per pane: the shallowest process wins, so a Claude
@@ -599,9 +667,9 @@ mod tests {
     #[test]
     fn parses_bounded_probe_rows() {
         let output = concat!(
-            "LAYMUX_WSL_LIVENESS_PROBE_V1\n",
-            "A\tterminal-pane-a\t20\tclaude\t3\n",
-            "A\tterminal-pane-b\t40\tcodex\t3\n",
+            "LAYMUX_WSL_LIVENESS_PROBE_V2\n",
+            "A\tterminal-pane-a\t20\tclaude\t3\t\n",
+            "A\tterminal-pane-b\t40\tcodex\t3\t\n",
             "LAYMUX_WSL_LIVENESS_PROBE_END\n",
         );
         let reading = parse_probe_output(output.as_bytes()).unwrap();
@@ -617,8 +685,8 @@ mod tests {
     #[test]
     fn an_unattributable_agent_is_reported_so_coverage_can_be_refused() {
         let output = concat!(
-            "LAYMUX_WSL_LIVENESS_PROBE_V1\n",
-            "A\tterminal-pane-a\t20\tclaude\t3\n",
+            "LAYMUX_WSL_LIVENESS_PROBE_V2\n",
+            "A\tterminal-pane-a\t20\tclaude\t3\t\n",
             "U\t99\tcodex\n",
             "LAYMUX_WSL_LIVENESS_PROBE_END\n",
         );
@@ -629,25 +697,25 @@ mod tests {
 
     #[test]
     fn truncated_or_malformed_output_fails_closed() {
-        assert!(parse_probe_output(b"A\tterminal-pane-a\t20\tclaude\t3\n").is_err());
+        assert!(parse_probe_output(b"A\tterminal-pane-a\t20\tclaude\t3\t\n").is_err());
         assert!(parse_probe_output(
-            b"LAYMUX_WSL_LIVENESS_PROBE_V1\nA\tterminal-pane-a\t20\tclaude\t3\n"
+            b"LAYMUX_WSL_LIVENESS_PROBE_V2\nA\tterminal-pane-a\t20\tclaude\t3\t\n"
         )
         .is_err());
         assert!(parse_probe_output(
-            b"LAYMUX_WSL_LIVENESS_PROBE_V1\nA\tterminal-pane-a\t0\tclaude\t3\nLAYMUX_WSL_LIVENESS_PROBE_END\n"
+            b"LAYMUX_WSL_LIVENESS_PROBE_V2\nA\tterminal-pane-a\t0\tclaude\t3\t\nLAYMUX_WSL_LIVENESS_PROBE_END\n"
         )
         .is_err());
         assert!(parse_probe_output(
-            b"LAYMUX_WSL_LIVENESS_PROBE_V1\nA\tterminal-pane-a\t20\tbash\t3\nLAYMUX_WSL_LIVENESS_PROBE_END\n"
+            b"LAYMUX_WSL_LIVENESS_PROBE_V2\nA\tterminal-pane-a\t20\tbash\t3\t\nLAYMUX_WSL_LIVENESS_PROBE_END\n"
         )
         .is_err());
         assert!(parse_probe_output(
-            b"LAYMUX_WSL_LIVENESS_PROBE_V1\nU\t20\tbash\nLAYMUX_WSL_LIVENESS_PROBE_END\n"
+            b"LAYMUX_WSL_LIVENESS_PROBE_V2\nU\t20\tbash\nLAYMUX_WSL_LIVENESS_PROBE_END\n"
         )
         .is_err());
         assert!(parse_probe_output(
-            b"LAYMUX_WSL_LIVENESS_PROBE_V1\nU\t0\tclaude\nLAYMUX_WSL_LIVENESS_PROBE_END\n"
+            b"LAYMUX_WSL_LIVENESS_PROBE_V2\nU\t0\tclaude\nLAYMUX_WSL_LIVENESS_PROBE_END\n"
         )
         .is_err());
     }
@@ -719,5 +787,87 @@ mod tests {
         let (apps, ambiguous) = resolve_rows(rows);
         assert_eq!(apps.get("t"), Some(&"Claude"));
         assert!(ambiguous.is_empty());
+    }
+
+    #[test]
+    fn checkpoint_retains_its_own_guest_observation_during_a_display_refresh() {
+        let id = "wsl-test-concurrent-checkpoint";
+        let selected = HashSet::from([id.to_owned()]);
+        let empty = snapshot(&[(id, GEN, None)]);
+        let failed = WslLivenessSnapshot::default();
+        publish_selected(&empty, &selected);
+        publish_selected(&failed, &selected);
+        assert_eq!(liveness(id, GEN), PtyAppLiveness::Unknown);
+        assert_eq!(
+            for_observation(id, GEN, Some((&empty, Duration::ZERO))),
+            PtyAppLiveness::NoneAlive
+        );
+        assert_eq!(
+            for_observation(id, GEN + 1, Some((&empty, Duration::ZERO))),
+            PtyAppLiveness::Unknown
+        );
+        publish_selected(&empty, &selected);
+        assert_eq!(
+            for_observation(id, GEN, Some((&failed, Duration::ZERO))),
+            PtyAppLiveness::Unknown
+        );
+        forget(id);
+    }
+
+    #[test]
+    fn only_verified_owners_can_change_a_pane_liveness_verdict() {
+        use sha2::{Digest, Sha256};
+        let token = uuid::Uuid::new_v4().to_string();
+        let mut owners = crate::wsl_probe::owner::Owners::default();
+        for id in ["active", "empty", "missing", "invalid"] {
+            owners.register(id, &token);
+        }
+        let old = format!("{:x}", Sha256::digest("old"));
+        let current = format!("{:x}", Sha256::digest(&token));
+        let rows = format!(
+            "{PROBE_HEADER}\nA\tactive\t11\tclaude\t2\t{old}\nA\tactive\t13\tcodex\t4\t{current}\nA\tempty\t14\tgrok\t3\t{old}\nA\tmissing\t44\tcodex\t2\t\nA\tinvalid\t99\tclaude\t1\tbad\n{PROBE_END}\n"
+        );
+        let mut missing = HashSet::new();
+        let reading = parse_owned_probe(rows.as_bytes(), &owners, &mut missing).unwrap();
+        assert_eq!(
+            missing,
+            HashSet::from(["missing".to_owned(), "invalid".to_owned()])
+        );
+        assert_eq!(reading.rows.len(), 1);
+        assert_eq!(reading.rows[0].pid, 13);
+        assert!(!reading.unattributable_agent);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn owner_and_generation_cannot_come_from_different_ptys() {
+        use crate::terminal::{InitialExecutionHost, TerminalSession};
+        let state = AppState::new();
+        let id = "wsl-replaced";
+        let replace = |generation| {
+            let mut session = TerminalSession::new(id.into(), Default::default());
+            session.initial_execution_host = InitialExecutionHost::Wsl;
+            session.wsl_distro = Some("Ubuntu".into());
+            state.terminals.lock().unwrap().insert(id.into(), session);
+            state.pty_handles.lock().unwrap().insert(
+                id.into(),
+                crate::pty::PtyHandle::from_test_writer_for_generation(
+                    Box::new(std::io::sink()),
+                    generation,
+                )
+                .with_wsl_backed(true),
+            );
+        };
+        replace(GEN);
+        let targets =
+            crate::wsl_probe::wsl_terminal_targets(&state, Instant::now() + Duration::from_secs(1))
+                .unwrap();
+        replace(GEN + 1);
+        let captured = targets.generations[id];
+        assert_eq!(captured, GEN);
+        let observed = snapshot(&[(id, captured, None)]);
+        assert_eq!(
+            decide(&observed, Duration::ZERO, id, GEN + 1),
+            PtyAppLiveness::Unknown
+        );
     }
 }

@@ -96,6 +96,10 @@ pub struct TerminalSession {
     /// PTY incarnation marker; never restored from persisted session data.
     #[serde(skip)]
     pub(crate) agent_hook_token: String,
+    /// Read-only live tests can observe the fingerprint, never the token.
+    #[cfg(all(windows, test))]
+    #[serde(skip)]
+    pub(crate) diagnostic_wsl_owner: Option<String>,
     #[serde(skip)]
     pub(crate) agent_hook: Option<laymux_agent_hook::runtime::HookEvent>,
     #[serde(skip)]
@@ -165,6 +169,8 @@ impl TerminalSession {
     pub fn new(id: String, config: TerminalConfig) -> Self {
         Self {
             agent_hook_token: uuid::Uuid::new_v4().to_string(),
+            #[cfg(all(windows, test))]
+            diagnostic_wsl_owner: None,
             display_context: None,
             agent_hook: None,
             codex_hook_title: Default::default(),
