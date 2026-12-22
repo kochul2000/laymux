@@ -48,6 +48,7 @@ impl CodexSessionStore {
         &self,
         pid: u32,
         max_age_hours: Option<u64>,
+        display: bool,
     ) -> Result<SelectionProbe, String> {
         let Some(logs_path) =
             latest_versioned_db_checked(&self.sqlite_home, CODEX_SQLITE_LOG_PREFIX)?
@@ -56,7 +57,9 @@ impl CodexSessionStore {
         };
         let mut connection = open_read_only_checked(&logs_path)?;
         let logs = connection.transaction().map_err(|e| e.to_string())?;
-        let Some((process_uuid, first_log_id)) = find_process_uuid_checked(&logs, pid)? else {
+        let Some((process_uuid, first_log_id)) =
+            find_process_uuid_checked(&logs, pid, display.then_some(logs_path.as_path()))?
+        else {
             return Ok(SelectionProbe::Missing);
         };
         let rows = read_lifecycle_rows(&logs, &process_uuid, first_log_id)?;

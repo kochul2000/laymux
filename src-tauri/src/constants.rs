@@ -134,6 +134,8 @@ pub const CODEX_SQLITE_LOG_PREFIX: &str = "logs_";
 pub const CODEX_SQLITE_STATE_PREFIX: &str = "state_";
 /// Do not wait through shutdown when Codex has an SQLite writer lock.
 pub const CODEX_SQLITE_BUSY_TIMEOUT: u64 = 100;
+pub const CODEX_LOG_FLOOR_CAPACITY: usize = 64;
+pub const CODEX_LOG_FLOOR_TTL: Duration = Duration::from_secs(30);
 /// Upper bound for each Windows→WSL metadata probe used during session save.
 /// A shared guest run (ADR-0335) gets exactly this as its own timeout.
 pub const WSL_AGENT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);

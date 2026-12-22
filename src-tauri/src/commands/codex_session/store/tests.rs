@@ -35,7 +35,9 @@ fn native_and_guest_selection_vetoes_survive_task_probe_projection() {
         let store = CodexSessionStore::new(temp.path().into(), temp.path().into());
         assert!(
             matches!(
-                store.probe_selection_for_pid_checked(101, None).unwrap(),
+                store
+                    .probe_selection_for_pid_checked(101, None, false)
+                    .unwrap(),
                 SelectionProbe::Blocked
             ),
             "native {mode}"
