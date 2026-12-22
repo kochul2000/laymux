@@ -88,15 +88,29 @@ impl TerminalOutputBuffer {
             return Ok(String::new());
         }
 
-        let bytes: Vec<u8> = inner.buffer.iter().copied().collect();
-        let text = String::from_utf8_lossy(&bytes);
-        let lines: Vec<&str> = text.lines().collect();
+        // str::lines는 마지막 LF 뒤의 빈 줄을 세지 않는다. LF는 UTF-8
+        // 멀티바이트 문자 안에 없으므로 디코딩 전에 필요한 범위를 찾을 수 있다.
+        let start = inner
+            .buffer
+            .iter()
+            .enumerate()
+            .rev()
+            .skip(1)
+            .filter(|(_, byte)| **byte == b'\n')
+            .nth(n - 1)
+            .map_or(0, |(i, _)| i + 1);
+        let bytes: Vec<u8> = inner.buffer.range(start..).copied().collect();
+        drop(inner);
 
-        if lines.len() <= n {
-            Ok(lines.join("\n"))
-        } else {
-            Ok(lines[lines.len() - n..].join("\n"))
+        let text = String::from_utf8_lossy(&bytes);
+        let mut output = String::with_capacity(text.len());
+        for (index, line) in text.lines().enumerate() {
+            if index > 0 {
+                output.push('\n');
+            }
+            output.push_str(line);
         }
+        Ok(output)
     }
 
     pub fn recent_bytes(&self, n: usize) -> Result<Vec<u8>, AppError> {
@@ -273,6 +287,15 @@ fn push_sequenced_inner(
                 "terminal output append would evict unacknowledged bytes at sequence {protected_start_seq}"
             )));
         }
+    }
+
+    // 작은 출력은 VecDeque의 기본 증가 방식을 유지한다. 마지막 확장에서
+    // 두 배로 늘리면 보관할 수 없는 영역까지 남으므로 상한까지만 예약한다.
+    let capacity = inner.buffer.capacity();
+    if new_len.min(inner.max_size) > capacity && capacity.saturating_mul(2) > inner.max_size {
+        inner
+            .buffer
+            .reserve_exact(inner.max_size - inner.buffer.len());
     }
 
     inner.last_output_at = Some(Instant::now());

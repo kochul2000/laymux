@@ -98,6 +98,50 @@ fn default_uses_the_lossless_desktop_retention_bound() {
 }
 
 #[test]
+fn incremental_pty_writes_do_not_double_storage_beyond_the_retention_bound() {
+    let ring = TerminalOutputBuffer::default();
+    let chunk = [b'x'; crate::pty::PTY_READ_BUFFER_BYTES];
+    let bound = TERMINAL_OUTPUT_RING_MAX_BYTES;
+    assert!(ring.lock_inner().unwrap().buffer.capacity() < bound);
+    for part in (0..bound).step_by(chunk.len()) {
+        let len = (bound - part).min(chunk.len());
+        ring.push_sequenced_protected(&chunk[..len], 0).unwrap();
+    }
+    assert_eq!(ring.len().unwrap(), bound);
+    assert_eq!(ring.lock_inner().unwrap().buffer.capacity(), bound);
+
+    let tail = vec![b'y'; chunk.len()];
+    assert!(ring.push_sequenced_protected(&tail, 0).is_err());
+    ring.push_sequenced_protected(&tail, tail.len() as u64)
+        .unwrap();
+    assert_eq!(ring.start_seq().unwrap(), tail.len() as u64);
+    assert_eq!(ring.recent_bytes(tail.len()).unwrap(), tail);
+    assert_eq!(ring.lock_inner().unwrap().buffer.capacity(), bound);
+}
+
+#[test]
+fn recent_lines_matches_full_decode_after_wrap_and_partial_utf8() {
+    let data = "이전\n한글\r\n\n끝\r\r\nabc\n\n".as_bytes();
+    for end in 1..=data.len() {
+        for bound in 0..=data.len() {
+            let mut ring = TerminalOutputBuffer::new(bound);
+            for chunk in data[..end].chunks(3) {
+                ring.push(chunk);
+            }
+            let decoded = String::from_utf8_lossy(&data[end.saturating_sub(bound)..end]);
+            let lines: Vec<_> = decoded.lines().collect();
+            for count in [0, 1, 2, 3, 4, usize::MAX] {
+                assert_eq!(
+                    ring.recent_lines(count).unwrap(),
+                    lines[lines.len().saturating_sub(count)..].join("\n"),
+                    "end={end} bound={bound} count={count}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn multiple_pushes_accumulate() {
     let mut buf = TerminalOutputBuffer::new(1024);
     buf.push(b"aaa");
