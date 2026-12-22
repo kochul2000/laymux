@@ -63,13 +63,13 @@ laymux_is_agent_helper() {
 laymux_read_environment() {
   unset terminal_id hook_token home codex_home grok_home
   env_lines=$(LC_ALL=C tr '\000\n' '\n\001' < "$1/environ" 2>/dev/null) || return 1
-  while IFS='=' read -r key value; do
-    case "$key" in
-      LX_TERMINAL_ID) [ "${terminal_id+x}" = x ] || terminal_id=$value ;;
-      LX_AGENT_HOOK_TOKEN) [ "${hook_token+x}" = x ] || hook_token=$value ;;
-      HOME) [ "${home+x}" = x ] || home=$value ;;
-      CODEX_HOME) [ "${codex_home+x}" = x ] || codex_home=$value ;;
-      GROK_HOME) [ "${grok_home+x}" = x ] || grok_home=$value ;;
+  while IFS= read -r entry; do
+    case "$entry" in
+      LX_TERMINAL_ID=*) [ "${terminal_id+x}" = x ] || terminal_id=${entry#*=} ;;
+      LX_AGENT_HOOK_TOKEN=*) [ "${hook_token+x}" = x ] || hook_token=${entry#*=} ;;
+      HOME=*) [ "${home+x}" = x ] || home=${entry#*=} ;;
+      CODEX_HOME=*) [ "${codex_home+x}" = x ] || codex_home=${entry#*=} ;;
+      GROK_HOME=*) [ "${grok_home+x}" = x ] || grok_home=${entry#*=} ;;
     esac
   done <<EOF
 $env_lines
@@ -83,7 +83,9 @@ EOF
 laymux_owner_digest() {
   owner=
   case "$hook_token" in
-    *[!0-9a-f-]*) return 0 ;;
+    # The shape below fixes four separators. Reject any extra hyphen
+    # (including one in a ? position) and any non-lowercase-hex digit.
+    *-*-*-*-*-*|*[!0123456789abcdef-]*) return 0 ;;
     ????????-????-4???-[89ab]???-????????????) ;;
     *) return 0 ;;
   esac

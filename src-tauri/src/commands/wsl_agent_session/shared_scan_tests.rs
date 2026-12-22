@@ -4,12 +4,13 @@ use super::*;
 use crate::pty::PtyHandle;
 use std::sync::{Arc, Barrier, Condvar, Mutex};
 
+const TOKEN: &str = "d3eaab64-4dc4-4913-b814-50bc62ad29a4";
 const PANES: [&str; 3] = ["terminal-claude", "terminal-codex", "terminal-grok"];
 
 /// Ubuntu hosts a Claude pane and a Codex pane; Debian hosts a Grok pane.
 fn guest_output(distro: &str) -> Vec<u8> {
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest("fixture"));
+    let digest = format!("{:x}", Sha256::digest(TOKEN));
     let output = if distro == "Ubuntu" {
         concat!(
             "LAYMUX_WSL_AGENT_PROBE_V4\n",
@@ -81,10 +82,12 @@ fn state_with_panes() -> AppState {
 fn targets() -> WslTerminalTargets {
     let mut owners = Owners::default();
     for pane in PANES {
-        owners.register(pane, "fixture");
+        owners.register(pane, TOKEN);
     }
     WslTerminalTargets {
         owners,
+        #[cfg(windows)]
+        generations: PANES.into_iter().map(|id| (id.to_string(), 1)).collect(),
         targets: vec![
             ("terminal-claude".into(), Some("Ubuntu".into())),
             ("terminal-codex".into(), Some("Ubuntu".into())),
@@ -325,7 +328,7 @@ fn current_pty_wins_over_an_older_agent_with_the_same_pane_marker() {
     use sha2::{Digest, Sha256};
     let state = state_with_panes();
     let id = "terminal-codex";
-    let current = format!("{:x}", Sha256::digest("fixture"));
+    let current = format!("{:x}", Sha256::digest(TOKEN));
     let old = format!("{:x}", Sha256::digest("old-pty"));
     let rows = format!(
         "{PROBE_HEADER}\nP\t{id}\t4\t1\tcodex\t/old\t\t\t0\t{old}\nP\t{id}\t3\t1\tcodex\t/current\t\t\t0\t{current}\n{PROBE_END}\n"
@@ -346,7 +349,7 @@ fn current_pty_wins_over_an_older_agent_with_the_same_pane_marker() {
 #[test]
 fn missing_proof_and_real_ties_do_not_select_a_conversation() {
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest("fixture"));
+    let digest = format!("{:x}", Sha256::digest(TOKEN));
     let id = "terminal-codex";
     for (second, failed) in [("", true), ("invalid", true), (digest.as_str(), false)] {
         let state = state_with_panes();

@@ -9,10 +9,15 @@ impl Owners {
     #[cfg(any(windows, test))]
     pub(crate) fn register(&mut self, id: &str, token: &str) {
         use sha2::{Digest, Sha256};
-        let digest = if token.is_empty() {
-            String::new()
-        } else {
+        let valid = uuid::Uuid::parse_str(token).is_ok_and(|id| {
+            id.get_version_num() == 4
+                && id.get_variant() == uuid::Variant::RFC4122
+                && id.hyphenated().to_string() == token
+        });
+        let digest = if valid {
             format!("{:x}", Sha256::digest(token))
+        } else {
+            String::new()
         };
         self.0.insert(id.to_owned(), digest);
     }
@@ -48,3 +53,23 @@ impl Owners {
 
 #[derive(Debug)]
 pub(crate) struct Unverified;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_malformed_host_token_cannot_rule_out_a_guest() {
+        for invalid in [
+            "",
+            "0000000--0000-4000-8000-000000000000",
+            "00000000-0000-4000-8000-000000000000=",
+            "00000000-0000-4000-8000-00000000000A",
+            "00000000-0000-4000-0000-000000000000",
+            "00000000-0000-1000-8000-000000000000",
+        ] {
+            let mut owners = Owners::default();
+            owners.register("pane", invalid);
+            assert!(owners.owns("pane", &"a".repeat(64)).is_err());
+        }
+    }
+}

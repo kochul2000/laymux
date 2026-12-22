@@ -1,6 +1,6 @@
 # 0408. WSL 세션과 셸 상태를 현재 PTY에 귀속한다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
 - Source: 사용자 보고(WSL 창의 반복적인 세션 저장 실패), [세션 영속](../architecture/data-flow.md), [ADR-0364](0364-graceful-terminal-close-before-pty-hangup.md)
 - 관계: [ADR-0120](0120-wsl-agent-session-attribution.md)과 [ADR-0134](0134-wsl-guest-interactive-app-liveness.md)의 창 식별 조건을 확장한다. [ADR-0335](0335-shared-wsl-guest-observations.md)의 관측 시점과 [ADR-0396](0396-partial-session-checkpoints.md)의 종료 조건은 유지한다.

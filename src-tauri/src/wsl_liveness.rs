@@ -290,16 +290,7 @@ fn scan_selected(state: &AppState, selected: &HashSet<String>) -> WslLivenessSna
         tracing::warn!("one or more WSL liveness targets could not resolve a distribution");
     }
 
-    // A verdict is only meaningful for the PTY generation it observed, so a pane
-    // whose handle is gone (closing, already torn down) is left out entirely.
-    let generations = match pty_generations(state) {
-        Ok(generations) => generations,
-        Err(error) => {
-            tracing::warn!(%error, "WSL liveness generation lookup failed");
-            return WslLivenessSnapshot::default();
-        }
-    };
-
+    let generations = targets.generations;
     let mut by_distro: HashMap<String, Vec<String>> = HashMap::new();
     for (terminal_id, distro) in targets.targets {
         // A pane whose distribution cannot be resolved gets no verdict; the
@@ -797,6 +788,7 @@ mod tests {
         assert_eq!(apps.get("t"), Some(&"Claude"));
         assert!(ambiguous.is_empty());
     }
+
     #[test]
     fn checkpoint_retains_its_own_guest_observation_during_a_display_refresh() {
         let id = "wsl-test-concurrent-checkpoint";
@@ -825,12 +817,13 @@ mod tests {
     #[test]
     fn only_verified_owners_can_change_a_pane_liveness_verdict() {
         use sha2::{Digest, Sha256};
+        let token = uuid::Uuid::new_v4().to_string();
         let mut owners = crate::wsl_probe::owner::Owners::default();
         for id in ["active", "empty", "missing", "invalid"] {
-            owners.register(id, "current");
+            owners.register(id, &token);
         }
         let old = format!("{:x}", Sha256::digest("old"));
-        let current = format!("{:x}", Sha256::digest("current"));
+        let current = format!("{:x}", Sha256::digest(&token));
         let rows = format!(
             "{PROBE_HEADER}\nA\tactive\t11\tclaude\t2\t{old}\nA\tactive\t13\tcodex\t4\t{current}\nA\tempty\t14\tgrok\t3\t{old}\nA\tmissing\t44\tcodex\t2\t\nA\tinvalid\t99\tclaude\t1\tbad\n{PROBE_END}\n"
         );
@@ -843,5 +836,38 @@ mod tests {
         assert_eq!(reading.rows.len(), 1);
         assert_eq!(reading.rows[0].pid, 13);
         assert!(!reading.unattributable_agent);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn owner_and_generation_cannot_come_from_different_ptys() {
+        use crate::terminal::{InitialExecutionHost, TerminalSession};
+        let state = AppState::new();
+        let id = "wsl-replaced";
+        let replace = |generation| {
+            let mut session = TerminalSession::new(id.into(), Default::default());
+            session.initial_execution_host = InitialExecutionHost::Wsl;
+            session.wsl_distro = Some("Ubuntu".into());
+            state.terminals.lock().unwrap().insert(id.into(), session);
+            state.pty_handles.lock().unwrap().insert(
+                id.into(),
+                crate::pty::PtyHandle::from_test_writer_for_generation(
+                    Box::new(std::io::sink()),
+                    generation,
+                )
+                .with_wsl_backed(true),
+            );
+        };
+        replace(GEN);
+        let targets =
+            crate::wsl_probe::wsl_terminal_targets(&state, Instant::now() + Duration::from_secs(1))
+                .unwrap();
+        replace(GEN + 1);
+        let captured = targets.generations[id];
+        assert_eq!(captured, GEN);
+        let observed = snapshot(&[(id, captured, None)]);
+        assert_eq!(
+            decide(&observed, Duration::ZERO, id, GEN + 1),
+            PtyAppLiveness::Unknown
+        );
     }
 }

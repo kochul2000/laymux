@@ -333,3 +333,22 @@ test('같은 pane의 다른 PTY는 토큰 원문 없이 구별하고 환경 값�
     assert.notEqual(owner(22), owner(20));
   }
 });
+
+test('잘못된 토큰은 다른 PTY의 소유 증거가 되지 않는다', () => {
+  const invalid = [
+    '0000000--0000-4000-8000-000000000000',
+    '00000000-0000-4000-8000-000000000000=',
+    '00000000-0000-4000-8000-000000000000==',
+    '00000000-0000-4000-8000-00000000000A',
+    '00000000-0000-4000-0000-000000000000',
+    '00000000-0000-1000-8000-000000000000',
+  ];
+  const entries = [
+    ...ancestorFixtures(),
+    ...invalid.map((token, i) => ({ ...processFixture(40 + i, 11, 'codex'), token })),
+  ];
+  for (const kind of ['attribution', 'liveness']) {
+    const rows = runProbe(kind, entries);
+    invalid.forEach((_, i) => assert.equal(rows.find((row) => Number(row[2]) === 40 + i).at(-1), ''));
+  }
+});

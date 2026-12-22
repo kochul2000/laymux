@@ -45,6 +45,9 @@ pub(crate) fn with_agent_role_probe(script: &str) -> String {
 pub struct WslTerminalTargets {
     pub targets: Vec<(String, Option<String>)>,
     pub(crate) owners: owner::Owners,
+    /// Bound to the same terminal snapshot as owners; never re-read after I/O.
+    #[cfg(windows)]
+    pub(crate) generations: std::collections::HashMap<String, u64>,
     /// At least one WSL-backed pane could not be assigned a trustworthy distro.
     pub lookup_failed: bool,
 }
@@ -96,6 +99,19 @@ pub(crate) fn wsl_terminal_targets_scoped(
         owners.register_session(terminal_id, session);
         targets.push((terminal_id.clone(), distro));
     }
+    // Lock order: terminals, then pty_handles. A replacement must not let
+    // the previous token label the new generation as an empty shell.
+    let generations = {
+        let handles = state.pty_handles.lock_or_err()?;
+        targets
+            .iter()
+            .filter_map(|(id, _)| {
+                handles
+                    .get(id)
+                    .map(|handle| (id.clone(), handle.terminal_generation()))
+            })
+            .collect()
+    };
     drop(terminals);
 
     if !unresolved_default.is_empty() {
@@ -110,6 +126,7 @@ pub(crate) fn wsl_terminal_targets_scoped(
     Ok(WslTerminalTargets {
         targets,
         owners,
+        generations,
         lookup_failed,
     })
 }
