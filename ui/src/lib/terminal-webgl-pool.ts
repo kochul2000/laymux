@@ -4,6 +4,8 @@ import { monotonicNow } from "./terminal-view-runtime";
 
 // ADR-0398, ADR-0402. 4개씩 세 화면을 유지하는 보수적 초기 정책. 기기 한계와는 별개다.
 const MAX_ADDONS = 12;
+// ADR-0407. 짧은 왕복은 재사용하되 장시간 숨은 그리기 버퍼는 반납한다.
+const HIDDEN_RELEASE_MS = 30_000;
 // 포커스가 잠깐 지나갈 때에는 다른 전경 터미널을 DOM으로 전환하지 않는다.
 const FOCUS_HOLD_MS = 150;
 // WebView2에서 동시 컨텍스트 생성으로 GPU 프로세스가 종료되는 것을 막는다.
@@ -13,12 +15,13 @@ interface Entry {
   terminal: Terminal;
   focusedSince?: number;
   hiddenSince?: number;
+  releaseTimer?: ReturnType<typeof setTimeout>;
   addon?: WebglAddon;
   retired: boolean;
 }
 
 // xterm.open(host)가 추가한 루트 바로 위가 ResizeObserver의 관찰 대상이다.
-// 배정 직전에만 읽어 관찰 콜백과 워크스페이스 전환 사이의 경합을 막는다.
+// 배정·회수 직전에 읽어 관찰 콜백과 워크스페이스 전환 사이의 경합을 막는다.
 function hostVisible(entry: Entry) {
   const rect = entry.terminal.element?.parentElement?.getBoundingClientRect();
   return rect && rect.width > 0 && rect.height > 0;
@@ -72,12 +75,29 @@ export class TerminalWebglPool {
       setVisible: (visible: boolean) => {
         if (entry.retired || visible === (entry.hiddenSince === undefined)) return;
         entry.hiddenSince = visible ? undefined : monotonicNow();
+        if (visible) this.cancelRelease(entry);
+        else if (entry.addon) this.deferRelease(entry, entry.addon);
         if (visible && !entry.addon) this.waiting.add(entry);
         else this.waiting.delete(entry);
         this.schedule();
       },
       dispose: () => this.retire(entry),
     };
+  }
+
+  private cancelRelease(entry: Entry) {
+    clearTimeout(entry.releaseTimer);
+    entry.releaseTimer = undefined;
+  }
+
+  private deferRelease(entry: Entry, addon: WebglAddon) {
+    entry.releaseTimer = setTimeout(() => {
+      if (entry.addon !== addon || entry.hiddenSince === undefined) return;
+      // 관측 전에 잠시 보였다가 다시 숨으면 ResizeObserver가 생략될 수 있다.
+      if (hostVisible(entry)) return this.deferRelease(entry, addon);
+      this.detach(entry);
+      this.schedule();
+    }, HIDDEN_RELEASE_MS);
   }
 
   private retire(entry: Entry) {
@@ -91,6 +111,7 @@ export class TerminalWebglPool {
   private detach(entry: Entry) {
     const addon = entry.addon;
     if (!addon) return;
+    this.cancelRelease(entry);
     entry.addon = undefined;
     this.owners.delete(entry);
     try {

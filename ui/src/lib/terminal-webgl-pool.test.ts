@@ -159,7 +159,7 @@ describe("터미널 WebGL 할당", () => {
     expect(neighbor.addon().dispose).not.toHaveBeenCalled();
   });
 
-  it("압력이 있을 때만 실제 숨김 순서로 회수하고 같은 터미널에 다시 부착한다", () => {
+  it("유예 중 압력이 있으면 실제 숨김 순서로 회수하고 같은 터미널에 다시 부착한다", () => {
     const pool = new TerminalWebglPool(2);
     const newer = register(pool);
     const older = register(pool);
@@ -182,6 +182,84 @@ describe("터미널 WebGL 할당", () => {
     vi.mocked(oldAddon.onContextLoss).mock.calls[0][0]();
     expect(older.addon().dispose).not.toHaveBeenCalled();
     expect(oldAddon.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("수요가 없어도 연속 30초 숨은 소유자만 회수하고 복귀하면 다시 배정한다", () => {
+    const pool = new TerminalWebglPool();
+    const owner = register(pool, true);
+    const neighbor = register(pool);
+    vi.runAllTimers();
+    const first = owner.addon();
+    owner.setVisible(false);
+    vi.advanceTimersByTime(29_999);
+    owner.setVisible(true);
+    vi.advanceTimersByTime(1);
+    expect(first.dispose).not.toHaveBeenCalled();
+    owner.setVisible(false);
+    vi.advanceTimersByTime(29_999);
+    expect(first.dispose).not.toHaveBeenCalled();
+    owner.setVisible(false);
+    vi.advanceTimersByTime(1);
+    expect(first.dispose).toHaveBeenCalledOnce();
+    expect(neighbor.addon().dispose).not.toHaveBeenCalled();
+    expect(owner.load).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    owner.setVisible(true);
+    vi.advanceTimersByTime(0);
+    expect(owner.load).toHaveBeenCalledTimes(2);
+    vi.mocked(first.onContextLoss).mock.calls[0][0]();
+    expect(owner.addon().dispose).not.toHaveBeenCalled();
+  });
+
+  it("숨은 소유자의 조기 회수·폐기는 지연 예약을 남기지 않는다", () => {
+    const pool = new TerminalWebglPool(1);
+    const owner = register(pool);
+    vi.runAllTimers();
+    owner.setVisible(false);
+    expect(vi.getTimerCount()).toBe(1);
+    const next = register(pool);
+    vi.advanceTimersByTime(150);
+    expect(owner.addon().dispose).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    next.setVisible(false);
+    next.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(next.addon().dispose).toHaveBeenCalledOnce();
+  });
+
+  it("유예 만료 순간 관측보다 먼저 돌아온 호스트는 보호한다", () => {
+    const pool = new TerminalWebglPool();
+    const host = document.createElement("div");
+    const element = host.appendChild(document.createElement("div"));
+    vi.spyOn(host, "getBoundingClientRect").mockReturnValue({ width: 800, height: 600 } as DOMRect);
+    const terminal = { loadAddon: vi.fn<(addon: WebglAddon) => void>(), element };
+    const owner = pool.register(terminal as unknown as Terminal, false);
+    vi.runAllTimers();
+    owner.setVisible(false);
+    vi.advanceTimersByTime(30_000);
+    expect(terminal.loadAddon.mock.calls[0][0].dispose).not.toHaveBeenCalled();
+    owner.setVisible(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("만료 때 잠깐 보인 호스트가 표시 알림 없이 다시 숨으면 다음 유예에 회수한다", () => {
+    const pool = new TerminalWebglPool();
+    const host = document.createElement("div");
+    const element = host.appendChild(document.createElement("div"));
+    const rect = vi
+      .spyOn(host, "getBoundingClientRect")
+      .mockReturnValue({ width: 800, height: 600 } as DOMRect);
+    const terminal = { loadAddon: vi.fn<(addon: WebglAddon) => void>(), element };
+    const owner = pool.register(terminal as unknown as Terminal, false);
+    vi.runAllTimers();
+    owner.setVisible(false);
+    vi.advanceTimersByTime(30_000);
+    const addon = terminal.loadAddon.mock.calls[0][0];
+    expect(addon.dispose).not.toHaveBeenCalled();
+    rect.mockReturnValue({ width: 0, height: 0 } as DOMRect);
+    vi.advanceTimersByTime(30_000);
+    expect(addon.dispose).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("생성 간격 안에 스택이 돌아오거나 대기자가 숨으면 교체하지 않는다", () => {
