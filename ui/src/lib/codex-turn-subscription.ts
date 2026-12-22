@@ -145,6 +145,7 @@ export function subscribeCodexTurnStates(): () => void {
           if (snapshot.submittedInput) correctTerminalInputFromAgent(id, snapshot.submittedInput);
           if (
             !current.outputActive &&
+            current.task?.observation === "confirmed" &&
             (current.task?.state === "idle" || current.task?.state === "ended")
           )
             unchanged++;
@@ -233,6 +234,7 @@ export function subscribeCodexTurnStates(): () => void {
         (current.lastUserInputAt !== old.lastUserInputAt ||
           current.lastInputSubmissionAt !== old.lastInputSubmissionAt ||
           (!old.outputActive && current.outputActive) ||
+          (old.task?.observation !== "stale" && current.task?.observation === "stale") ||
           (current.agentHook !== old.agentHook &&
             (current.agentHook?.task.state === "running" ||
               current.agentHook?.task.state === "waiting")))

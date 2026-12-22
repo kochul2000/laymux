@@ -3,6 +3,7 @@ import { getCodexTurnStates, type CodexTurnSnapshot } from "./tauri-api";
 import { subscribeTerminalTasks } from "./terminal-task-subscription";
 import { observeTaskInput } from "./terminal-task-observers";
 import { subscribeCodexTurnStates } from "./codex-turn-subscription";
+import { useSettingsStore } from "@/stores/settings-store";
 import { useTerminalStore } from "@/stores/terminal-store";
 import { useNotificationStore } from "@/stores/notification-store";
 import { isTerminalWorking } from "./terminal-working";
@@ -477,6 +478,40 @@ describe("유휴 Codex 재조회", () => {
     result(snapshot("completed", "b"));
     await tick();
     expect(instance().task?.state).toBe("ended");
+  });
+  it("다른 턴의 종료 기록이 같아도 표시 중인 훅이 만료되면 즉시 1초 확인으로 복귀한다", async () => {
+    const { codex } = useSettingsStore.getState();
+    try {
+      useSettingsStore.setState({ codex: { ...codex, stateDetection: "hooks" } });
+      const store = useTerminalStore.getState();
+      store.updateInstanceInfo("pane", { generation: 1 });
+      store.observeAgentHook("pane", {
+        generation: 1,
+        provider: "codex",
+        sessionId: "session",
+        state: "ended",
+        taskId: "b",
+        turnId: "b",
+        result: null,
+        sequence: 1,
+        observedAtMs: Date.now() - 1,
+        verifiedAtMs: Date.now(),
+        configDir: "/tmp/hooks",
+        distro: null,
+      });
+      result(snapshot("completed", "a"));
+      stop = subscribeCodexTurnStates();
+      await vi.advanceTimersByTimeAsync(5999);
+      expect(instance().task).toMatchObject({ state: "ended", observation: "confirmed" });
+      const calls = vi.mocked(getCodexTurnStates).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(2);
+      expect(instance().task).toMatchObject({ state: "ended", observation: "stale" });
+      expect(getCodexTurnStates).toHaveBeenCalledTimes(calls + 1);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(getCodexTurnStates).toHaveBeenCalledTimes(calls + 7);
+    } finally {
+      useSettingsStore.setState({ codex });
+    }
   });
   it("진입 재확인과 관측 실패는 느린 조회를 해제한다", async () => {
     result(snapshot("idle"));
