@@ -3,12 +3,13 @@
  * Pane-controls-SHA256: d1150eb6ddb88c23
  * Sources: src-tauri/src/remote_server/assets/remote-app.{js,css} + ui/src/remote/{composer-editor,remote-icons}.js + ui/src/lib/{codex-transcript-wheel,keybinding-core}.ts + lucide package-lock identity
  * Rebuild: cd ui && npm run build:remote-page
- * Source-SHA256: remote-app.js=f155cc1a5723b77d remote-app.css=67140759f1a5d918 remote-icons.js=d8bee7b52bd3d58e file-kind-icon.ts=a3e373f576e5efe1 task-status-glyph.ts=8c6ea6558b531c94 codex-transcript-wheel.ts=4f150e0cb5135fb4 path-link-lines.ts=e944207081c0e3cd terminal-cell-map.ts=bf66a4a1cb60a6d6 composer-editor.js=54db0771cdc3cf3f remote-settings-mcp.js=403a39a1d92fbcc2 remote-settings-schema.json=185ef64b453795f9 remote-memo.js=24d5f63e3b2f5de7 remote-tool-swipe.js=4c5e813402758f46 remote-workspace-manager.js=61f01ef91fe66c27 remote-workspace-close-toasts.js=5ddd1cff0a5354f8 workspace-close-timing.ts=ce5f5c3c7922118c memo-document.ts=f3d254d2e96d83a4 keybinding-core.ts=551c8412d08574f2 lucide-package=bbc4b4624169dacd
+ * Source-SHA256: remote-app.js=0267ad141831cfd5 remote-app.css=67140759f1a5d918 remote-icons.js=d8bee7b52bd3d58e file-kind-icon.ts=a3e373f576e5efe1 task-status-glyph.ts=8c6ea6558b531c94 codex-transcript-wheel.ts=4f150e0cb5135fb4 path-link-lines.ts=e944207081c0e3cd terminal-cell-map.ts=bf66a4a1cb60a6d6 composer-editor.js=54db0771cdc3cf3f remote-settings-mcp.js=403a39a1d92fbcc2 remote-settings-schema.json=185ef64b453795f9 remote-memo.js=24d5f63e3b2f5de7 remote-tool-swipe.js=4c5e813402758f46 remote-workspace-manager.js=61f01ef91fe66c27 remote-workspace-close-toasts.js=5ddd1cff0a5354f8 workspace-close-timing.ts=ce5f5c3c7922118c memo-document.ts=f3d254d2e96d83a4 keybinding-core.ts=551c8412d08574f2 lucide-package=bbc4b4624169dacd
  * Keyboard-SHA256: 5d4e83bb9390f171
  * Resume-SHA256: remote/remote-agent-resume.ts=6a477f6ac8cb6f01 lib/agent-resume-link.ts=d66f54e007f5a999 lib/agent-command.ts=8ef3c73d346662c1 lib/pane-link.ts=356aa47479d81087 lib/pane-link-provider.ts=c7aae0671425e8aa remote/remote-pane-links.ts=a8683f2fbad575d4 lib/terminal-url.ts=1e5c8d38be7c4c5c
  * Worktrees-SHA256: remote/remote-worktrees.js=329e8876c034cf27 lib/worktree-presentation.ts=d102740436fa1476 lib/worktree-display.ts=4afa35c66de5134d
  * View-instance-SHA256: 75ab5a9f57eb974b
  * I18n-SHA256: remote/remote-i18n.js=d7b00c61883401f4 remote/remote-messages.json=c9b48010a37b72ab i18n/resolve-language.ts=fcb86a7ef2beca44 lib/lifecycle-progress.ts=aa720506f02b3013
+ * Github-ref-SHA256: 3ec6925f20530011
  * Path-link-detect-SHA256: 895a4907644464a6
  * Drift from the sources is caught by ui/src/remote/remote-page-bundle.test.ts
  */

@@ -112,6 +112,20 @@ describe("resolveLinkAtCell", () => {
     expect(url).toBe("https://github.com/owner/repo/issues/123");
   });
 
+  it.each([
+    ["see v3_fe#12", "https://github.com/owner/v3_fe/issues/12"],
+    ["see ABC/v3_fe#12", "https://github.com/ABC/v3_fe/issues/12"],
+  ])("%s 는 리포 이름을 클릭해도 해당 리포로 연다", (text, expected) => {
+    const url = resolveLinkAtCell({
+      lines: makeLines([text]),
+      clickedLineNumber: 1,
+      col: 5,
+      enableIndentedJoin: true,
+      repoBase: "https://github.com/owner/repo",
+    });
+    expect(url).toBe(expected);
+  });
+
   it("repoBase 가 없으면 #번호를 무시한다", () => {
     const url = resolveLinkAtCell({
       lines: makeLines(["see #123"]),

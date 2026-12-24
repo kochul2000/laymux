@@ -1,20 +1,21 @@
 import { describe, it, expect, vi } from "vitest";
-import { findPrTokens, createPrLinkProvider } from "./pr-link-provider";
+import { findGithubRefs } from "./github-ref";
+import { createPrLinkProvider } from "./pr-link-provider";
 import type { CellInfo } from "./terminal-cell-map";
 
-describe("findPrTokens", () => {
+describe("findGithubRefs", () => {
   it("detects a bare #number token", () => {
-    const result = findPrTokens("see #123 for details");
+    const result = findGithubRefs("see #123 for details");
     expect(result).toEqual([{ number: 123, startCol: 5, endCol: 8 }]);
   });
 
   it("detects a token at the start of the line", () => {
-    const result = findPrTokens("#42 opened");
+    const result = findGithubRefs("#42 opened");
     expect(result).toEqual([{ number: 42, startCol: 1, endCol: 3 }]);
   });
 
   it("detects multiple tokens on one line", () => {
-    const result = findPrTokens("#1 and #22 plus #333");
+    const result = findGithubRefs("#1 and #22 plus #333");
     expect(result).toEqual([
       { number: 1, startCol: 1, endCol: 2 },
       { number: 22, startCol: 8, endCol: 10 },
@@ -23,39 +24,35 @@ describe("findPrTokens", () => {
   });
 
   it("detects a token inside parentheses", () => {
-    const result = findPrTokens("Fixes (#7).");
+    const result = findGithubRefs("Fixes (#7).");
     expect(result).toEqual([{ number: 7, startCol: 8, endCol: 9 }]);
   });
 
   // -- false-positive avoidance --
 
   it("ignores a hex color like #fff", () => {
-    expect(findPrTokens("color: #fff;")).toEqual([]);
+    expect(findGithubRefs("color: #fff;")).toEqual([]);
   });
 
   it("ignores a hex color like #1a2b3c (letters mixed in)", () => {
     // #1a2b3c: digits followed by a letter — \b after digits fails, no clean token.
-    expect(findPrTokens("#1a2b3c")).toEqual([]);
+    expect(findGithubRefs("#1a2b3c")).toEqual([]);
   });
 
   it("ignores a version anchor like v1.2#3 (word char before #)", () => {
-    expect(findPrTokens("v1.2#3")).toEqual([]);
-  });
-
-  it("ignores #number glued to a preceding word (abc#12)", () => {
-    expect(findPrTokens("abc#12")).toEqual([]);
+    expect(findGithubRefs("v1.2#3")).toEqual([]);
   });
 
   it("ignores a lone hash with no digits", () => {
-    expect(findPrTokens("# heading")).toEqual([]);
+    expect(findGithubRefs("# heading")).toEqual([]);
   });
 
   it("returns empty for text without any token", () => {
-    expect(findPrTokens("nothing to see here")).toEqual([]);
+    expect(findGithubRefs("nothing to see here")).toEqual([]);
   });
 
   it("handles a token after a hard-wrap padded line (trailing spaces)", () => {
-    const result = findPrTokens("PR #99 merged            ");
+    const result = findGithubRefs("PR #99 merged            ");
     expect(result).toEqual([{ number: 99, startCol: 4, endCol: 6 }]);
   });
 });
@@ -123,7 +120,42 @@ describe("createPrLinkProvider", () => {
     // 재검사할 셀 범위를 호출부가 알아야 한다.
     const event = { clientX: 1, clientY: 2 } as MouseEvent;
     links[0].activate(event);
-    expect(onClick).toHaveBeenCalledWith(123, event, links[0].range);
+    expect(onClick).toHaveBeenCalledWith(
+      "https://github.com/owner/repo/issues/123",
+      event,
+      links[0].range,
+    );
+  });
+
+  it("links the whole repo#number token to the sibling repo", () => {
+    const onClick = vi.fn();
+    const provider = createPrLinkProvider(
+      makeTerminal("see v3_fe#12") as never,
+      onClick,
+      () => "https://github.com/owner/repo",
+    );
+    const callback = vi.fn();
+    provider.provideLinks(1, callback);
+    const [link] = callback.mock.calls[0][0];
+    expect(link.text).toBe("v3_fe#12");
+    expect(link.range).toEqual({ start: { x: 5, y: 1 }, end: { x: 12, y: 1 } });
+    link.activate();
+    expect(onClick).toHaveBeenCalledWith(
+      "https://github.com/owner/v3_fe/issues/12",
+      undefined,
+      link.range,
+    );
+  });
+
+  it("does not open a link after the pane leaves the GitHub repo", () => {
+    let base: string | null = "https://github.com/owner/repo";
+    const onClick = vi.fn();
+    const provider = createPrLinkProvider(makeTerminal("#12") as never, onClick, () => base);
+    const callback = vi.fn();
+    provider.provideLinks(1, callback);
+    base = null;
+    callback.mock.calls[0][0][0].activate();
+    expect(onClick).not.toHaveBeenCalled();
   });
 
   it("returns undefined when the line has no token", () => {
@@ -168,6 +200,10 @@ describe("createPrLinkProvider", () => {
       end: { x: 7, y: 1 },
     });
     links[0].activate();
-    expect(onClick).toHaveBeenCalledWith(123, undefined, links[0].range);
+    expect(onClick).toHaveBeenCalledWith(
+      "https://github.com/owner/repo/issues/123",
+      undefined,
+      links[0].range,
+    );
   });
 });
