@@ -136,10 +136,11 @@ const snapshotText = [
   `OSC: \x1b]8;;${oscUrl}\x07open\x1b]8;;\x07`,
   "Unsafe: \x1b]8;;javascript:alert(document.domain)\x07blocked\x1b]8;;\x07",
   "Issue: #123",
-  "Ignored: abc#12 #fff v1.2#3",
+  "Ignored: a@c#12 #fff v1.2#3",
   "Wide: 가 #45",
   "Words: alpha bravo omega",
   "Spaces: alpha   omega",
+  "Refs: v3_fe#67 ABC/v3_fe#89",
   "",
 ].join("\r\n");
 
@@ -174,7 +175,7 @@ async function installRemoteMocks(context: BrowserContext) {
   await context.route("https://links.example/**", (route) =>
     route.fulfill({ contentType: "text/html; charset=utf-8", body: "<!doctype html>" }),
   );
-  await context.route("https://github.com/owner/repo/issues/**", (route) =>
+  await context.route("https://github.com/*/*/issues/**", (route) =>
     route.fulfill({ contentType: "text/html; charset=utf-8", body: "<!doctype html>" }),
   );
   await context.route("http://remote.test/remote/**", async (route) => {
@@ -403,14 +404,16 @@ test("Remote xterm opens URL and GitHub issue/PR links in safe new tabs", async 
   // `가` occupies two xterm cells, so `#45` starts three cells after the
   // ASCII prefix (wide lead + trailing cell + separating space).
   await openCellInSafeTab("Wide: ".length + 3, 6, `${repoBase}/issues/45`);
+  await openCellInSafeTab("Refs: ".length, 9, "https://github.com/owner/v3_fe/issues/67");
+  await openCellInSafeTab("Refs: v3_fe#67 ".length, 9, "https://github.com/ABC/v3_fe/issues/89");
 
   // OSC 8 text is controlled by terminal output. Non-web schemes must not gain
   // script execution or local-file navigation through the Remote browser.
   const pageCount = context.pages().length;
   await clickCell("Unsafe: ".length, 3);
-  await clickCell("Ignored: abc".length, 5);
-  await clickCell("Ignored: abc#12 ".length, 5);
-  await clickCell("Ignored: abc#12 #fff v1.2".length, 5);
+  await clickCell("Ignored: a@c".length, 5);
+  await clickCell("Ignored: a@c#12 ".length, 5);
+  await clickCell("Ignored: a@c#12 #fff v1.2".length, 5);
   await page.waitForTimeout(100);
   expect(context.pages()).toHaveLength(pageCount);
 });
@@ -478,7 +481,7 @@ test.describe("Android wrapper URL activation", () => {
     // The wrapper must keep the same scheme gate, and must never fall back to a
     // new tab or a navigation of the Remote document itself.
     await tapCell("Unsafe: ".length, 3);
-    await tapCell("Ignored: abc".length, 5);
+    await tapCell("Ignored: a@c".length, 5);
     await page.waitForTimeout(200);
     expect(await openedUrls()).toEqual([plainUrl, oscUrl, `${repoBase}/issues/123`]);
     expect(context.pages()).toHaveLength(pageCount);
@@ -556,10 +559,11 @@ function registerTouchUrlTests(platform: string) {
     await openCellFromTouchTap("Plain: https://".length, 0, plainUrl);
     await openCellFromTouchTap("OSC: ".length, 2, oscUrl);
     await openCellFromTouchTap("Issue: ".length, 4, `${repoBase}/issues/123`);
+    await openCellFromTouchTap("Refs: ".length, 9, "https://github.com/owner/v3_fe/issues/67");
 
     const pageCount = context.pages().length;
     await tapCell("Unsafe: ".length, 3);
-    await tapCell("Ignored: abc".length, 5);
+    await tapCell("Ignored: a@c".length, 5);
     await page.waitForTimeout(200);
     expect(context.pages()).toHaveLength(pageCount);
   });

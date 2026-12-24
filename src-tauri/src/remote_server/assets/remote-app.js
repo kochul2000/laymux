@@ -17,6 +17,7 @@ import { createRemoteAgentResumeLinkProvider, installAgentResumeUnderlines } fro
 import { createPaneLinkProvider, installPaneLinkUnderlines } from "../../../../ui/src/lib/pane-link-provider.ts";
 import { remotePaneLinkDependencies } from "../../../../ui/src/remote/remote-pane-links.ts";
 import { isShellOwnedCombo, keybindingMatchesEvent, resolveKeybindingFrom } from "../../../../ui/src/lib/keybinding-core.ts";
+import { findGithubRefsInRow, githubRefUrl } from "../../../../ui/src/lib/github-ref.ts";
 import { getPaneInstanceId } from "../../../../ui/src/lib/view-instance-id.ts";
 import { readPathLinkSelection, readPathLinkLines, mapPathLinkParts, movePathLinkCapture, pathLinkPartsCurrent, pathLinkForegroundRanges, pathLinkLineSignature, readPathLinkLineAt, PATH_LINK_CONTEXT_ROWS } from "../../../../ui/src/lib/path-link-lines.ts";
 import {
@@ -5377,27 +5378,6 @@ import {
         oauthRelayCloseButton.addEventListener("click", closeOauthRelayModal);
         // --- end OAuth loopback relay ---------------------------------------
 
-        // Equivalent to desktop's `(?<!\w)#(\d+)\b`, without regex
-        // lookbehind so older iOS WebKit can parse the Remote page.
-        const REMOTE_PR_TOKEN_RE = /(^|[^\w])#(\d+)\b/g;
-
-        function findRemotePrTokens(text) {
-          const matches = [];
-          REMOTE_PR_TOKEN_RE.lastIndex = 0;
-          let match;
-          while ((match = REMOTE_PR_TOKEN_RE.exec(text)) !== null) {
-            const number = Number.parseInt(match[2], 10);
-            if (!Number.isSafeInteger(number)) continue;
-            const startOffset = match.index + match[1].length;
-            matches.push({
-              number,
-              startOffset,
-              endOffset: startOffset + match[2].length,
-            });
-          }
-          return matches;
-        }
-
         function reconstructRemoteLinkLine(line) {
           let text = "";
           const columns = [];
@@ -5431,9 +5411,16 @@ import {
                 return;
               }
               const { text, columns } = reconstructRemoteLinkLine(line);
-              const links = findRemotePrTokens(text).flatMap((match) => {
-                const startX = columns[match.startOffset];
-                const endX = columns[match.endOffset];
+              const nextLine = term.buffer.active.getLine(bufferLineNumber);
+              const links = findGithubRefsInRow(
+                text,
+                line.isWrapped
+                  ? reconstructRemoteLinkLine(term.buffer.active.getLine(bufferLineNumber - 2)).text
+                  : "",
+                nextLine?.isWrapped ? reconstructRemoteLinkLine(nextLine).text : "",
+              ).flatMap((match) => {
+                const startX = columns[match.startCol - 1];
+                const endX = columns[match.endCol - 1];
                 if (startX === undefined || endX === undefined) return [];
                 const range = {
                   start: { x: startX, y: bufferLineNumber },
@@ -5441,14 +5428,14 @@ import {
                 };
                 return [{
                   range,
-                  text: `#${match.number}`,
+                  text: text.slice(match.startCol - 1, match.endCol),
                   activate: (event) => {
                     if (
                       repoRevision !== githubRepoRequestRevision ||
                       activeGithubRepoBase !== repoBase
                     ) return;
                     // ADR-0224: an issue token is a URL link — same gate.
-                    activateRemoteUrlLink(`${repoBase}/issues/${match.number}`, event, range);
+                    activateRemoteUrlLink(githubRefUrl(repoBase, match), event, range);
                   },
                 }];
               });

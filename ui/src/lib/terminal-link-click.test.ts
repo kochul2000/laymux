@@ -112,6 +112,36 @@ describe("resolveLinkAtCell", () => {
     expect(url).toBe("https://github.com/owner/repo/issues/123");
   });
 
+  it.each([
+    ["see v3_fe#12", "https://github.com/owner/v3_fe/issues/12"],
+    ["see ABC/v3_fe#12", "https://github.com/ABC/v3_fe/issues/12"],
+  ])("%s 는 리포 이름을 클릭해도 해당 리포로 연다", (text, expected) => {
+    const url = resolveLinkAtCell({
+      lines: makeLines([text]),
+      clickedLineNumber: 1,
+      col: 5,
+      enableIndentedJoin: true,
+      repoBase: "https://github.com/owner/repo",
+    });
+    expect(url).toBe(expected);
+  });
+
+  it("와이드 문자 뒤에서도 클릭한 셀의 참조를 연다", () => {
+    // 가나다라(8셀) + 공백 → a/x#1 은 10~14열, b/y#2 는 16~20열
+    const open = (col: number) =>
+      resolveLinkAtCell({
+        lines: makeLines(["가나다라 a/x#1 b/y#2"]),
+        clickedLineNumber: 1,
+        col,
+        enableIndentedJoin: true,
+        repoBase: "https://github.com/owner/repo",
+      });
+    expect(open(9)).toBeNull();
+    expect(open(10)).toBe("https://github.com/a/x/issues/1");
+    expect(open(14)).toBe("https://github.com/a/x/issues/1");
+    expect(open(16)).toBe("https://github.com/b/y/issues/2");
+  });
+
   it("repoBase 가 없으면 #번호를 무시한다", () => {
     const url = resolveLinkAtCell({
       lines: makeLines(["see #123"]),

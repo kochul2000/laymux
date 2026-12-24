@@ -1580,7 +1580,8 @@ export function TerminalView({
       }),
     );
 
-    // Issue #439: bare `#123` issue/PR references. Claude Code prints these as
+    // Issue #439: `#123` issue/PR references, plus `repo#123` for sibling repos
+    // and `owner/repo#123` (ADR-0410). Claude Code prints these as
     // plain text (Codex wraps them in OSC 8, so xterm makes those clickable
     // natively). Detect the pattern and open the pane's GitHub repo at
     // `/issues/{n}` — GitHub redirects issues↔pulls by number, so both work.
@@ -1589,10 +1590,7 @@ export function TerminalView({
     terminal.registerLinkProvider(
       createPrLinkProvider(
         terminal,
-        (n, event, range) => {
-          const base = repoBaseRef.current;
-          if (base) activateUrlLink(`${base}/issues/${n}`, event, range);
-        },
+        (url, event, range) => activateUrlLink(url, event, range),
         () => repoBaseRef.current,
       ),
     );
