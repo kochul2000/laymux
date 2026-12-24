@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findGithubRefs, githubRefUrl } from "./github-ref";
+import { findGithubRefs, findGithubRefsInRow, githubRefUrl } from "./github-ref";
 
 const BASE = "https://github.com/kochul2000/laymux";
 const urls = (text: string) => findGithubRefs(text).map((ref) => githubRefUrl(BASE, ref));
@@ -41,6 +41,18 @@ describe("findGithubRefs", () => {
     expect(urls("see...#12")).toEqual([`${BASE}/issues/12`]);
   });
 
+  it("does not read the previous reference as part of the next one", () => {
+    const sibling = (repo: string, n: number) =>
+      `https://github.com/kochul2000/${repo}/issues/${n}`;
+    expect(urls("v3_fe#12/v3_be#34")).toEqual([sibling("v3_fe", 12), sibling("v3_be", 34)]);
+    expect(urls("PR#12/PR#13")).toEqual([`${BASE}/issues/12`, `${BASE}/issues/13`]);
+    expect(urls("#12/issue#13")).toEqual([`${BASE}/issues/12`, `${BASE}/issues/13`]);
+    expect(urls("a#1-b#2")).toEqual([sibling("a", 1), sibling("b", 2)]);
+    expect(urls("a#1/ABC/b#2")).toEqual([sibling("a", 1), "https://github.com/ABC/b/issues/2"]);
+    expect(urls("&#39;")).toEqual([`${BASE}/issues/39`]);
+    expect(urls("&amp#39;")).toEqual([]);
+  });
+
   it("accepts names up to GitHub's length limits only", () => {
     expect(urls(`${"a".repeat(100)}#1`)).toHaveLength(1);
     expect(urls(`${"a".repeat(101)}#1`)).toEqual([]);
@@ -65,9 +77,31 @@ describe("findGithubRefs", () => {
     "bad-/repo#1",
     "a--b/repo#1",
     "a.b/repo#1",
+    "localhost:3000/page#12", // a port is not an owner
+    "$HOME/repo#1",
+    "%20repo#1",
     "v3_fe#12ab",
     "v3_fe#0",
   ])("rejects %s", (text) => {
     expect(findGithubRefs(text)).toEqual([]);
+  });
+});
+
+describe("findGithubRefsInRow", () => {
+  it.each([
+    ["see ABC/", "v3_fe#12 ok"],
+    ["see v3_", "fe#12 ok"],
+    ["see v3_fe", "#12 ok"],
+    ["see v3_fe#1", "2 ok"],
+  ])("makes no link on either row when a wrap cuts %s|%s", (first, second) => {
+    expect(findGithubRefsInRow(first, "", second)).toEqual([]);
+    expect(findGithubRefsInRow(second, first)).toEqual([]);
+  });
+
+  it("keeps whole references next to a wrap, in row columns", () => {
+    expect(findGithubRefsInRow("a#1 b#2", "words ", " more")).toEqual([
+      { number: 1, repo: "a", startCol: 1, endCol: 3 },
+      { number: 2, repo: "b", startCol: 5, endCol: 7 },
+    ]);
   });
 });

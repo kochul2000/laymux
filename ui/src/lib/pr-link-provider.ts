@@ -16,7 +16,7 @@
  */
 
 import type { Terminal, ILinkProvider, ILink } from "@xterm/xterm";
-import { findGithubRefs, githubRefUrl } from "./github-ref";
+import { findGithubRefsInRow, githubRefUrl } from "./github-ref";
 import { reconstructLine, readLineCells } from "./terminal-cell-map";
 
 /**
@@ -57,7 +57,14 @@ export function createPrLinkProvider(
       // Reconstruct text + offset→cell-column map in one pass so wide chars
       // (CJK/emoji) don't shift the underline/hit area (#441).
       const { text, columns, endColumns } = reconstructLine(readLineCells(bufLine));
-      const matches = findGithubRefs(text);
+      const nextLine = terminal.buffer.active.getLine(bufferLineNumber);
+      const wrappedText = (line: typeof nextLine) =>
+        line ? reconstructLine(readLineCells(line)).text : "";
+      const matches = findGithubRefsInRow(
+        text,
+        bufLine.isWrapped ? wrappedText(terminal.buffer.active.getLine(bufferLineNumber - 2)) : "",
+        nextLine?.isWrapped ? wrappedText(nextLine) : "",
+      );
       if (matches.length === 0) {
         callback(undefined);
         return;

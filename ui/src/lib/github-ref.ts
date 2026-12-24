@@ -25,7 +25,7 @@ const WORD_CHAR_RE = /\w/;
 /** Characters that can belong to an `owner/repo` qualifier. */
 const QUALIFIER_CHAR_RE = /[\w./-]/;
 /** A qualifier glued to one of these is only part of a longer word. */
-const GLUED_BEFORE_RE = /[\p{L}\p{N}@+\\]/u;
+const GLUED_BEFORE_RE = /[\p{L}\p{N}@+\\#$%&]/u;
 
 const REPO_NAME_RE = /^[\w.-]{1,100}$/;
 const RESERVED_REPO_NAME_RE = /^\.{1,2}$|\.(?:git|wiki)$/i;
@@ -45,8 +45,12 @@ function isRepoName(name: string): boolean {
 /** Find every issue/PR reference in a single line of terminal text. */
 export function findGithubRefs(text: string): GithubRef[] {
   const refs: GithubRef[] = [];
+  let previousEnd = 0;
   for (const match of text.matchAll(NUMBER_RE)) {
     const hash = match.index;
+    // `a#1/b#2` lists two references: never read past the previous one.
+    const floor = previousEnd;
+    previousEnd = hash + match[0].length;
     const number = Number.parseInt(match[1], 10);
     if (!Number.isSafeInteger(number) || number === 0) continue;
     const endCol = hash + match[0].length;
@@ -59,13 +63,15 @@ export function findGithubRefs(text: string): GithubRef[] {
 
     let start = hash;
     while (
-      start > 0 &&
+      start > floor &&
       hash - start <= MAX_QUALIFIER_LENGTH &&
       QUALIFIER_CHAR_RE.test(text[start - 1])
     ) {
       start -= 1;
     }
-    if (start > 0 && GLUED_BEFORE_RE.test(text[start - 1])) continue;
+    if (floor > 0 && start === floor) {
+      while (/[/.-]/.test(text[start])) start += 1;
+    } else if (start > 0 && GLUED_BEFORE_RE.test(text[start - 1])) continue;
 
     const segments = text.slice(start, hash).split("/");
     if (segments.length === 1) {
@@ -74,12 +80,35 @@ export function findGithubRefs(text: string): GithubRef[] {
       else if (isRepoName(repo)) refs.push({ number, repo, startCol: start + 1, endCol });
     } else if (segments.length === 2) {
       const [owner, repo] = segments;
+      // `localhost:3000/page#1` is a port, not an owner.
+      if (text[start - 1] === ":" && /^\d+$/.test(owner)) continue;
       if (OWNER_NAME_RE.test(owner) && isRepoName(repo)) {
         refs.push({ number, owner, repo, startCol: start + 1, endCol });
       }
     }
   }
   return refs;
+}
+
+/**
+ * Find the references that lie entirely on one buffer row.
+ *
+ * A soft wrap can cut `ABC/v3_fe#12` anywhere, and the remainder often still
+ * looks like a different, valid reference. The neighbouring rows are therefore
+ * read as context, and a reference that crosses the row edge yields no link.
+ *
+ * @param before - Text of the previous row when this row continues it.
+ * @param after - Text of the next row when it continues this row.
+ */
+export function findGithubRefsInRow(text: string, before = "", after = ""): GithubRef[] {
+  if (!text.includes("#")) return [];
+  return findGithubRefs(before + text + after)
+    .map((ref) => ({
+      ...ref,
+      startCol: ref.startCol - before.length,
+      endCol: ref.endCol - before.length,
+    }))
+    .filter((ref) => ref.startCol >= 1 && ref.endCol <= text.length);
 }
 
 /**

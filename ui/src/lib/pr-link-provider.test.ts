@@ -147,6 +147,22 @@ describe("createPrLinkProvider", () => {
     );
   });
 
+  it("makes no link from a reference cut by a soft wrap", () => {
+    const rows = ["see ABC/", "v3_fe#12"].map((text, y) => ({
+      ...makeTerminal(text).buffer.active.getLine(0),
+      isWrapped: y === 1,
+    }));
+    const terminal = { buffer: { active: { getLine: (y: number) => rows[y] } } };
+    const provider = createPrLinkProvider(
+      terminal as never,
+      vi.fn(),
+      () => "https://github.com/owner/repo",
+    );
+    const callback = vi.fn();
+    provider.provideLinks(2, callback);
+    expect(callback).toHaveBeenCalledWith(undefined);
+  });
+
   it("does not open a link after the pane leaves the GitHub repo", () => {
     let base: string | null = "https://github.com/owner/repo";
     const onClick = vi.fn();

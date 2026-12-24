@@ -17,7 +17,7 @@ import { createRemoteAgentResumeLinkProvider, installAgentResumeUnderlines } fro
 import { createPaneLinkProvider, installPaneLinkUnderlines } from "../../../../ui/src/lib/pane-link-provider.ts";
 import { remotePaneLinkDependencies } from "../../../../ui/src/remote/remote-pane-links.ts";
 import { isShellOwnedCombo, keybindingMatchesEvent, resolveKeybindingFrom } from "../../../../ui/src/lib/keybinding-core.ts";
-import { findGithubRefs, githubRefUrl } from "../../../../ui/src/lib/github-ref.ts";
+import { findGithubRefsInRow, githubRefUrl } from "../../../../ui/src/lib/github-ref.ts";
 import { getPaneInstanceId } from "../../../../ui/src/lib/view-instance-id.ts";
 import { readPathLinkSelection, readPathLinkLines, mapPathLinkParts, movePathLinkCapture, pathLinkPartsCurrent, pathLinkForegroundRanges, pathLinkLineSignature, readPathLinkLineAt, PATH_LINK_CONTEXT_ROWS } from "../../../../ui/src/lib/path-link-lines.ts";
 import {
@@ -5411,7 +5411,14 @@ import {
                 return;
               }
               const { text, columns } = reconstructRemoteLinkLine(line);
-              const links = findGithubRefs(text).flatMap((match) => {
+              const nextLine = term.buffer.active.getLine(bufferLineNumber);
+              const links = findGithubRefsInRow(
+                text,
+                line.isWrapped
+                  ? reconstructRemoteLinkLine(term.buffer.active.getLine(bufferLineNumber - 2)).text
+                  : "",
+                nextLine?.isWrapped ? reconstructRemoteLinkLine(nextLine).text : "",
+              ).flatMap((match) => {
                 const startX = columns[match.startCol - 1];
                 const endX = columns[match.endCol - 1];
                 if (startX === undefined || endX === undefined) return [];

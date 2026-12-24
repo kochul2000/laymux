@@ -126,6 +126,22 @@ describe("resolveLinkAtCell", () => {
     expect(url).toBe(expected);
   });
 
+  it("와이드 문자 뒤에서도 클릭한 셀의 참조를 연다", () => {
+    // 가나다라(8셀) + 공백 → a/x#1 은 10~14열, b/y#2 는 16~20열
+    const open = (col: number) =>
+      resolveLinkAtCell({
+        lines: makeLines(["가나다라 a/x#1 b/y#2"]),
+        clickedLineNumber: 1,
+        col,
+        enableIndentedJoin: true,
+        repoBase: "https://github.com/owner/repo",
+      });
+    expect(open(9)).toBeNull();
+    expect(open(10)).toBe("https://github.com/a/x/issues/1");
+    expect(open(14)).toBe("https://github.com/a/x/issues/1");
+    expect(open(16)).toBe("https://github.com/b/y/issues/2");
+  });
+
   it("repoBase 가 없으면 #번호를 무시한다", () => {
     const url = resolveLinkAtCell({
       lines: makeLines(["see #123"]),
