@@ -112,6 +112,34 @@ let runPasses = 0;
 let attributionSkip: AbortController | undefined;
 
 /**
+ * 포기한 쓰기가 나중에 도착했고 그 뒤로 같은 대상을 다시 쓰지 않았으면 true (ADR-0411).
+ * 늦게 도착한 옛 쓰기는 그 사이에 성공한 쓰기를 덮는다. 저장된 내용이 최신이라고 믿고
+ * 쓰기를 건너뛰는 판단(설정 변경 없음, 커밋 재사용)을 다음 쓰기까지 막는다.
+ */
+const staleWrite = { settings: false, session: false };
+
+/** 쓰기 한 건을 기한 안에서 기다린다. 포기한 쓰기가 끝내 도착하면 그 대상을 다시 쓰게 한다. */
+function sendWrite<T>(target: keyof typeof staleWrite, write: () => Promise<T>): Promise<T> {
+  let sent: Promise<T> | undefined;
+  return callStage(target, () => {
+    // 지금 보내는 쓰기는 이미 도착한 옛 쓰기보다 나중에 반영된다.
+    staleWrite[target] = false;
+    sent = write();
+    return sent;
+  }).catch((error: unknown) => {
+    if (error instanceof CheckpointStageTimeoutError && sent) {
+      const landed = () => {
+        staleWrite[target] = true;
+        if (target === "settings") resetSessionConfiguration();
+        else lastCommittedCheckpoint = undefined;
+      };
+      void sent.then(landed, landed);
+    }
+    throw error;
+  });
+}
+
+/**
  * 데몬 인계 저장. 프로세스가 재시작을 넘어 살아 있으므로 귀속을 다시 확인하지 않고
  * 레이아웃과 CWD만 맞춘다 (ADR-0403).
  */
@@ -154,6 +182,8 @@ export function _resetClosingDown(): void {
   pendingOptions = {};
   runPasses = 0;
   attributionSkip = undefined;
+  staleWrite.settings = false;
+  staleWrite.session = false;
   frontendMutationRevision = 0;
   displayMutationRevision = 0;
   lastCommittedCheckpoint = undefined;
@@ -285,13 +315,14 @@ async function persistSessionCore(
   options.closeReport?.(checkpointDetail({ action: partial ? "partial" : "write" }));
   options.updateActivity?.(partial ? "partial" : "write");
   if (configurationNeedsSave(checkpoint.settings)) {
-    await callStage("settings", () => saveSettings(checkpoint.settings));
-    seedSessionConfiguration(checkpoint.settings);
+    await sendWrite("settings", () => saveSettings(checkpoint.settings));
+    // 그 사이 옛 쓰기가 도착했으면 파일 내용을 알 수 없다. 다음 저장이 다시 쓴다.
+    if (!staleWrite.settings) seedSessionConfiguration(checkpoint.settings);
   }
   // saveLocalSession captures display synchronously. Animation after this point
   // prevents reuse but must not make close/update wait for titles to go quiet.
   const capturedDisplayRevision = displayMutationRevision;
-  const durable = await callStage("session", () =>
+  const durable = await sendWrite("session", () =>
     saveLocalSession(
       checkpoint.settings,
       checkpoint.coverage,
@@ -426,7 +457,8 @@ async function runCheckpointCoordinator(): Promise<SessionCheckpointCommit> {
       lastCommittedCheckpoint = undefined;
       throw new PartialCheckpointError([...failures].join("\n"));
     }
-    lastCommittedCheckpoint = commit;
+    // 이 실행의 쓰기 뒤에 옛 쓰기가 도착했으면 DB가 이 커밋과 다를 수 있다. 재사용하지 않는다.
+    lastCommittedCheckpoint = staleWrite.session ? undefined : commit;
     return commit;
   } finally {
     // 마지막 판정과 같은 동기 구간에서 비운다. 그 사이에 합류할 틈이 없어야 끝난 실행의

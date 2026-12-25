@@ -96,7 +96,7 @@ import {
   _resetClosingDown,
   truncateFromEnd,
 } from "./persist-session";
-import { CHECKPOINT_STAGE_TIMEOUT_MS } from "./checkpoint-deadline";
+import { CHECKPOINT_STAGE_TIMEOUT_MS, CHECKPOINT_UNANSWERED_HOLD_MS } from "./checkpoint-deadline";
 import {
   saveSettings as saveUserSettings,
   saveTerminalOutputCache,
@@ -2698,6 +2698,98 @@ describe("유한 대기", () => {
     await vi.advanceTimersByTimeAsync(0);
     const handoff = await flushSessionCheckpoint(daemonUpdate);
     expect(handoff.checkpointCommitId).toBeGreaterThan(old.checkpointCommitId);
+  });
+
+  it("포기한 세션 저장이 다시 보낸 저장보다 늦게 도착하면 인계는 그 사이의 커밋을 재사용하지 않는다", async () => {
+    await flushSessionCheckpoint();
+    const answer = slowSessionSave();
+    const stuck = flushSessionCheckpoint({ reason: "watchdog" });
+    const failure = expect(stuck).rejects.toThrow('stage "session"');
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+
+    // 보류가 끝나 다시 보낸 저장은 성공하고, 변경이 없는 인계는 그 커밋을 재사용한다.
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_UNANSWERED_HOLD_MS);
+    const resent = await flushSessionCheckpoint({ reason: "watchdog" });
+    expect((await flushSessionCheckpoint(daemonUpdate)).checkpointCommitId).toBe(
+      resent.checkpointCommitId,
+    );
+
+    // 옛 저장이 이제야 DB에 도착해 다시 보낸 저장을 덮었다. 재사용하면 옛 내용으로 재시작한다.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    const handoff = await flushSessionCheckpoint(daemonUpdate);
+    expect(handoff.checkpointCommitId).toBeGreaterThan(resent.checkpointCommitId);
+    // 다시 쓴 뒤에는 재사용한다.
+    expect((await flushSessionCheckpoint(daemonUpdate)).checkpointCommitId).toBe(
+      handoff.checkpointCommitId,
+    );
+  });
+
+  it("포기한 설정 저장이 다시 보낸 저장보다 늦게 도착하면 다음 저장이 설정을 다시 쓴다", async () => {
+    await flushSessionCheckpoint();
+    useSettingsStore.setState({ language: "en" });
+    let answer!: () => void;
+    vi.mocked(saveUserSettings).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const stuck = flushSessionCheckpoint({ reason: "mutation" });
+    const failure = expect(stuck).rejects.toThrow('stage "settings"');
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_UNANSWERED_HOLD_MS);
+    await flushSessionCheckpoint({ reason: "mutation" });
+    const written = vi.mocked(saveUserSettings).mock.calls.length;
+    // 설정이 그대로면 다시 쓰지 않는다.
+    await flushSessionCheckpoint({ reason: "mutation" });
+    expect(saveUserSettings).toHaveBeenCalledTimes(written);
+
+    // 옛 설정이 이제야 파일에 도착했다. 설정을 다시 바꾸지 않아도 다음 저장이 바로잡는다.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    await flushSessionCheckpoint({ reason: "mutation" });
+    expect(saveUserSettings).toHaveBeenCalledTimes(written + 1);
+    await flushSessionCheckpoint({ reason: "mutation" });
+    expect(saveUserSettings).toHaveBeenCalledTimes(written + 1);
+  });
+
+  it("끊긴 귀속 조회가 응답하기 전의 확정 저장은 조회를 겹쳐 보내지 않고 실패하며 응답한 뒤에는 조회한다", async () => {
+    await flushSessionCheckpoint();
+    vi.mocked(getTerminalSessionAttributions).mockClear();
+    let answer!: () => void;
+    vi.mocked(getTerminalSessionAttributions).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({});
+        }),
+    );
+    markSessionCheckpointMutation();
+    const hint = flushSessionCheckpoint({ reason: "completion" });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushSessionCheckpoint(daemonUpdate);
+    await hint;
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(1);
+
+    const eviction = {
+      reason: "eviction",
+      requireConclusive: true,
+      terminalIds: ["terminal-x"],
+    } as const;
+    const refused = expect(flushSessionCheckpoint(eviction)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refused;
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(1);
+
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    const retried = flushSessionCheckpoint(eviction).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await retried;
+    expect(vi.mocked(getTerminalSessionAttributions).mock.calls.length).toBeGreaterThan(1);
   });
 
   it("앞선 귀속 조회가 아직 응답하지 않았으면 다음 저장은 조회를 겹쳐 보내지 않고 바로 저하 저장한다", async () => {

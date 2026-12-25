@@ -744,6 +744,57 @@ describe("요청 기한", () => {
     expect(setPreparingUpdate).toHaveBeenLastCalledWith(true);
   });
 
+  it("네이티브 상태가 준비 중이면 만료된 요청은 차단을 풀지 않고 네이티브 상태가 푼다", async () => {
+    vi.mocked(flushSessionCheckpoint).mockReturnValueOnce(new Promise(() => {}));
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    const status = vi.mocked(onAppUpdateStatusChanged).mock.calls[0][0];
+    // 실제 업데이트에서는 요청보다 준비 상태가 먼저 도착한다.
+    status({ operation: "preparing" } as AppUpdateStatus);
+    nativeListener?.({ requestId: 13, ...handoffRequest });
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+      13,
+      undefined,
+      "frontend session checkpoint timed out after 35s at checkpoint",
+    );
+    expect(setPreparingUpdate).toHaveBeenLastCalledWith(true);
+    // 실패 응답을 받은 네이티브가 준비를 끝내며 일반 저장의 차단을 푼다.
+    status({ operation: "idle" } as AppUpdateStatus);
+    expect(setPreparingUpdate).toHaveBeenLastCalledWith(false);
+  });
+
+  it("겹친 업데이트 요청 하나가 만료돼도 다른 요청이 응답하기 전에는 차단을 풀지 않는다", async () => {
+    vi.mocked(flushSessionCheckpoint)
+      .mockReturnValueOnce(new Promise(() => {}))
+      .mockReturnValueOnce(new Promise(() => {}));
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({ requestId: 14, ...handoffRequest });
+    await vi.advanceTimersByTimeAsync(10_000);
+    nativeListener?.({ requestId: 15, ...handoffRequest });
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledOnce();
+    expect(vi.mocked(acknowledgeSessionCheckpoint).mock.calls[0][0]).toBe(14);
+    expect(setPreparingUpdate).toHaveBeenLastCalledWith(true);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vi.mocked(acknowledgeSessionCheckpoint).mock.calls[1][0]).toBe(15);
+    expect(setPreparingUpdate).toHaveBeenLastCalledWith(false);
+  });
+
+  it("성공 응답을 Rust가 받지 않으면 차단을 푼다", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(acknowledgeSessionCheckpoint).mockRejectedValueOnce(
+      new Error("unknown session checkpoint request"),
+    );
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({ requestId: 16, ...handoffRequest });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(16, 17);
+    // 설치로 이어지지 않는 준비가 일반 저장을 계속 막으면 안 된다.
+    expect(setPreparingUpdate).toHaveBeenLastCalledWith(false);
+    warn.mockRestore();
+  });
+
   it("표시 정보 저장이 끝나지 않으면 단계 이름으로 실패한다", async () => {
     vi.mocked(flushTerminalDisplayContexts).mockReturnValueOnce(new Promise(() => {}));
     renderHook(() => useSessionCheckpointLifecycle(true));

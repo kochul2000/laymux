@@ -4,7 +4,8 @@
 //! 초과가 반복돼도 어느 단계가 멈췄는지 알 방법이 없었다. 모든 업데이트 준비와
 //! 실패한 요청을 기록해 다음 실패는 추측이 아니라 기록으로 진단한다.
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,7 @@ use crate::constants::{
     CHECKPOINT_PREVIOUS_LOG,
 };
 use crate::error::AppError;
+use crate::lock_ext::MutexExt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +52,28 @@ pub(super) struct CheckpointDiagnostic {
     /// 동기 IPC가 멈춘 상태였다.
     #[serde(skip_serializing_if = "Option::is_none")]
     main_thread_responsive: Option<bool>,
+    /// 직전 기록 뒤로 같은 종류(요청 종류와 결과)라서 남기지 않은 실패 수.
+    #[serde(skip_serializing_if = "is_zero")]
+    suppressed: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
+/// 같은 종류의 실패가 되풀이될 때 한 줄만 남기는 간격. 숨김 회수처럼 몇 초마다 다시
+/// 시도하는 요청이 계속 실패하면 파일이 몇 시간 만에 교체돼 업데이트 준비 기록이 밀려난다.
+const REPEAT_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// 종류별로 실패를 마지막으로 남긴 시각과 그 뒤로 생략한 수.
+#[derive(Default)]
+struct Repeats(Vec<Repeat>);
+
+struct Repeat {
+    reason: &'static str,
+    outcome: Outcome,
+    recorded: Instant,
+    suppressed: u32,
 }
 
 /// Rust가 포기한 뒤에 도착한 프론트 응답. 같은 `requestId`의 시간 초과 기록과 짝을 이룬다.
@@ -194,6 +218,7 @@ impl CheckpointDiagnostic {
             error: error.map(bounded),
             preparation,
             main_thread_responsive: None,
+            suppressed: 0,
         }
     }
 
@@ -202,10 +227,40 @@ impl CheckpointDiagnostic {
         self
     }
 
-    /// 업데이트 준비는 성공도 남긴다. 걸린 시간의 추세가 다음 실패의 전조다.
-    /// 그 밖의 요청은 평소에도 주기적으로 반복되므로 실패만 남긴다.
-    fn worth_recording(&self) -> bool {
-        self.reason == "update" || self.outcome != Outcome::Ok
+    /// 남길 기록만 돌려준다. 업데이트 준비는 성공도 전부 남긴다. 걸린 시간의 추세가
+    /// 다음 실패의 전조다. 그 밖의 요청은 평소에도 주기적으로 반복되므로 실패만 남기고,
+    /// 같은 종류의 실패는 `REPEAT_WINDOW`에 한 줄로 묶어 생략한 수를 다음 줄에 싣는다.
+    fn admitted(mut self, repeats: &mut Repeats, now: Instant) -> Option<Self> {
+        if self.reason == "update" {
+            return Some(self);
+        }
+        if self.outcome == Outcome::Ok {
+            return None;
+        }
+        let known = repeats
+            .0
+            .iter_mut()
+            .find(|repeat| repeat.reason == self.reason && repeat.outcome == self.outcome);
+        match known {
+            Some(repeat) if now.saturating_duration_since(repeat.recorded) < REPEAT_WINDOW => {
+                repeat.suppressed = repeat.suppressed.saturating_add(1);
+                None
+            }
+            Some(repeat) => {
+                self.suppressed = std::mem::take(&mut repeat.suppressed);
+                repeat.recorded = now;
+                Some(self)
+            }
+            None => {
+                repeats.0.push(Repeat {
+                    reason: self.reason,
+                    outcome: self.outcome,
+                    recorded: now,
+                    suppressed: 0,
+                });
+                Some(self)
+            }
+        }
     }
 }
 
@@ -215,6 +270,15 @@ const RECORD_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 진단은 요청의 결과를 바꾸지 않는다. 기록 실패와 지연은 경고로만 남긴다.
 pub(super) async fn record(event: CheckpointDiagnostic) {
+    static REPEATS: Mutex<Repeats> = Mutex::new(Repeats(Vec::new()));
+    // 잠금 실패가 기록을 막지는 않는다.
+    let admitted = match REPEATS.lock_or_err() {
+        Ok(mut repeats) => event.admitted(&mut repeats, Instant::now()),
+        Err(_) => Some(event),
+    };
+    let Some(event) = admitted else {
+        return;
+    };
     record_within(RECORD_TIMEOUT, event, |event| {
         crate::local_state::state_path()
             .and_then(|state| write(&state.with_file_name(CHECKPOINT_LOG), event))
@@ -227,9 +291,6 @@ async fn record_within(
     event: CheckpointDiagnostic,
     write: impl FnOnce(&CheckpointDiagnostic) -> Result<(), AppError> + Send + 'static,
 ) {
-    if !event.worth_recording() {
-        return;
-    }
     let writing = tokio::task::spawn_blocking(move || write(&event));
     match tokio::time::timeout(limit, writing).await {
         Ok(Ok(Ok(()))) => {}

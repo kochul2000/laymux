@@ -121,11 +121,18 @@ fn a_late_acknowledgement_is_recorded_with_what_the_frontend_answered() {
 async fn routine_successes_are_not_recorded_but_every_update_is() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(CHECKPOINT_LOG);
-    let record = |event: CheckpointDiagnostic| {
+    let mut repeats = Repeats::default();
+    let mut record = |event: CheckpointDiagnostic| {
+        let admitted = event.admitted(&mut repeats, Instant::now());
         let path = path.clone();
-        record_within(Duration::from_secs(5), event, move |event| {
-            write(&path, event)
-        })
+        async move {
+            if let Some(event) = admitted {
+                record_within(Duration::from_secs(5), event, move |event| {
+                    write(&path, event)
+                })
+                .await;
+            }
+        }
     };
     for reason in ["completion", "watchdog", "eviction", "restart"] {
         record(event(reason, Outcome::Ok, None)).await;
@@ -149,6 +156,50 @@ async fn routine_successes_are_not_recorded_but_every_update_is() {
             r#""eviction":"failed""#
         ]
     );
+}
+
+/// 숨김 회수는 5초마다 다시 시도한다. 계속 실패해도 파일을 채워 업데이트 준비
+/// 기록을 밀어내지 않는다.
+#[test]
+fn a_failure_that_keeps_repeating_leaves_one_line_per_window() {
+    let mut repeats = Repeats::default();
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let evict = || event("eviction", Outcome::Failed, Some("not conclusive"));
+
+    let first = evict().admitted(&mut repeats, at(0)).unwrap();
+    for tick in 1..60 {
+        assert!(
+            evict().admitted(&mut repeats, at(tick * 5)).is_none(),
+            "{tick}"
+        );
+    }
+    let next = evict().admitted(&mut repeats, at(300)).unwrap();
+    // 생략한 수는 다음 줄에 실린다. 생략이 없던 줄에는 필드가 없다.
+    assert_eq!(serde_json::to_value(&next).unwrap()["suppressed"], 59);
+    assert!(serde_json::to_value(&first)
+        .unwrap()
+        .get("suppressed")
+        .is_none());
+    assert!(evict().admitted(&mut repeats, at(301)).is_none());
+
+    // 종류가 다른 실패는 그 사이에도 남는다.
+    assert!(event("eviction", Outcome::Timeout, None)
+        .admitted(&mut repeats, at(302))
+        .is_some());
+    assert!(event("watchdog", Outcome::Failed, None)
+        .admitted(&mut repeats, at(302))
+        .is_some());
+    // 업데이트 준비는 되풀이돼도 전부 남는다.
+    for _ in 0..3 {
+        for outcome in [Outcome::Failed, Outcome::Ok] {
+            let update = event("update", outcome, None).admitted(&mut repeats, at(303));
+            assert!(serde_json::to_value(update.unwrap())
+                .unwrap()
+                .get("suppressed")
+                .is_none());
+        }
+    }
 }
 
 #[tokio::test]
