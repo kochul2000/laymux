@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { checkAppUpdate, type AppUpdateStatus } from "@/lib/tauri-api";
+import { logFrontend } from "@/lib/frontend-log";
 import type { ExitProgress } from "@/lib/lifecycle-progress";
 
 interface LifecycleState {
@@ -105,6 +106,8 @@ export async function waitForCloseDecision(
   const forced = new Promise<boolean>((resolve) => {
     release = resolve;
   });
+  // 화면에만 보이던 사유와 그 뒤의 선택을 진단 파일에 남긴다 (ADR-0412).
+  logFrontend("warn", `app close: save did not finish: ${error}`);
   useLifecycleStore.setState({ error, forceClose: () => release(true), cancelClose: null });
   // A late successful save may still close normally; a failure waits for the user.
   const proceed = await Promise.race([
@@ -112,6 +115,7 @@ export async function waitForCloseDecision(
     pending
       .then(() => true)
       .catch((cause: unknown) => {
+        if (String(cause) !== error) logFrontend("warn", "app close: save failed:", cause);
         // Cancellation is offered only after the preparation has settled. A
         // timed-out but still-running probe cannot later submit into a resumed UI.
         useLifecycleStore.setState({ error: String(cause), cancelClose: () => release(false) });
@@ -119,6 +123,7 @@ export async function waitForCloseDecision(
       }),
   ]);
   useLifecycleStore.setState({ forceClose: null, cancelClose: null });
+  logFrontend("info", proceed ? "app close: continuing" : "app close: cancelled by the user");
   return proceed;
 }
 

@@ -1044,6 +1044,17 @@
       "disabledInDev": "Self-update is disabled in development builds.",
       "manualCheck": "Refresh"
     },
+    "diagnostics": {
+      "title": "Diagnostics",
+      "description": "Laymux records warnings, errors and its startup, update and exit steps on this PC only. Nothing is sent anywhere automatically.",
+      "export": "Export diagnostics",
+      "exportDesc": "Bundles the records into one zip file you can attach to a report. Settings and terminal output are not included. The records may contain file paths and error text, so check them before sharing.",
+      "exportAction": "Export",
+      "exporting": "Exporting…",
+      "exported": "Exported file",
+      "reveal": "Show in folder",
+      "failed": "That did not work: {{error}}"
+    },
     "ptySessions": {
       "title": "PTY sessions",
       "description": "Shells and agents run in the PTY daemon so they survive a GUI crash. A session no pane holds and the saved layout will not restore — left behind when the app crashed before its layout was saved — keeps running until it is ended here. Sessions of workspaces not opened yet are kept for their panes.",

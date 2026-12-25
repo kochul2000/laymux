@@ -5,6 +5,7 @@ pub mod activity_reconcile;
 pub mod agent_hooks;
 pub mod android_e2e;
 pub mod android_pairing;
+pub mod app_log;
 pub mod app_update;
 pub mod automation_server;
 #[cfg(test)]
@@ -22,6 +23,7 @@ pub mod conpty_runtime;
 pub mod constants;
 pub mod crash_reporter;
 mod diagnostic_log;
+mod diagnostics_export;
 pub mod error;
 pub mod frontend_health;
 pub mod git_watcher;
@@ -84,14 +86,8 @@ pub fn run() {
     // `last-crash.json` / `crash.log`로 캡처되어 다음 실행 때 다이얼로그로 표시된다.
     crash_reporter::install(settings::dirs_config_path());
 
-    // Initialize structured logging
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive(tracing::Level::INFO.into()),
-        )
-        .with_target(false)
-        .init();
+    // 표준 출력과 로컬 진단 파일로 기록한다 (ADR-0412).
+    app_log::init();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -469,6 +465,8 @@ pub fn run() {
             commands::begin_app_close,
             commands::cancel_app_close,
             commands::record_close_diagnostic,
+            commands::record_frontend_log,
+            commands::export_diagnostics,
             commands::report_app_update_preparation,
             commands::check_app_update,
             commands::install_app_update,
@@ -485,6 +483,7 @@ pub fn run() {
             // daemon to end them so closing the app keeps meaning "end the
             // work" (ADR-0300).
             if let tauri::RunEvent::Exit = event {
+                app_log::exit_started();
                 if let Some(state) = app.try_state::<Arc<state::AppState>>() {
                     state.terminate_daemon_sessions_on_exit();
                     // This process's own lx socket (ADR-0305); a crash leaves
@@ -495,6 +494,7 @@ pub fn run() {
                         }
                     }
                 }
+                app_log::exit_finished();
             }
         });
 }

@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 
+use crate::app_log::LIFECYCLE;
 use crate::constants::{
     EVENT_APP_UPDATE_STATUS_CHANGED, GITHUB_UPDATE_HOST, GITHUB_UPDATE_OWNER,
     GITHUB_UPDATE_REPOSITORY, UPDATE_CHANNEL_BETA, UPDATE_CHANNEL_MANIFEST_BRANCH,
@@ -206,6 +207,12 @@ impl UpdateManager {
 
     fn finish_check(&self, update: Option<AvailableUpdate>) -> Result<UpdateStatus, String> {
         let mut status = self.status.lock_or_err()?;
+        tracing::info!(
+            target: LIFECYCLE,
+            channel = status.channel.as_str(),
+            available = update.as_ref().map(|update| update.version.as_str()),
+            "update check finished"
+        );
         status.operation = UpdateOperation::Idle;
         status.checked_at_ms = unix_time_millis();
         status.last_error = None;
@@ -245,6 +252,8 @@ impl UpdateManager {
 
     fn fail_operation(&self, message: String) -> Result<UpdateStatus, String> {
         let mut status = self.status.lock_or_err()?;
+        // 멈춘 단계를 남긴다. 화면에는 사유 문구만 보인다 (ADR-0412).
+        tracing::warn!(target: LIFECYCLE, stage = ?status.operation, error = %message, "update failed");
         status.can_force_install = status.operation == UpdateOperation::Preparing;
         status.operation = UpdateOperation::Idle;
         status.last_error = Some(message);

@@ -11,6 +11,7 @@ mod claude_turn_result;
 mod close_diagnostic;
 mod codex_session;
 mod codex_usage;
+mod diagnostics;
 mod file_ops;
 mod file_viewer;
 mod github_repo;
@@ -55,6 +56,7 @@ pub use close_diagnostic::*;
 pub use codex_session::turns::*;
 pub use codex_session::*;
 pub use codex_usage::*;
+pub use diagnostics::*;
 pub use file_ops::*;
 pub use file_viewer::*;
 pub use github_repo::*;
@@ -217,6 +219,10 @@ mod main_thread_io {
         (
             include_str!("close_diagnostic.rs"),
             &["record_close_diagnostic"],
+        ),
+        (
+            include_str!("diagnostics.rs"),
+            &["record_frontend_log", "export_diagnostics"],
         ),
         (include_str!("wsl_client.rs"), &["get_legacy_wsl_notice"]),
         (

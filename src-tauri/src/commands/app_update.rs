@@ -30,6 +30,7 @@ pub fn cancel_app_close(state: State<'_, Arc<AppState>>) -> Result<(), String> {
         return Err("Wait for Codex status preparation to settle before cancelling close".into());
     }
     if state.app_update.cancel_close() {
+        tracing::info!(target: crate::app_log::LIFECYCLE, "app close cancelled");
         state.session_checkpoint.cancel_finalization();
     }
     Ok(())

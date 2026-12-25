@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { AgentHooksSection } from "./settings/AgentHooksSection";
 import { AgentMcpSection } from "./settings/AgentMcpSection";
+import { DiagnosticsGroup } from "./settings/DiagnosticsGroup";
 import { PtySessionsSection } from "./settings/PtySessionsSection";
 import { useUiStore } from "@/stores/ui-store";
 import {
@@ -243,6 +244,7 @@ function UpdateSection() {
           </p>
         )}
       </SettingsGroup>
+      <DiagnosticsGroup />
     </div>
   );
 }

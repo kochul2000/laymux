@@ -14,7 +14,7 @@ use crate::frontend_health::{epoch_millis, FrontendHealthState, RenderSummary};
 #[cfg(any(windows, test))]
 use crate::webview_recovery::{FailureKind, FailureReason};
 
-const FILE_NAME: &str = "render-incidents.json";
+pub(crate) const FILE_NAME: &str = "render-incidents.json";
 const MAX_INCIDENTS: usize = 32;
 const MAX_BYTES: usize = 8 * 1024;
 

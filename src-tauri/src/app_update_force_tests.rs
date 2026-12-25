@@ -119,3 +119,124 @@ async fn force_never_steals_an_existing_finalization() {
         .is_err());
     assert!(state.session_checkpoint.is_finalizing());
 }
+
+/// The dialog shows only the reason. Where the update stopped is kept in the
+/// diagnostic file (ADR-0412).
+#[test]
+fn a_failure_records_the_stage_it_stopped_at() {
+    let manager = candidate();
+    let captured = crate::app_log::Captured::start();
+
+    manager.begin_install(UpdateChannel::Stable).unwrap();
+    manager.mark_preparing().unwrap();
+    manager
+        .fail_operation("frontend session checkpoint timed out".into())
+        .unwrap();
+
+    let entries = captured.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["target"], "lifecycle");
+    assert_eq!(entries[0]["level"], "warn");
+    assert_eq!(entries[0]["message"], "update failed");
+    assert_eq!(
+        entries[0]["fields"],
+        serde_json::json!({
+            "stage": "Preparing",
+            "error": "frontend session checkpoint timed out",
+        })
+    );
+}
+
+#[test]
+fn a_finished_check_records_its_channel_and_candidate() {
+    let manager = candidate();
+    let captured = crate::app_log::Captured::start();
+
+    manager.begin_check(UpdateChannel::Stable).unwrap();
+    manager
+        .finish_check(Some(AvailableUpdate {
+            version: "1.2.4".into(),
+            notes: None,
+            published_at: None,
+        }))
+        .unwrap();
+    manager.begin_check(UpdateChannel::Stable).unwrap();
+    manager.finish_check(None).unwrap();
+
+    let entries = captured.entries();
+    assert_eq!(entries[0]["message"], "update check finished");
+    assert_eq!(
+        entries[0]["fields"],
+        serde_json::json!({"channel": "stable", "available": "1.2.4"})
+    );
+    assert_eq!(
+        entries[1]["fields"],
+        serde_json::json!({"channel": "stable"})
+    );
+}
+
+#[tokio::test]
+async fn preparation_records_the_drain_and_whether_a_checkpoint_followed() {
+    let state = AppState::new();
+    let captured = crate::app_log::Captured::start();
+
+    install::prepare(&state, false, || async { Ok(7) })
+        .await
+        .unwrap();
+    state.session_checkpoint.cancel_finalization();
+    install::prepare(&state, true, || async { Ok(7) })
+        .await
+        .unwrap();
+    state.session_checkpoint.cancel_finalization();
+
+    let steps: Vec<(String, serde_json::Value)> = captured
+        .entries()
+        .into_iter()
+        .filter(|entry| entry["target"] == "lifecycle")
+        .map(|entry| {
+            (
+                entry["message"].as_str().unwrap_or_default().to_owned(),
+                entry["fields"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (
+                "terminal input drained".to_owned(),
+                serde_json::json!({"checkpoint": "true"})
+            ),
+            (
+                "session checkpoint saved".to_owned(),
+                serde_json::Value::Null
+            ),
+            (
+                "terminal input drained".to_owned(),
+                serde_json::json!({"checkpoint": "false"})
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_close_records_its_start_and_a_refused_second_request() {
+    let state = AppState::new();
+    let captured = crate::app_log::Captured::start();
+
+    state.claim_app_close(true).unwrap();
+    assert!(state.claim_app_close(false).is_err());
+
+    let entries = captured.entries();
+    assert_eq!(entries[0]["message"], "app close started");
+    assert_eq!(
+        entries[0]["fields"],
+        serde_json::json!({"interrupt_terminals": "true"})
+    );
+    assert_eq!(entries[1]["level"], "warn");
+    assert_eq!(entries[1]["message"], "app close refused");
+    assert_eq!(
+        entries[1]["fields"],
+        serde_json::json!({"error": "an app close is already running"})
+    );
+}

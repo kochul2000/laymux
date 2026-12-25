@@ -35,6 +35,11 @@ use std::sync::OnceLock;
 
 use crate::constants::ENV_LAYMUX_PTY_TRACE;
 
+/// `tracing` target of every byte and cursor trace event. These carry terminal
+/// input and output, so the diagnostic file (ADR-0412) must not take them: its
+/// information level accepts the app's own module targets, and this is not one.
+pub const TARGET: &str = "pty_trace";
+
 /// Maximum byte length of a `summarize_terminal_bytes` preview before a
 /// trailing ellipsis is appended. Chosen to fit a single log line.
 const PREVIEW_BYTE_LIMIT: usize = 240;
@@ -143,6 +148,17 @@ pub fn detect_terminal_signals(data: &[u8]) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A trace call on a module target would put terminal bytes into the
+    /// diagnostic file whenever tracing is switched on (ADR-0412).
+    #[test]
+    fn every_trace_call_uses_the_trace_target() {
+        let source = include_str!("commands/terminal.rs");
+        let gated = source.matches("is_pty_trace_enabled()").count()
+            + source.matches("is_cursor_trace_enabled()").count();
+        assert!(gated > 0);
+        assert_eq!(source.matches("target: pty_trace::TARGET,").count(), gated);
+    }
 
     #[test]
     fn summarize_short_preserves_input() {

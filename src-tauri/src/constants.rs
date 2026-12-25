@@ -383,6 +383,32 @@ pub const CHECKPOINT_PREVIOUS_LOG: &str = "checkpoint.previous.jsonl";
 pub const CHECKPOINT_LOG_MAX_BYTES: u64 = 512 * 1024;
 /// 프론트가 보낸 실패 사유를 진단 파일에 남길 때의 상한.
 pub const CHECKPOINT_LOG_ERROR_MAX_CHARS: usize = 500;
+/// 앱 본체의 경고·오류와 수명 주기 단계 (ADR-0412). `state.db` 옆에 둔다.
+pub const APP_LOG: &str = "app.jsonl";
+pub const APP_PREVIOUS_LOG: &str = "app.previous.jsonl";
+pub const APP_LOG_MAX_BYTES: u64 = 1024 * 1024;
+/// 기록 스레드로 넘기는 큐. 가득 차면 버리고 버린 수를 다음 줄에 남긴다.
+pub const APP_LOG_QUEUE: usize = 256;
+/// 같은 호출 지점이 한 구간에 남길 수 있는 줄 수.
+pub const APP_LOG_CALLSITE_BURST: u32 = 20;
+pub const APP_LOG_CALLSITE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+pub const APP_LOG_MESSAGE_MAX_CHARS: usize = 2_000;
+pub const APP_LOG_FIELD_MAX_CHARS: usize = 2_000;
+pub const APP_LOG_MAX_FIELDS: usize = 16;
+/// 프로세스가 끝나기 직전에 큐가 비기를 기다리는 시간.
+pub const APP_LOG_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// 프론트가 보낸 기록의 상한. 프론트의 자체 제한이 깨져도 파일을 지킨다.
+pub const FRONTEND_LOG_MESSAGE_MAX_CHARS: usize = 1_000;
+pub const FRONTEND_LOG_STACK_MAX_CHARS: usize = 2_000;
+pub const FRONTEND_LOG_PER_MINUTE: u32 = 120;
+/// 프론트가 잡은 시각보다 이만큼 늦게 닿은 기록에 늦은 시간을 싣는다. IPC가 막혀 있던 시간이다.
+pub const FRONTEND_LOG_LATE_MS: u64 = 1_000;
+/// 내보낸 진단 묶음 (ADR-0412). 상태 디렉터리 아래에 최근 몇 개만 둔다.
+pub const DIAGNOSTICS_EXPORT_DIR: &str = "diagnostics";
+pub const DIAGNOSTICS_EXPORT_PREFIX: &str = "laymux-diagnostics-";
+pub const DIAGNOSTICS_EXPORT_KEEP: usize = 3;
+/// 묶음에 넣는 파일 하나의 상한. 넘으면 끝부분만 넣는다.
+pub const DIAGNOSTICS_EXPORT_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub const TERMINAL_CLOSE_CONSOLE_CLI_FLAG: &str = "--terminal-close-console";
 pub const ENV_TERMINAL_CLOSE_TOKEN: &str = "LAYMUX_PTY_CLOSE_TOKEN";
 pub const PTY_DAEMON_METADATA_CLOSE_DISTRO: &str = "closeWslDistro";

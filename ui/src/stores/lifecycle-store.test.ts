@@ -3,6 +3,8 @@ import type { AppUpdateStatus } from "@/lib/tauri-api";
 
 const api = vi.hoisted(() => ({ check: vi.fn() }));
 vi.mock("@/lib/tauri-api", () => ({ checkAppUpdate: api.check }));
+const log = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/frontend-log", () => ({ logFrontend: log }));
 import { useLifecycleStore, waitForCloseDecision } from "./lifecycle-store";
 
 beforeEach(() => {
@@ -37,6 +39,39 @@ describe("close cancellation", () => {
   it("allows a successful pending save to finish closing", async () => {
     await expect(waitForCloseDecision("timeout", Promise.resolve())).resolves.toBe(true);
     expect(useLifecycleStore.getState().cancelClose).toBeNull();
+  });
+
+  it("records why the save stopped, how it later failed and what the user chose", async () => {
+    let reject!: (error: Error) => void;
+    const pending = new Promise<void>((_, fail) => {
+      reject = fail;
+    });
+    const decision = waitForCloseDecision("timeout", pending);
+    expect(log.mock.calls).toEqual([["warn", "app close: save did not finish: timeout"]]);
+
+    const cause = new Error("status could not be verified");
+    reject(cause);
+    await vi.waitFor(() => expect(useLifecycleStore.getState().cancelClose).not.toBeNull());
+    useLifecycleStore.getState().cancelClose?.();
+    await decision;
+
+    expect(log.mock.calls.slice(1)).toEqual([
+      ["warn", "app close: save failed:", cause],
+      ["info", "app close: cancelled by the user"],
+    ]);
+  });
+
+  it("does not record the same failure twice", async () => {
+    const cause = new Error("disk full");
+    const decision = waitForCloseDecision(String(cause), Promise.reject(cause));
+    await vi.waitFor(() => expect(useLifecycleStore.getState().cancelClose).not.toBeNull());
+    useLifecycleStore.getState().forceClose?.();
+    await decision;
+
+    expect(log.mock.calls).toEqual([
+      ["warn", "app close: save did not finish: Error: disk full"],
+      ["info", "app close: continuing"],
+    ]);
   });
 });
 

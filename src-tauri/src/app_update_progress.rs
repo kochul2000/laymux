@@ -1,6 +1,6 @@
 //! Update preparation observed by desktop and Remote (ADR-0264).
 use super::{AppCloseState, UpdateManager, UpdateOperation, UpdateStatus};
-use crate::{lock_ext::MutexExt, state::AppState};
+use crate::{app_log::LIFECYCLE, lock_ext::MutexExt, state::AppState};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use tauri::AppHandle;
@@ -69,7 +69,11 @@ enum DockPosition {
 
 impl AppState {
     pub(crate) fn claim_app_close(&self, interrupt_terminals: bool) -> Result<(), String> {
-        self.app_update.claim_close(interrupt_terminals)?;
+        if let Err(error) = self.app_update.claim_close(interrupt_terminals) {
+            tracing::warn!(target: LIFECYCLE, %error, "app close refused");
+            return Err(error);
+        }
+        tracing::info!(target: LIFECYCLE, interrupt_terminals, "app close started");
         self.session_checkpoint
             .pane_creation_stopped
             .notify_waiters();
