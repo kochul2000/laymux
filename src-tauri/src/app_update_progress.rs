@@ -122,6 +122,19 @@ impl UpdateManager {
         Ok(status.clone())
     }
 
+    /// 진단 파일용 마지막 준비 상태 (ADR-0411). 워크스페이스 이름과 경고 문구 같은
+    /// 표시 문자열은 싣지 않는다.
+    pub(crate) fn preparation_diagnostic(&self) -> Option<serde_json::Value> {
+        let status = self.status.lock_or_err().ok()?;
+        let progress = status.preparation.as_ref()?;
+        Some(serde_json::json!({
+            "stage": progress.stage,
+            "completed": progress.completed,
+            "total": progress.total,
+            "action": progress.activity.as_ref().map(|activity| activity.action),
+        }))
+    }
+
     fn report_preparation(&self, mut progress: ExitProgress) -> Result<UpdateStatus, String> {
         let mut status = self.status.lock_or_err()?;
         if status.operation != UpdateOperation::Preparing {
@@ -220,6 +233,23 @@ mod tests {
             let snapshot = serde_json::to_value(manager.snapshot().unwrap()).unwrap();
             assert_eq!(snapshot["preparation"]["activity"], expected);
         }
+    }
+
+    #[test]
+    fn preparation_diagnostic_keeps_the_step_without_display_text() {
+        let manager = UpdateManager::default();
+        assert_eq!(manager.preparation_diagnostic(), None);
+        manager.mark_preparing().unwrap();
+        let progress = serde_json::from_value(json!({
+            "stage": "handoff", "completed": 2, "total": 9, "warning": "비공개 경고",
+            "activity": {"action": "outputs", "pane": {"number": 2, "workspace": "비공개 작업"}},
+        }))
+        .unwrap();
+        manager.report_preparation(progress).unwrap();
+        assert_eq!(
+            manager.preparation_diagnostic(),
+            Some(json!({"stage": "handoff", "completed": 2, "total": 9, "action": "outputs"}))
+        );
     }
 
     #[test]

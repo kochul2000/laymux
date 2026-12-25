@@ -89,6 +89,8 @@ fn eviction_checkpoint_request_serializes_its_exact_targets() {
         require_conclusive: true,
         terminal_ids: Some(vec!["terminal-p1".into()]),
         daemon_handoff: false,
+        timeout_ms: response_timeout("eviction").as_millis() as u64,
+        requested_at_ms: 1_798_000_000_000,
     };
 
     assert_eq!(
@@ -98,8 +100,65 @@ fn eviction_checkpoint_request_serializes_its_exact_targets() {
             "reason": "eviction",
             "requireConclusive": true,
             "terminalIds": ["terminal-p1"],
+            "timeoutMs": 20_000,
+            "requestedAtMs": 1_798_000_000_000_u64,
         })
     );
+}
+
+#[test]
+fn only_an_update_gets_the_longer_response_budget() {
+    assert_eq!(response_timeout("update"), Duration::from_secs(40));
+    for reason in ["completion", "watchdog", "eviction", "restart", "close"] {
+        assert_eq!(
+            response_timeout(reason),
+            Duration::from_secs(20),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_frontend_ends_the_wait_and_forgets_the_request() {
+    let runtime = SessionCheckpointRuntime::default();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    runtime.pending.lock_or_err().unwrap().insert(4, sender);
+
+    let (result, outcome) = runtime
+        .await_response(4, receiver, response_timeout("update"))
+        .await;
+
+    assert_eq!(
+        result.unwrap_err(),
+        "frontend session checkpoint timed out: no response within 40s"
+    );
+    assert_eq!(outcome, diagnostic::Outcome::Timeout);
+    // A late ACK for the abandoned request must be refused, not delivered.
+    assert_eq!(
+        runtime.complete(4, Ok(9)).unwrap_err(),
+        "session checkpoint request 4 is not pending"
+    );
+}
+
+#[tokio::test]
+async fn a_frontend_failure_is_returned_with_its_own_reason() {
+    let runtime = SessionCheckpointRuntime::default();
+    for (response, expected) in [
+        (Ok(31), diagnostic::Outcome::Ok),
+        (
+            Err("session checkpoint stage \"outputs\" did not respond within 10s".to_owned()),
+            diagnostic::Outcome::Failed,
+        ),
+    ] {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        runtime.pending.lock_or_err().unwrap().insert(5, sender);
+        runtime.complete(5, response.clone()).unwrap();
+        let (result, outcome) = runtime
+            .await_response(5, receiver, response_timeout("update"))
+            .await;
+        assert_eq!(result, response);
+        assert_eq!(outcome, expected);
+    }
 }
 
 #[test]

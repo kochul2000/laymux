@@ -377,6 +377,12 @@ pub const TERMINAL_CLOSE_APP_EXIT_TIMEOUT_MS: u64 = 18_000;
 pub const EXIT_LOG: &str = "exit.jsonl";
 pub const EXIT_PREVIOUS_LOG: &str = "exit.previous.jsonl";
 pub const EXIT_LOG_MAX_BYTES: u64 = 512 * 1024;
+/// 세션 체크포인트 요청 결과 (ADR-0411). `state.db` 옆에 둔다.
+pub const CHECKPOINT_LOG: &str = "checkpoint.jsonl";
+pub const CHECKPOINT_PREVIOUS_LOG: &str = "checkpoint.previous.jsonl";
+pub const CHECKPOINT_LOG_MAX_BYTES: u64 = 512 * 1024;
+/// 프론트가 보낸 실패 사유를 진단 파일에 남길 때의 상한.
+pub const CHECKPOINT_LOG_ERROR_MAX_CHARS: usize = 500;
 pub const TERMINAL_CLOSE_CONSOLE_CLI_FLAG: &str = "--terminal-close-console";
 pub const ENV_TERMINAL_CLOSE_TOKEN: &str = "LAYMUX_PTY_CLOSE_TOKEN";
 pub const PTY_DAEMON_METADATA_CLOSE_DISTRO: &str = "closeWslDistro";

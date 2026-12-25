@@ -3,8 +3,9 @@ import {
   truncateFromEnd,
   withFullOutputSave,
   activeOutputIds,
+  saveOutputCache,
 } from "./daemon-update-outputs";
-import { saveSettings, saveTerminalOutputCache, cleanTerminalOutputCache } from "@/lib/tauri-api";
+import { saveSettings, cleanTerminalOutputCache } from "@/lib/tauri-api";
 import type { ExitSettings } from "@/lib/tauri-api";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -34,6 +35,12 @@ import {
   seedSessionConfiguration,
   resetSessionConfiguration,
 } from "./session-configuration";
+import {
+  CheckpointStageTimeoutError,
+  _resetCheckpointWaits,
+  callStage,
+  withStageDeadline,
+} from "./checkpoint-deadline";
 
 export { setBlockPersist } from "@/lib/settings-write-guard";
 
@@ -97,6 +104,28 @@ let pendingOptions: SessionCheckpointOptions = {};
 let frontendMutationRevision = 0;
 let displayMutationRevision = 0;
 let lastCommittedCheckpoint: SessionCheckpointCommit | undefined;
+let runPasses = 0;
+/**
+ * 진행 중인 일반 저장의 귀속 조회를 끊는 손잡이. 실행 중이 아니거나 그 조회가 곧
+ * 판정인 저장(확정 필요)에는 없다.
+ */
+let attributionSkip: AbortController | undefined;
+
+/**
+ * 데몬 인계 저장. 프로세스가 재시작을 넘어 살아 있으므로 귀속을 다시 확인하지 않고
+ * 레이아웃과 CWD만 맞춘다 (ADR-0403).
+ */
+function isDaemonHandoff(options: SessionCheckpointOptions): boolean {
+  return options.reason === "update" && !!options.daemonHandoff && !options.requireConclusive;
+}
+
+/**
+ * 진행 중인 실행이 시작한 저장 횟수. 실행 중이 아니면 0. 변경이 저장보다 빨라
+ * 후속 저장이 끝없이 이어지는 경우를 "한 호출이 멈춤"과 구분해 진단한다 (ADR-0411).
+ */
+export function getCheckpointRunPasses(): number {
+  return runPasses;
+}
 
 export function getReusableSessionCheckpointCommit(): SessionCheckpointCommit | undefined {
   if (
@@ -123,10 +152,13 @@ export function _resetClosingDown(): void {
   activeCheckpoint = null;
   trailingCheckpointRequested = false;
   pendingOptions = {};
+  runPasses = 0;
+  attributionSkip = undefined;
   frontendMutationRevision = 0;
   displayMutationRevision = 0;
   lastCommittedCheckpoint = undefined;
   resetSessionConfiguration();
+  _resetCheckpointWaits();
 }
 
 function mergeCheckpointOptions(
@@ -171,18 +203,25 @@ function mergeCheckpointOptions(
   };
 }
 
-async function collectStableCheckpoint(options: SessionCheckpointOptions): Promise<{
+async function collectStableCheckpoint(
+  options: SessionCheckpointOptions,
+  skipAttribution?: AbortSignal,
+): Promise<{
   checkpoint: CollectedSessionCheckpoint;
   errors: string[];
 }> {
   options.closeReport?.(checkpointDetail({ action: "observe" }));
   options.updateActivity?.("observe");
-  if (options.daemonHandoff && options.reason === "update" && !options.requireConclusive) {
+  if (isDaemonHandoff(options)) {
     const checkpoint = await collectSessionCheckpoint({ daemonHandoff: true });
-    if (checkpoint.cwdLookupFailed) throw new Error("CWD lookup failed during terminal handoff");
+    if (checkpoint.cwdLookupFailed) {
+      const cause = checkpoint.cwdLookupError;
+      const reason = cause instanceof Error ? cause.message : cause ? String(cause) : "";
+      throw new Error(`CWD lookup failed during terminal handoff${reason && `: ${reason}`}`);
+    }
     return { checkpoint, errors: [] };
   }
-  const first = await collectSessionCheckpoint();
+  const first = await collectSessionCheckpoint({ skipAttribution });
   if (!options.requireConclusive) return { checkpoint: first, errors: [] };
   await new Promise((resolve) => setTimeout(resolve, CRITICAL_OBSERVATION_SETTLE_MS));
   options.closeReport?.(checkpointDetail({ action: "recheck" }));
@@ -208,10 +247,10 @@ async function collectStableCheckpoint(options: SessionCheckpointOptions): Promi
 async function persistSessionCore(
   options: SessionCheckpointOptions,
   previous: SessionCheckpointCommit | undefined,
+  skipAttribution?: AbortSignal,
 ): Promise<{ commit: SessionCheckpointCommit; errors: string[] }> {
   const collectedRevision = frontendMutationRevision;
-  const handoff =
-    options.reason === "update" && options.daemonHandoff && !options.requireConclusive;
+  const handoff = isDaemonHandoff(options);
   const capturedReceipt = handoff ? undefined : await captureSessionReceipt();
   // Content views keyed by content id: workspace layers (ADR-0297) and dock panes.
   const sourceViews = new Map<string, ViewInstanceConfig>([
@@ -224,7 +263,7 @@ async function persistSessionCore(
       .docks.flatMap((dock) => dock.panes)
       .map((pane) => [pane.id, pane.view] as const),
   ]);
-  const { checkpoint, errors } = await collectStableCheckpoint(options);
+  const { checkpoint, errors } = await collectStableCheckpoint(options, skipAttribution);
   // ADR-0403. This is a layout revision, never proof of agent attribution.
   // A native CWD change need not have triggered a frontend store subscription.
   const cwds = checkpoint.observedCwds;
@@ -246,18 +285,24 @@ async function persistSessionCore(
   options.closeReport?.(checkpointDetail({ action: partial ? "partial" : "write" }));
   options.updateActivity?.(partial ? "partial" : "write");
   if (configurationNeedsSave(checkpoint.settings)) {
-    await saveSettings(checkpoint.settings);
+    await callStage("settings", () => saveSettings(checkpoint.settings));
     seedSessionConfiguration(checkpoint.settings);
   }
   // saveLocalSession captures display synchronously. Animation after this point
   // prevents reuse but must not make close/update wait for titles to go quiet.
   const capturedDisplayRevision = displayMutationRevision;
-  const durable = await saveLocalSession(
-    checkpoint.settings,
-    checkpoint.coverage,
-    checkpoint.attributionLookupFailed,
-    checkpoint.cwdLookupFailed,
-  );
+  const durable = await callStage("session", () =>
+    saveLocalSession(
+      checkpoint.settings,
+      checkpoint.coverage,
+      checkpoint.attributionLookupFailed,
+      checkpoint.cwdLookupFailed,
+    ),
+  ).catch((error: unknown) => {
+    // 포기한 쓰기가 나중에 DB에 도착할 수 있다. 이전 커밋을 "마지막"으로 재사용하지 않는다.
+    if (error instanceof CheckpointStageTimeoutError) lastCommittedCheckpoint = undefined;
+    throw error;
+  });
   checkpoint.settings.workspaces = durable.snapshot.workspaces;
   checkpoint.settings.docks = durable.snapshot.docks;
   // The database has advanced even if a trailing pass subsequently fails.
@@ -350,32 +395,49 @@ async function persistSessionCore(
 }
 
 async function runCheckpointCoordinator(): Promise<SessionCheckpointCommit> {
-  let commit = lastCommittedCheckpoint;
-  const failures = new Set<string>();
-  do {
+  try {
+    let commit = lastCommittedCheckpoint;
+    const failures = new Set<string>();
+    do {
+      runPasses += 1;
+      trailingCheckpointRequested = false;
+      const options = pendingOptions;
+      pendingOptions = {};
+      attributionSkip = options.requireConclusive ? undefined : new AbortController();
+      const saved = await persistSessionCore(
+        options,
+        failures.size ? undefined : commit,
+        attributionSkip?.signal,
+      );
+      commit = saved.commit;
+      for (const error of saved.errors) failures.add(error);
+      if (commit.frontendMutationRevision !== frontendMutationRevision) {
+        trailingCheckpointRequested = true;
+      }
+      // A normal trigger arriving behind a destructive barrier must not weaken
+      // the trailing pass that every waiter ultimately observes.
+      if (trailingCheckpointRequested) {
+        pendingOptions = mergeCheckpointOptions(pendingOptions, options);
+      }
+    } while (trailingCheckpointRequested);
+    // A partial commit can need a trailing pass too. Never acknowledge the
+    // destructive action or hand out a reusable receipt after such a failure.
+    if (failures.size) {
+      lastCommittedCheckpoint = undefined;
+      throw new PartialCheckpointError([...failures].join("\n"));
+    }
+    lastCommittedCheckpoint = commit;
+    return commit;
+  } finally {
+    // 마지막 판정과 같은 동기 구간에서 비운다. 그 사이에 합류할 틈이 없어야 끝난 실행의
+    // 결과를 받는 요청이 생기지 않는다. 실패한 실행에 합류한 요청은 같은 거절을 받았으므로
+    // 그 옵션(파괴적 범위, 만료된 업데이트의 보고 콜백)이 다음 실행에 섞이면 안 된다.
+    activeCheckpoint = null;
     trailingCheckpointRequested = false;
-    const options = pendingOptions;
     pendingOptions = {};
-    const saved = await persistSessionCore(options, failures.size ? undefined : commit);
-    commit = saved.commit;
-    for (const error of saved.errors) failures.add(error);
-    if (commit.frontendMutationRevision !== frontendMutationRevision) {
-      trailingCheckpointRequested = true;
-    }
-    // A normal trigger arriving behind a destructive barrier must not weaken
-    // the trailing pass that every waiter ultimately observes.
-    if (trailingCheckpointRequested) {
-      pendingOptions = mergeCheckpointOptions(pendingOptions, options);
-    }
-  } while (trailingCheckpointRequested);
-  // A partial commit can need a trailing pass too. Never acknowledge the
-  // destructive action or hand out a reusable receipt after such a failure.
-  if (failures.size) {
-    lastCommittedCheckpoint = undefined;
-    throw new PartialCheckpointError([...failures].join("\n"));
+    runPasses = 0;
+    attributionSkip = undefined;
   }
-  lastCommittedCheckpoint = commit;
-  return commit;
 }
 
 /** Coalesce overlap into one in-flight write plus one trailing checkpoint. */
@@ -398,11 +460,13 @@ export function flushSessionCheckpoint(
   pendingOptions = mergeCheckpointOptions(pendingOptions, options);
   if (activeCheckpoint) {
     trailingCheckpointRequested = true;
+    // ADR-0403·0411. 뒤따를 저장이 데몬 인계면 귀속을 쓰지 않는다. 진행 중인 일반 저장의
+    // 귀속 조회를 끊어 인계가 남의 조회를 기다리지 않게 한다. 그 저장은 조회 실패와
+    // 같은 경로(이전 값 보존)로 레이아웃을 남기고 물러난다.
+    if (isDaemonHandoff(pendingOptions)) attributionSkip?.abort();
     return activeCheckpoint;
   }
-  activeCheckpoint = runCheckpointCoordinator().finally(() => {
-    activeCheckpoint = null;
-  });
+  activeCheckpoint = runCheckpointCoordinator();
   return activeCheckpoint;
 }
 
@@ -520,8 +584,13 @@ export async function cacheTerminalOutputs(
   report?: ProgressReporter,
   cleanOrphans = true,
   activity?: UpdateObserver,
+  /** 요청이 만료된 뒤 큐에서 차례가 온 저장은 아무것도 쓰지 않는다. */
+  isCurrent: () => boolean = () => true,
 ): Promise<void> {
-  return withFullOutputSave(() => saveAllTerminalOutputs(report, cleanOrphans, activity), activity);
+  return withFullOutputSave(() => {
+    if (!isCurrent()) return Promise.reject(new Error("update preparation request expired"));
+    return saveAllTerminalOutputs(report, cleanOrphans, activity);
+  }, activity);
 }
 
 async function saveAllTerminalOutputs(
@@ -530,7 +599,8 @@ async function saveAllTerminalOutputs(
   activity?: UpdateObserver,
 ): Promise<void> {
   // 일부 저장 후에는 기존처럼 보고 성공 여부가 실패 ACK나 정리를 바꾸지 않는다.
-  const progress = report ?? activity?.backgroundReport;
+  const send = report ?? activity?.backgroundReport;
+  const progress = send && ((value: ExitProgress) => withStageDeadline("progress", send(value)));
   await progress?.({ stage: "caching", completed: 0, total: null });
 
   // When settings had a parse error, don't overwrite the user's original file with defaults.
@@ -556,7 +626,7 @@ async function saveAllTerminalOutputs(
         data = truncateFromEnd(data, maxChars);
       }
       if (data.length > 0) {
-        const writing = saveTerminalOutputCache(paneId, data);
+        const writing = saveOutputCache(paneId, data);
         activity?.watch(paneId, writing, serializeMap.size);
         cachePromises.push(
           writing.then(async () => {
@@ -588,7 +658,7 @@ async function saveAllTerminalOutputs(
   // Clean orphaned cache files after all cache writes have completed.
   activity?.cleanup();
   try {
-    await cleanTerminalOutputCache(activePaneIds);
+    await callStage("cleanup", () => cleanTerminalOutputCache(activePaneIds));
   } catch (err) {
     console.warn("[saveBeforeClose] Failed to clean orphaned cache:", err);
   }

@@ -21,6 +21,7 @@ mod conpty_build;
 pub mod conpty_runtime;
 pub mod constants;
 pub mod crash_reporter;
+mod diagnostic_log;
 pub mod error;
 pub mod frontend_health;
 pub mod git_watcher;
@@ -472,6 +473,7 @@ pub fn run() {
             commands::check_app_update,
             commands::install_app_update,
             session_checkpoint::acknowledge_session_checkpoint,
+            session_checkpoint::diagnostic::record_checkpoint_stage,
             session_checkpoint::receipt::capture_session_checkpoint_receipt,
             session_checkpoint::receipt::commit_session_checkpoint_receipt,
         ])

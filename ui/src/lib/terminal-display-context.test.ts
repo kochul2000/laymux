@@ -8,6 +8,7 @@ import {
   startTerminalDisplayContextSync,
   flushTerminalDisplayContexts,
 } from "./terminal-display-context";
+import { CHECKPOINT_STAGE_TIMEOUT_MS } from "./checkpoint-deadline";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(true) }));
 const history = {
@@ -285,6 +286,47 @@ describe("daemon display context", () => {
         }),
       );
     } finally {
+      stop();
+    }
+  });
+
+  it("응답 없는 전송은 flush를 붙잡지 못하고 응답한 뒤에는 최신 문맥을 보낸다", async () => {
+    const store = register();
+    const stop = startTerminalDisplayContextSync();
+    try {
+      await flushTerminalDisplayContexts();
+      vi.useFakeTimers();
+      let answer!: (supported: boolean) => void;
+      vi.mocked(invoke).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+      store.updateInstanceInfo("t", { lastUserInput: "stuck", lastUserInputAt: 300 });
+      const stuck = flushTerminalDisplayContexts();
+      const failure = expect(stuck).rejects.toThrow(
+        'session checkpoint stage "display" (t) did not respond within 10s',
+      );
+      await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+      await failure;
+
+      // 응답하기 전에는 같은 터미널에 다시 보내지 않는다. 늦게 도착한 옛 문맥이 새 문맥을 덮지 못한다.
+      store.updateInstanceInfo("t", { lastUserInput: "after", lastUserInputAt: 400 });
+      const sent = vi.mocked(invoke).mock.calls.length;
+      await expect(flushTerminalDisplayContexts()).rejects.toThrow("is still unanswered");
+      expect(invoke).toHaveBeenCalledTimes(sent);
+
+      // 응답한 뒤의 flush는 최신 문맥을 전송한다.
+      answer(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await flushTerminalDisplayContexts();
+      expect(invoke).toHaveBeenLastCalledWith(
+        "save_terminal_display_context",
+        expect.objectContaining({ context: expect.objectContaining({ lastUserInput: "after" }) }),
+      );
+    } finally {
+      vi.useRealTimers();
       stop();
     }
   });

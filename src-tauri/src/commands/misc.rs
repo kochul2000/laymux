@@ -751,7 +751,11 @@ pub fn request_terminal_activity_refresh(ids: Vec<String>, state: State<Arc<AppS
 
 /// Tauri command: get CWD for all terminals from backend (single source of truth).
 /// Returns a map of terminal_id → normalized CWD path.
-#[tauri::command]
+///
+/// 세션 체크포인트와 업데이트 인계가 이 응답을 기다린다(ADR-0411). 터미널 카탈로그 락은
+/// 다른 스레드가 프로세스 열거를 하는 동안에도 잡혀 있을 수 있으므로 메인 스레드에서
+/// 기다리지 않는다. 메인 스레드가 그 락에 묶이면 체크포인트 요청 이벤트도 전달되지 않는다.
+#[tauri::command(async)]
 pub fn get_terminal_cwds(
     state: State<Arc<AppState>>,
 ) -> Result<std::collections::HashMap<String, String>, String> {

@@ -13,6 +13,15 @@ import {
 import { createUpdateActivity } from "./update-activity";
 import { setBlockPersist } from "./settings-write-guard";
 
+import {
+  CHECKPOINT_STAGE_TIMEOUT_MS,
+  CHECKPOINT_UNANSWERED_HOLD_MS,
+  _resetCheckpointWaits,
+} from "./checkpoint-deadline";
+
+// 응답을 기다리는 쓰기가 있을 때는 기한(ADR-0411)보다 짧게만 시간을 흘린다.
+const SETTLE_MS = 100;
+
 const { save, clean, defaults } = vi.hoisted(() => ({
   save: vi.fn<(id: string, data: string) => Promise<void>>(),
   clean: vi.fn().mockResolvedValue(0),
@@ -60,6 +69,7 @@ describe("데몬 인계 출력 캐시", () => {
   afterEach(() => {
     cancelUpdateOutputCache();
     setBlockPersist(false);
+    _resetCheckpointWaits();
     for (const id of getTerminalSerializeMap().keys()) unregisterTerminalSerializer(id);
     vi.useRealTimers();
   });
@@ -194,7 +204,7 @@ describe("데몬 인계 출력 캐시", () => {
       );
       mount("b", "before");
       startUpdateOutputCache();
-      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
       expect(save).toHaveBeenCalledWith("b", "before");
       const send = vi.fn().mockResolvedValue(undefined);
       const activity = createUpdateActivity(handoff, send);
@@ -241,7 +251,7 @@ describe("데몬 인계 출력 캐시", () => {
     await vi.advanceTimersToNextTimerAsync();
     a.write("after");
     const committing = cacheDaemonUpdateOutputs(vi.fn());
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
     expect(save.mock.calls).toEqual([["a", "before"]]);
     release();
     await committing;
@@ -304,7 +314,7 @@ describe("데몬 인계 출력 캐시", () => {
     a.write("B");
     cancelUpdateOutputCache();
     const full = cacheTerminalOutputs();
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
     expect(save.mock.calls).toEqual([["a", "A"]]);
     expect(clean).not.toHaveBeenCalled();
     release();
@@ -331,6 +341,83 @@ describe("데몬 인계 출력 캐시", () => {
     await cacheTerminalOutputs();
     expect(a.serialize).toHaveBeenCalledTimes(2);
     expect(clean).toHaveBeenCalledWith(["a", "b", "dock"]);
+  });
+
+  it("응답 없는 사전 쓰기는 큐를 붙잡지 못하고, 끝나기 전에는 같은 기록을 다시 쓰지 않는다", async () => {
+    let finish!: () => void;
+    save.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const a = mount("a", "old");
+    mount("b", "B");
+    startUpdateOutputCache();
+    await vi.advanceTimersByTimeAsync(SETTLE_MS);
+    expect(save.mock.calls).toEqual([["a", "old"]]);
+
+    // 기한이 지나면 사전 저장은 다음 레이어로 넘어가고 인계도 차례를 얻는다.
+    a.write("new");
+    const handoff = cacheDaemonUpdateOutputs(vi.fn());
+    const refused = expect(handoff).rejects.toThrow(
+      'session checkpoint stage "outputs" (a) is still unanswered',
+    );
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await refused;
+    // 오래된 내용이 늦게 도착해 최신 기록을 덮지 못하도록 a는 다시 보내지 않았다.
+    expect(save.mock.calls).toEqual([
+      ["a", "old"],
+      ["b", "B"],
+    ]);
+
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    await cacheDaemonUpdateOutputs(vi.fn());
+    expect(save.mock.calls.at(-1)).toEqual(["a", "new"]);
+  });
+
+  it("끝내 응답하지 않는 쓰기는 보류 상한 뒤 잃어버린 것으로 보고 다시 쓴다", async () => {
+    save.mockReturnValueOnce(new Promise<void>(() => {}));
+    const a = mount("a", "old");
+    const first = cacheDaemonUpdateOutputs(vi.fn());
+    const timedOut = expect(first).rejects.toThrow('stage "outputs"');
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await timedOut;
+    a.write("new");
+    await expect(cacheDaemonUpdateOutputs(vi.fn())).rejects.toThrow("still unanswered");
+
+    // 재시작 전까지 영영 막히는 상태를 만들지 않는다.
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_UNANSWERED_HOLD_MS - CHECKPOINT_STAGE_TIMEOUT_MS);
+    await cacheDaemonUpdateOutputs(vi.fn());
+    expect(save.mock.calls).toEqual([
+      ["a", "old"],
+      ["a", "new"],
+    ]);
+  });
+
+  it("만료된 요청의 인계와 전체 저장은 차례가 와도 아무것도 쓰지 않는다", async () => {
+    mount("a", "A");
+    await expect(cacheDaemonUpdateOutputs(vi.fn(), undefined, () => false)).rejects.toThrow(
+      "update preparation request expired",
+    );
+    await expect(cacheTerminalOutputs(undefined, true, undefined, () => false)).rejects.toThrow(
+      "update preparation request expired",
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(clean).not.toHaveBeenCalled();
+  });
+
+  it("응답 없는 진행 보고는 단계 이름으로 인계를 끝내고 큐를 풀어 준다", async () => {
+    mount("a", "A");
+    const handoff = cacheDaemonUpdateOutputs(() => new Promise<void>(() => {}));
+    const failure = expect(handoff).rejects.toThrow(
+      'session checkpoint stage "progress" did not respond within 10s',
+    );
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+    mount("b", "B");
+    await cacheDaemonUpdateOutputs(vi.fn());
+    expect(save).toHaveBeenLastCalledWith("b", "B");
   });
 
   it("설정 복구 대기 중에는 사전 저장하지 않는다", async () => {

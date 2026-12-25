@@ -179,6 +179,7 @@ mod main_thread_io {
                 "clean_terminal_output_cache",
                 "save_window_geometry",
                 "load_window_geometry",
+                "get_terminal_cwds",
             ],
         ),
         (
@@ -218,6 +219,10 @@ mod main_thread_io {
             &["record_close_diagnostic"],
         ),
         (include_str!("wsl_client.rs"), &["get_legacy_wsl_notice"]),
+        (
+            include_str!("../session_checkpoint/diagnostic.rs"),
+            &["record_checkpoint_stage"],
+        ),
     ];
 
     #[test]

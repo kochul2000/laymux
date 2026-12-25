@@ -19,8 +19,10 @@ let nativeListener:
       requestId: number;
       reason: "watchdog" | "update" | "eviction" | "restart";
       requireConclusive: boolean;
-      terminalIds?: string[];
+      terminalIds?: readonly string[];
       daemonHandoff?: boolean;
+      timeoutMs?: number;
+      requestedAtMs?: number;
     }) => void)
   | undefined;
 
@@ -36,6 +38,10 @@ vi.mock("@/lib/tauri-api", () => ({
   onAppUpdateStatusChanged: vi.fn().mockResolvedValue(() => {}),
 
   reportAppUpdatePreparation: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/lib/terminal-display-context", () => ({
+  flushTerminalDisplayContexts: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@/lib/persist-session", () => ({
@@ -54,6 +60,7 @@ vi.mock("@/lib/persist-session", () => ({
   markSessionDisplayMutation: vi.fn(),
   persistSession: vi.fn().mockResolvedValue(undefined),
   getReusableSessionCheckpointCommit: vi.fn().mockReturnValue(undefined),
+  getCheckpointRunPasses: vi.fn().mockReturnValue(0),
 }));
 
 import {
@@ -75,6 +82,7 @@ import {
   markSessionDisplayMutation,
   persistSession,
   getReusableSessionCheckpointCommit,
+  getCheckpointRunPasses,
 } from "@/lib/persist-session";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useUiStore } from "@/stores/ui-store";
@@ -84,6 +92,12 @@ import { useSessionCheckpointLifecycle } from "./useSessionCheckpointLifecycle";
 import { withCodexStatusCheckpoint } from "@/lib/codex-status-probe";
 import { captureWindowGeometry } from "./useWindowGeometry";
 import { useTerminalDisplayStore } from "@/stores/terminal-display-store";
+import { flushTerminalDisplayContexts } from "@/lib/terminal-display-context";
+import {
+  CHECKPOINT_STAGE_TIMEOUT_MS,
+  _resetCheckpointWaits,
+  withStageDeadline,
+} from "@/lib/checkpoint-deadline";
 
 describe("useSessionCheckpointLifecycle", () => {
   beforeEach(() => {
@@ -561,6 +575,7 @@ it("does not ACK success until terminal history saving finishes", async () => {
     expect.any(Function),
     true,
     expect.objectContaining({ watch: expect.any(Function) }),
+    expect.any(Function),
   );
   expect(acknowledgeSessionCheckpoint).not.toHaveBeenCalled();
   finish();
@@ -585,4 +600,159 @@ it("rejects installation when output preparation fails", async () => {
   await vi.waitFor(() =>
     expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(92, undefined, "cache failed"),
   );
+});
+
+// ADR-0411. 요청마다 Rust 기한보다 먼저 끝나는 프론트 기한이 있다.
+describe("요청 기한", () => {
+  const handoffRequest = {
+    reason: "update",
+    requireConclusive: false,
+    terminalIds: [],
+    daemonHandoff: true,
+    timeoutMs: 40_000,
+  } as const;
+  const commit = { checkpointCommitId: 17, frontendMutationRevision: 4, coverage: [] };
+
+  beforeEach(() => {
+    nativeListener = undefined;
+    vi.clearAllMocks();
+    _resetCheckpointWaits();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("기한이 지나면 실패로 응답하고, 늦게 끝난 저장은 전역 상태를 다시 바꾸지 않는다", async () => {
+    let finishCheckpoint!: (value: typeof commit) => void;
+    vi.mocked(flushSessionCheckpoint).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishCheckpoint = resolve;
+      }),
+    );
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({ requestId: 5, ...handoffRequest });
+    expect(setPreparingUpdate).toHaveBeenLastCalledWith(true);
+
+    await vi.advanceTimersByTimeAsync(34_999);
+    expect(acknowledgeSessionCheckpoint).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+      5,
+      undefined,
+      "frontend session checkpoint timed out after 35s at checkpoint",
+    );
+    expect(setPreparingUpdate).toHaveBeenLastCalledWith(false);
+
+    // Rust는 이미 포기했다. 지금 끝난 저장이 "업데이트 준비 중"을 다시 켜면
+    // 이후의 모든 일반 저장이 거절된다(현장에서 저장이 멈춘 원인).
+    const flagCalls = vi.mocked(setPreparingUpdate).mock.calls.length;
+    finishCheckpoint(commit);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(setPreparingUpdate).mock.calls.length).toBe(flagCalls);
+    expect(cacheDaemonUpdateOutputs).not.toHaveBeenCalled();
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledOnce();
+  });
+
+  it("출력 저장 중 만료되면 응답하지 않은 단계를 밝히고 큐에 남은 저장을 무효로 만든다", async () => {
+    vi.mocked(cacheDaemonUpdateOutputs).mockReturnValueOnce(new Promise(() => {}));
+    void withStageDeadline("outputs", new Promise(() => {}), 60_000).catch(() => {});
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({ requestId: 6, ...handoffRequest });
+    await vi.advanceTimersByTimeAsync(0);
+    const isCurrent = vi.mocked(cacheDaemonUpdateOutputs).mock.calls[0][2]!;
+    expect(isCurrent()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+      6,
+      undefined,
+      "frontend session checkpoint timed out after 35s at outputs (unanswered: outputs 35s)",
+    );
+    expect(isCurrent()).toBe(false);
+  });
+
+  it("변경이 저장보다 빨라 끝나지 않는 실행은 저장 횟수로 드러난다", async () => {
+    vi.mocked(flushSessionCheckpoint).mockReturnValueOnce(new Promise(() => {}));
+    vi.mocked(getCheckpointRunPasses).mockReturnValue(41);
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({ requestId: 10, ...handoffRequest });
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+      10,
+      undefined,
+      "frontend session checkpoint timed out after 35s at checkpoint (pass 41)",
+    );
+    vi.mocked(getCheckpointRunPasses).mockReturnValue(0);
+  });
+
+  it("Rust가 이미 포기했을 만큼 늦게 도착한 요청은 처리하지 않고 바로 실패로 응답한다", async () => {
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    vi.mocked(setPreparingUpdate).mockClear();
+    nativeListener?.({ requestId: 11, ...handoffRequest, requestedAtMs: Date.now() - 72_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+      11,
+      undefined,
+      "session checkpoint request arrived 72s after it was sent",
+    );
+    // 끝난 요청이 일반 저장을 막거나 인계를 실행하지 않는다.
+    expect(flushSessionCheckpoint).not.toHaveBeenCalled();
+    expect(setPreparingUpdate).not.toHaveBeenCalled();
+  });
+
+  it("늦게 도착한 요청은 남은 시간만 기다리고 얼마나 늦었는지 밝힌다", async () => {
+    vi.mocked(flushSessionCheckpoint).mockReturnValueOnce(new Promise(() => {}));
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({ requestId: 12, ...handoffRequest, requestedAtMs: Date.now() - 20_000 });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(acknowledgeSessionCheckpoint).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+      12,
+      undefined,
+      "frontend session checkpoint timed out after 35s at checkpoint (arrived 20s late)",
+    );
+  });
+
+  it("일반 요청도 Rust 기한보다 먼저 실패로 응답한다", async () => {
+    vi.mocked(flushSessionCheckpoint).mockReturnValueOnce(new Promise(() => {}));
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({
+      requestId: 7,
+      reason: "watchdog",
+      requireConclusive: false,
+      timeoutMs: 20_000,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+      7,
+      undefined,
+      "frontend session checkpoint timed out after 15s at checkpoint",
+    );
+    expect(setPreparingUpdate).not.toHaveBeenCalled();
+  });
+
+  it("기한 안에 응답한 요청은 뒤늦은 실패 응답을 남기지 않는다", async () => {
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({ requestId: 8, ...handoffRequest });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(8, 17);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledOnce();
+    // 성공한 준비는 설치·재시작이 이어진다. 일반 저장은 계속 막아 둔다.
+    expect(setPreparingUpdate).toHaveBeenLastCalledWith(true);
+  });
+
+  it("표시 정보 저장이 끝나지 않으면 단계 이름으로 실패한다", async () => {
+    vi.mocked(flushTerminalDisplayContexts).mockReturnValueOnce(new Promise(() => {}));
+    renderHook(() => useSessionCheckpointLifecycle(true));
+    nativeListener?.({ requestId: 9, ...handoffRequest });
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(
+      9,
+      undefined,
+      'session checkpoint stage "display" did not respond within 10s',
+    );
+  });
 });

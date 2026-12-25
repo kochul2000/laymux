@@ -725,6 +725,10 @@ export interface SessionCheckpointRequest {
   terminalIds?: string[];
   /** True only for an entirely daemon-owned, nonempty PTY registry after drain. */
   daemonHandoff?: boolean;
+  /** How long Rust waits for the ACK. The frontend gives up first (ADR-0411). */
+  timeoutMs: number;
+  /** Wall-clock time Rust sent the request. A request delivered late has less time left. */
+  requestedAtMs: number;
 }
 
 export function onSessionCheckpointRequested(

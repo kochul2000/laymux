@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -15,6 +15,7 @@ mod close;
 use close::run_hidden_close_batch;
 pub use close::*;
 pub(crate) mod codex_status;
+pub(crate) mod diagnostic;
 mod eviction;
 mod hints;
 mod mutation;
@@ -47,6 +48,23 @@ struct SessionCheckpointRequest {
     terminal_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     daemon_handoff: bool,
+    /// How long Rust waits for the ACK. The frontend gives up earlier and
+    /// reports the stage that did not answer (ADR-0411).
+    timeout_ms: u64,
+    /// Wall-clock send time. A frontend that receives the event late knows
+    /// how much of the wait is left, or that nobody is waiting any more.
+    requested_at_ms: u64,
+}
+
+/// 프론트가 침묵했을 때 메인 스레드가 살아 있는지 확인하는 한도.
+const MAIN_THREAD_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn response_timeout(reason: &str) -> Duration {
+    if reason == "update" {
+        CHECKPOINT_RESPONSE_TIMEOUT + UPDATE_PREPARATION_TIMEOUT
+    } else {
+        CHECKPOINT_RESPONSE_TIMEOUT
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -237,6 +255,37 @@ impl SessionCheckpointRuntime {
         }
     }
 
+    /// Rust 쪽 대기. 프론트는 이보다 먼저 스스로 포기하고 멈춘 단계를 알린다
+    /// (ADR-0411). 여기서 시간이 다 되면 프론트가 요청을 받지 못했거나 응답할
+    /// 수 없는 상태다.
+    async fn await_response(
+        &self,
+        request_id: u64,
+        receiver: tokio::sync::oneshot::Receiver<CheckpointResponse>,
+        timeout: Duration,
+    ) -> (CheckpointResponse, diagnostic::Outcome) {
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(Ok(commit))) => (Ok(commit), diagnostic::Outcome::Ok),
+            Ok(Ok(Err(error))) => (Err(error), diagnostic::Outcome::Failed),
+            Ok(Err(_)) => (
+                Err("frontend session checkpoint responder stopped".into()),
+                diagnostic::Outcome::Stopped,
+            ),
+            Err(_) => {
+                if let Ok(mut pending) = self.pending.lock_or_err() {
+                    pending.remove(&request_id);
+                }
+                (
+                    Err(format!(
+                        "frontend session checkpoint timed out: no response within {}s",
+                        timeout.as_secs()
+                    )),
+                    diagnostic::Outcome::Timeout,
+                )
+            }
+        }
+    }
+
     fn complete(&self, request_id: u64, response: CheckpointResponse) -> Result<(), String> {
         let sender = self
             .pending
@@ -310,16 +359,17 @@ async fn request_frontend_checkpoint_for_terminals(
             .store(request_id, Ordering::Release);
     }
 
-    if let Err(error) = app.emit(
-        EVENT_SESSION_CHECKPOINT_REQUESTED,
-        SessionCheckpointRequest {
-            request_id,
-            reason,
-            require_conclusive,
-            terminal_ids,
-            daemon_handoff,
-        },
-    ) {
+    let timeout = response_timeout(reason);
+    let request = SessionCheckpointRequest {
+        request_id,
+        reason,
+        require_conclusive,
+        terminal_ids,
+        daemon_handoff,
+        timeout_ms: timeout.as_millis() as u64,
+        requested_at_ms: diagnostic::now_ms(),
+    };
+    if let Err(error) = app.emit(EVENT_SESSION_CHECKPOINT_REQUESTED, request.clone()) {
         let _ = state
             .session_checkpoint
             .pending
@@ -330,23 +380,35 @@ async fn request_frontend_checkpoint_for_terminals(
         ));
     }
 
-    let response_timeout = if reason == "update" {
-        CHECKPOINT_RESPONSE_TIMEOUT + UPDATE_PREPARATION_TIMEOUT
+    let started = Instant::now();
+    let (result, outcome) = state
+        .session_checkpoint
+        .await_response(request_id, receiver, timeout)
+        .await;
+    let elapsed = started.elapsed();
+    // 프론트가 침묵한 이유를 가른다. 메인 스레드가 막혀 있으면 이벤트 전달과 동기
+    // IPC가 함께 멈춰 프론트는 요청을 받지도 응답하지도 못한다.
+    let main_thread = if outcome == diagnostic::Outcome::Timeout {
+        let app = app.clone();
+        let responsive = diagnostic::responds_within(MAIN_THREAD_PROBE_TIMEOUT, move |probe| {
+            app.run_on_main_thread(probe).is_ok()
+        });
+        Some(responsive.await)
     } else {
-        CHECKPOINT_RESPONSE_TIMEOUT
+        None
     };
-    match tokio::time::timeout(response_timeout, receiver).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("frontend session checkpoint responder stopped".into()),
-        Err(_) => {
-            let _ = state
-                .session_checkpoint
-                .pending
-                .lock_or_err()?
-                .remove(&request_id);
-            Err("frontend session checkpoint timed out".into())
-        }
-    }
+    let event = diagnostic::CheckpointDiagnostic::new(
+        &request,
+        elapsed,
+        outcome,
+        result.as_ref().err().map(String::as_str),
+        (reason == "update")
+            .then(|| state.app_update.preparation_diagnostic())
+            .flatten(),
+    )
+    .with_main_thread(main_thread);
+    diagnostic::record(event).await;
+    result
 }
 
 #[tauri::command(async)]
@@ -361,7 +423,13 @@ pub fn acknowledge_session_checkpoint(
         (_, Some(error)) => Err(error),
         _ => Err("frontend did not provide a session checkpoint result".into()),
     };
-    state.session_checkpoint.complete(request_id, response)
+    let answered = response.as_ref().err().cloned();
+    let completed = state.session_checkpoint.complete(request_id, response);
+    if completed.is_err() {
+        // Rust는 이미 포기했다. 프론트가 살아 있었는지와 무엇을 답했는지를 남긴다.
+        diagnostic::record_late_ack(request_id, answered.as_deref());
+    }
+    completed
 }
 
 pub fn start_watchdog(app: AppHandle, state: std::sync::Arc<AppState>) {

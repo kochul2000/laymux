@@ -6,6 +6,7 @@ import type { ProgressReporter } from "./lifecycle-progress";
 import type { UpdateObserver } from "./update-activity";
 import { getTerminalSerializer, type SerializeFn } from "./terminal-serialize-registry";
 import { assertSettingsWriteAllowed, isSettingsWriteBlocked } from "./settings-write-guard";
+import { callStage, withStageDeadline } from "./checkpoint-deadline";
 
 /** Default maximum serialized terminal output size to cache (256KB). Overridden by profileDefaults.maxOutputCacheKB. */
 const DEFAULT_MAX_CACHE_CHARS = 256 * 1024;
@@ -55,6 +56,15 @@ interface SavedOutput {
 }
 let saved = new WeakMap<SerializeFn, SavedOutput>();
 
+/**
+ * 기록 한 건을 기한 안에서만 기다린다. 큐와 인계가 응답 없는 쓰기에 붙잡히지 않는다.
+ * 기한을 넘긴 쓰기는 포기한 뒤에도 디스크에 도착할 수 있다. 응답하기 전에는 같은 기록을
+ * 다시 보내지 않아 오래된 내용이 최신 기록을 덮지 못한다 (ADR-0411).
+ */
+export function saveOutputCache(id: string, data: string): Promise<void> {
+  return callStage("outputs", () => saveTerminalOutputCache(id, data), id);
+}
+
 // 취소된 다운로드의 마지막 IPC가 인계나 일반 종료의 새 기록을 덮지 못하게 한다.
 let pending = Promise.resolve();
 function enqueue(write: () => Promise<void>) {
@@ -98,7 +108,7 @@ async function saveOutput(
   if (!data && !saved.has(serialize)) return;
   // 실패한 빈 기록도 다시 써야 이전 캐시가 살아나지 않는다.
   saved.set(serialize, { id, revision: null, limit });
-  const writing = saveTerminalOutputCache(id, data);
+  const writing = saveOutputCache(id, data);
   onWrite?.(writing);
   await writing;
   if (revision !== undefined) saved.set(serialize, { id, revision, limit });
@@ -150,17 +160,23 @@ export function cancelUpdateOutputCache(): void {
 export function cacheDaemonUpdateOutputs(
   report: ProgressReporter,
   activity?: UpdateObserver,
+  /** 요청이 만료된 뒤 큐에서 차례가 온 인계는 아무것도 쓰지 않는다. */
+  isCurrent: () => boolean = () => true,
 ): Promise<void> {
   cancelUpdateOutputCache();
   if (preparingOutputId) activity?.waitingForOutput(preparingOutputId);
   return enqueue(async () => {
     assertSettingsWriteAllowed();
+    if (!isCurrent()) throw new Error("update preparation request expired");
     const limit = getMaxCacheChars();
     const ids = activeOutputIds().filter((id) => dirty(id, limit));
     let completed = 0;
     const writes = ids.map(async (id) => {
       await saveOutput(id, limit, (writing) => activity?.watch(id, writing, ids.length));
-      await report({ stage: "handoff", completed: ++completed, total: ids.length });
+      await withStageDeadline(
+        "progress",
+        report({ stage: "handoff", completed: ++completed, total: ids.length }),
+      );
     });
     const results = await Promise.allSettled(writes);
     for (const result of results) if (result.status === "rejected") throw result.reason;
