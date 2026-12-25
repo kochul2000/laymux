@@ -32,7 +32,6 @@ use std::time::Duration;
 struct Timing {
     settle: Duration,
     retry: Duration,
-    cap: Duration,
     watchdog: Duration,
 }
 impl Default for Timing {
@@ -40,9 +39,18 @@ impl Default for Timing {
         Self {
             settle: Duration::from_millis(500),
             retry: Duration::from_secs(1),
-            cap: Duration::from_secs(30),
             watchdog: super::CHECKPOINT_WATCHDOG_INTERVAL,
         }
+    }
+}
+impl Timing {
+    /// 확인되지 않은 저장을 다시 시도하기까지의 간격. 두 배씩 늘어 watchdog 주기에
+    /// 수렴한다. 풀리지 않는 pane이 있어도 조회 빈도는 평소의 watchdog보다 높아지지
+    /// 않는다. 대화 변경 힌트가 오면 호출자가 횟수를 0으로 되돌린다.
+    fn retry_delay(&self, attempts: u32) -> Duration {
+        self.retry
+            .saturating_mul(1u32.checked_shl(attempts).unwrap_or(u32::MAX))
+            .min(self.watchdog)
     }
 }
 async fn run<F, Fut>(
@@ -115,13 +123,7 @@ async fn run<F, Fut>(
             retry = None;
             attempts = 0;
         } else {
-            retry = Some(
-                tokio::time::Instant::now()
-                    + timing
-                        .retry
-                        .saturating_mul(1u32 << attempts.min(5))
-                        .min(timing.cap),
-            );
+            retry = Some(tokio::time::Instant::now() + timing.retry_delay(attempts));
             attempts = attempts.saturating_add(1);
         }
     }
@@ -206,7 +208,6 @@ mod tests {
                 Timing {
                     settle: Duration::from_millis(1),
                     retry: Duration::from_millis(2),
-                    cap: Duration::from_millis(8),
                     watchdog: Duration::from_secs(300),
                 },
             )
@@ -248,7 +249,6 @@ mod tests {
                 Timing {
                     settle: Duration::from_millis(1),
                     retry: Duration::from_millis(2),
-                    cap: Duration::from_millis(8),
                     watchdog: Duration::from_secs(300),
                 },
             )
@@ -288,7 +288,6 @@ mod tests {
                 Timing {
                     settle: Duration::from_millis(1),
                     retry: Duration::from_millis(20),
-                    cap: Duration::from_millis(80),
                     watchdog: Duration::from_secs(300),
                 },
             )
@@ -347,7 +346,7 @@ mod tests {
                 let confirmed = !worker_store.checkpoint_needs_retry(commit.revision).unwrap();
                 worker_calls.fetch_add(1, Ordering::SeqCst);
                 async move { Ok(confirmed) }
-            }, Timing { settle: Duration::from_millis(1), retry: Duration::from_millis(2), cap: Duration::from_millis(8), watchdog: Duration::from_secs(300) }).await;
+            }, Timing { settle: Duration::from_millis(1), retry: Duration::from_millis(2), watchdog: Duration::from_secs(300) }).await;
         });
         hints.request();
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -380,6 +379,78 @@ mod tests {
         assert!(hints.revision() > collecting_revision);
         assert!(hints.changed.notified().now_or_never().is_some());
     }
+    /// 풀리지 않는 pane 하나가 전체 귀속 조회를 짧은 간격으로 끝없이 반복시키지 않는다.
+    #[tokio::test(start_paused = true)]
+    async fn an_unresolved_checkpoint_widens_its_retry_to_the_watchdog_interval() {
+        use std::sync::Arc;
+        let hints = Arc::new(CheckpointHints::default());
+        let times = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let worker_hints = hints.clone();
+        let worker_times = times.clone();
+        let worker = tokio::spawn(async move {
+            run(
+                &worker_hints,
+                || false,
+                |_| {
+                    worker_times
+                        .lock()
+                        .unwrap()
+                        .push(tokio::time::Instant::now());
+                    // 미확정 pane이 남은 저장은 매번 부분 저장 알림을 낸다.
+                    worker_hints.request_retry();
+                    async { Ok(false) }
+                },
+                Timing::default(),
+            )
+            .await;
+        });
+        hints.request();
+        tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+        worker.abort();
+        let times = times.lock().unwrap();
+        let gaps: Vec<u64> = times
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).as_secs())
+            .collect();
+        assert_eq!(&gaps[..9], &[1, 2, 4, 8, 16, 32, 64, 128, 256], "{gaps:?}");
+        let watchdog = Timing::default().watchdog.as_secs();
+        assert!(gaps[9..].iter().all(|gap| *gap == watchdog), "{gaps:?}");
+        // 30분 동안 30초 간격이면 60회를 넘는다.
+        assert_eq!(times.len(), 14, "{gaps:?}");
+    }
+
+    /// 간격이 길어진 뒤에도 실제 대화 변경은 기다리지 않고 다시 확인한다.
+    #[tokio::test(start_paused = true)]
+    async fn an_identity_hint_during_a_long_backoff_checks_again_at_once() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        let hints = Arc::new(CheckpointHints::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker_hints = hints.clone();
+        let worker_calls = calls.clone();
+        let worker = tokio::spawn(async move {
+            run(
+                &worker_hints,
+                || false,
+                |_| {
+                    worker_calls.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(false) }
+                },
+                Timing::default(),
+            )
+            .await;
+        });
+        hints.request();
+        // 0.5초에 첫 확인, 이후 간격이 5분까지 늘어난다. 600초 시점의 다음 확인은 811.5초다.
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let before = calls.load(Ordering::SeqCst);
+        assert_eq!(before, 10);
+        hints.request();
+        // 정착 0.5초 뒤 한 번, 다시 1초·2초 간격으로 시작한다.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(calls.load(Ordering::SeqCst) - before, 3);
+        worker.abort();
+    }
+
     #[tokio::test]
     async fn a_partial_success_retries_without_another_hint_and_stops_when_confirmed() {
         use std::sync::{atomic::AtomicUsize, Arc};
@@ -398,7 +469,6 @@ mod tests {
                 Timing {
                     settle: Duration::from_millis(1),
                     retry: Duration::from_millis(2),
-                    cap: Duration::from_millis(8),
                     watchdog: Duration::from_secs(300),
                 },
             )

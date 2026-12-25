@@ -13,6 +13,7 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { useTerminalStore } from "@/stores/terminal-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { seedSessionConfiguration } from "./session-configuration";
+import { callStage } from "./checkpoint-deadline";
 import {
   applySettingsSnapshot,
   type ApplySettingsSnapshotOptions,
@@ -31,6 +32,11 @@ interface CollectSettingsSnapshotOptions {
   includeRuntimeStructuralState?: boolean;
   /** A live daemon keeps the process. Only read the in-memory CWD map. */
   daemonHandoff?: boolean;
+  /**
+   * 중단되면 귀속 조회를 기다리지 않고 조회 실패로 수집한다(이전 값 보존).
+   * 뒤따르는 데몬 인계가 이 조회 결과를 쓰지 않을 때 저장 조정기가 중단한다.
+   */
+  skipAttribution?: AbortSignal;
 }
 
 export type TerminalAttributionState =
@@ -49,6 +55,8 @@ export interface CollectedSessionCheckpoint {
   settings: Settings;
   coverage: TerminalAttributionCoverage[];
   cwdLookupFailed: boolean;
+  /** 실패 사유. 인계 중단 문구가 "응답 없음"과 "오류"를 구분해 보여준다. */
+  cwdLookupError?: unknown;
   attributionLookupFailed: boolean;
 }
 
@@ -168,11 +176,19 @@ async function collectSessionCheckpointInternal(
   const grokMaxAge = settingsState.grok?.sessionMaxAgeHours;
   const includeRuntime = options.includeRuntimeStructuralState !== false;
   const runtimeResults = includeRuntime
-    ? await Promise.allSettled([
-        getTerminalCwds(),
+    ? // ADR-0411. 응답 없는 조회는 실패한 조회와 같다. 저장을 붙잡지 않고
+      // 기존 "조회 실패" 경로(이전 값 보존, 파괴적 요청은 거절)로 내려간다.
+      // 앞선 조회가 아직 응답하지 않았으면 같은 조회를 겹쳐 보내지 않는다.
+      await Promise.allSettled([
+        callStage("cwd", () => getTerminalCwds()),
         options.daemonHandoff
           ? Promise.resolve<TerminalRuntimeAttribution["backendAttributions"]>({})
-          : getTerminalSessionAttributions(maxAge, codexMaxAge, grokMaxAge),
+          : callStage(
+              "attribution",
+              () => getTerminalSessionAttributions(maxAge, codexMaxAge, grokMaxAge),
+              undefined,
+              options.skipAttribution,
+            ),
       ])
     : undefined;
   const backendCwds = runtimeResults?.[0].status === "fulfilled" ? runtimeResults[0].value : {};
@@ -356,6 +372,9 @@ async function collectSessionCheckpointInternal(
     coverage,
     observedCwds: includeRuntime && !cwdLookupFailed ? backendCwds : undefined,
     cwdLookupFailed,
+    ...(runtimeResults?.[0].status === "rejected" && {
+      cwdLookupError: runtimeResults[0].reason as unknown,
+    }),
     attributionLookupFailed: runtime.attributionLookupFailed,
   };
 }

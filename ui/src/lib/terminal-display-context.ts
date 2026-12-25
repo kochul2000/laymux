@@ -2,6 +2,7 @@ import { terminalIndex } from "@/lib/terminal-index";
 import { invoke } from "@tauri-apps/api/core";
 import { useTerminalStore, type TerminalInstance } from "@/stores/terminal-store";
 import { useTerminalDisplayStore } from "@/stores/terminal-display-store";
+import { callStage, withStageDeadline } from "./checkpoint-deadline";
 
 export type TerminalDisplayContext = Partial<
   Pick<
@@ -185,11 +186,18 @@ export function startTerminalDisplayContextSync(): () => void {
         const context = entry.pending;
         entry.pending = undefined;
         try {
-          entry.supported = await invoke<boolean>("save_terminal_display_context", {
+          // ADR-0411. 응답 없는 전송 하나가 이 터미널의 동기화와 업데이트 준비를 붙잡지 않는다.
+          // 응답하기 전에는 같은 터미널에 다시 보내지 않아 옛 문맥이 새 문맥을 덮지 못한다.
+          entry.supported = await callStage(
+            "display",
+            () =>
+              invoke<boolean>("save_terminal_display_context", {
+                id,
+                generation: entry.generation,
+                context,
+              }),
             id,
-            generation: entry.generation,
-            context,
-          });
+          );
           entry.error = undefined;
         } catch (error) {
           entry.error = error;
@@ -240,10 +248,13 @@ export function startTerminalDisplayContextSync(): () => void {
         const initializing = entry;
         initializing.initializing = (async () => {
           try {
-            const value = await invoke<unknown>("get_terminal_display_context", {
-              id: instance.id,
-              generation: initializing.generation,
-            });
+            const value = await withStageDeadline(
+              "display",
+              invoke<unknown>("get_terminal_display_context", {
+                id: instance.id,
+                generation: initializing.generation,
+              }),
+            );
             if (!current(instance.id, initializing)) return;
             const previous = useTerminalDisplayStore.getState().contexts[instance.id];
             const history =

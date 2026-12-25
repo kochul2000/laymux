@@ -91,9 +91,12 @@ import {
   markSessionCheckpointMutation,
   markSessionDisplayMutation,
   saveBeforeClose,
+  cacheTerminalOutputs,
+  getCheckpointRunPasses,
   _resetClosingDown,
   truncateFromEnd,
 } from "./persist-session";
+import { CHECKPOINT_STAGE_TIMEOUT_MS, CHECKPOINT_UNANSWERED_HOLD_MS } from "./checkpoint-deadline";
 import {
   saveSettings as saveUserSettings,
   saveTerminalOutputCache,
@@ -2563,5 +2566,355 @@ describe("truncateFromEnd", () => {
     // Limit to only fit the last line
     const lastLine = lines[1];
     expect(truncateFromEnd(data, lastLine.length)).toBe(lastLine);
+  });
+});
+
+// ADR-0411. 프론트의 어떤 응답 대기도 저장 코디네이터를 영구히 붙잡지 못한다.
+describe("유한 대기", () => {
+  const daemonUpdate = {
+    reason: "update",
+    requireConclusive: false,
+    terminalIds: [],
+    daemonHandoff: true,
+  } as const;
+  const never = <T>() => new Promise<T>(() => {});
+
+  beforeEach(() => {
+    _resetClosingDown();
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState());
+    useSettingsStore.setState(useSettingsStore.getInitialState());
+    useDockStore.setState(useDockStore.getInitialState());
+    useTerminalStore.setState({ instances: [] });
+    vi.clearAllMocks();
+    vi.mocked(saveLocalSession).mockImplementation(async (settings, coverage) =>
+      makeLocalCommit(settings, coverage),
+    );
+    vi.mocked(saveUserSettings).mockResolvedValue(undefined);
+    vi.mocked(getTerminalCwds).mockResolvedValue({});
+    vi.mocked(getTerminalSessionAttributions).mockResolvedValue({});
+    vi.mocked(getTerminalSerializeMap).mockReturnValue(new Map());
+    vi.useFakeTimers();
+  });
+
+  it("귀속 조회 중인 일반 저장에 합류한 데몬 인계는 그 조회를 기다리지 않는다", async () => {
+    const baseline = await flushSessionCheckpoint();
+    vi.mocked(getTerminalSessionAttributions).mockClear();
+    vi.mocked(getTerminalSessionAttributions).mockImplementationOnce(() => never());
+    markSessionCheckpointMutation();
+    const hint = flushSessionCheckpoint({ reason: "completion" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(1);
+
+    // 인계는 귀속을 쓰지 않는다. 시간이 흐르지 않아도 끝난다.
+    const update = await flushSessionCheckpoint(daemonUpdate);
+    expect(update.checkpointCommitId).toBeGreaterThan(baseline.checkpointCommitId);
+    // 일반 저장은 기존의 "조회 실패" 저하 경로로 레이아웃을 남기고 물러난다.
+    await expect(hint).resolves.toBeDefined();
+    expect(vi.mocked(saveLocalSession).mock.calls.at(1)?.slice(2)).toEqual([true, false]);
+
+    // 끊긴 조회가 응답하기 전에는 다음 저장도 같은 조회를 겹쳐 보내지 않는다.
+    markSessionCheckpointMutation();
+    await flushSessionCheckpoint({ reason: "completion" });
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(1);
+  });
+
+  it("인계가 먼저 합류했으면 진행 중인 일반 저장은 귀속 조회를 보내지도 않는다", async () => {
+    await flushSessionCheckpoint();
+    vi.mocked(getTerminalSessionAttributions).mockClear();
+    markSessionCheckpointMutation();
+    // 일반 저장이 귀속 조회에 이르기 전에 인계가 들어온다.
+    const hint = flushSessionCheckpoint({ reason: "completion" });
+    const update = flushSessionCheckpoint(daemonUpdate);
+    await Promise.all([hint, update]);
+    expect(getTerminalSessionAttributions).not.toHaveBeenCalled();
+    expect(vi.mocked(saveLocalSession).mock.calls.at(1)?.slice(2)).toEqual([true, false]);
+  });
+
+  it("확정이 필요한 저장의 귀속 조회는 인계가 합류해도 끊지 않는다", async () => {
+    await flushSessionCheckpoint();
+    vi.mocked(getTerminalSessionAttributions).mockImplementationOnce(() => never());
+    let settled = false;
+    const done = () => (settled = true);
+    void flushSessionCheckpoint({
+      reason: "eviction",
+      requireConclusive: true,
+      terminalIds: ["terminal-x"],
+    }).then(done, done);
+    await vi.advanceTimersByTimeAsync(0);
+    void flushSessionCheckpoint(daemonUpdate).then(done, done);
+
+    // 이 조회의 결과가 곧 판정이다. 기한까지 기다린다.
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS - 1);
+    expect(settled).toBe(false);
+    expect(saveLocalSession).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toBe(true);
+  });
+
+  /** 기한을 넘긴 뒤에야 응답하는 세션 저장. 반환한 함수가 그 응답을 도착시킨다. */
+  function slowSessionSave(): () => void {
+    let answer!: () => void;
+    vi.mocked(saveLocalSession).mockImplementationOnce(
+      (settings, coverage) =>
+        new Promise((resolve) => {
+          answer = () => resolve(makeLocalCommit(settings, coverage));
+        }),
+    );
+    return () => answer();
+  }
+
+  it("세션 저장이 응답하지 않으면 단계 이름으로 실패하고 응답한 뒤에야 다시 저장한다", async () => {
+    const answer = slowSessionSave();
+    const stuck = flushSessionCheckpoint({ reason: "watchdog" });
+    const failure = expect(stuck).rejects.toThrow(
+      'session checkpoint stage "session" did not respond within 10s',
+    );
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+
+    // 늦게 도착할 옛 저장이 새 저장을 덮지 않도록 응답 전에는 다시 보내지 않는다.
+    await expect(flushSessionCheckpoint({ reason: "watchdog" })).rejects.toThrow(
+      'session checkpoint stage "session" is still unanswered',
+    );
+    expect(saveLocalSession).toHaveBeenCalledTimes(1);
+
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    const next = await flushSessionCheckpoint({ reason: "watchdog" });
+    expect(next.checkpointCommitId).toBeGreaterThan(0);
+    expect(saveLocalSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("응답 없던 세션 저장 뒤의 인계는 이전 커밋 번호를 재사용하지 않는다", async () => {
+    const old = await flushSessionCheckpoint();
+    const answer = slowSessionSave();
+    const stuck = flushSessionCheckpoint({ reason: "watchdog" });
+    const failure = expect(stuck).rejects.toThrow('stage "session"');
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+
+    // 포기한 쓰기가 뒤늦게 DB에 도착했다. 이전 번호는 더는 "마지막 커밋"이 아니다.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    const handoff = await flushSessionCheckpoint(daemonUpdate);
+    expect(handoff.checkpointCommitId).toBeGreaterThan(old.checkpointCommitId);
+  });
+
+  it("포기한 세션 저장이 다시 보낸 저장보다 늦게 도착하면 인계는 그 사이의 커밋을 재사용하지 않는다", async () => {
+    await flushSessionCheckpoint();
+    const answer = slowSessionSave();
+    const stuck = flushSessionCheckpoint({ reason: "watchdog" });
+    const failure = expect(stuck).rejects.toThrow('stage "session"');
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+
+    // 보류가 끝나 다시 보낸 저장은 성공하고, 변경이 없는 인계는 그 커밋을 재사용한다.
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_UNANSWERED_HOLD_MS);
+    const resent = await flushSessionCheckpoint({ reason: "watchdog" });
+    expect((await flushSessionCheckpoint(daemonUpdate)).checkpointCommitId).toBe(
+      resent.checkpointCommitId,
+    );
+
+    // 옛 저장이 이제야 DB에 도착해 다시 보낸 저장을 덮었다. 재사용하면 옛 내용으로 재시작한다.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    const handoff = await flushSessionCheckpoint(daemonUpdate);
+    expect(handoff.checkpointCommitId).toBeGreaterThan(resent.checkpointCommitId);
+    // 다시 쓴 뒤에는 재사용한다.
+    expect((await flushSessionCheckpoint(daemonUpdate)).checkpointCommitId).toBe(
+      handoff.checkpointCommitId,
+    );
+  });
+
+  it("포기한 설정 저장이 다시 보낸 저장보다 늦게 도착하면 다음 저장이 설정을 다시 쓴다", async () => {
+    await flushSessionCheckpoint();
+    useSettingsStore.setState({ language: "en" });
+    let answer!: () => void;
+    vi.mocked(saveUserSettings).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const stuck = flushSessionCheckpoint({ reason: "mutation" });
+    const failure = expect(stuck).rejects.toThrow('stage "settings"');
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_UNANSWERED_HOLD_MS);
+    await flushSessionCheckpoint({ reason: "mutation" });
+    const written = vi.mocked(saveUserSettings).mock.calls.length;
+    // 설정이 그대로면 다시 쓰지 않는다.
+    await flushSessionCheckpoint({ reason: "mutation" });
+    expect(saveUserSettings).toHaveBeenCalledTimes(written);
+
+    // 옛 설정이 이제야 파일에 도착했다. 설정을 다시 바꾸지 않아도 다음 저장이 바로잡는다.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    await flushSessionCheckpoint({ reason: "mutation" });
+    expect(saveUserSettings).toHaveBeenCalledTimes(written + 1);
+    await flushSessionCheckpoint({ reason: "mutation" });
+    expect(saveUserSettings).toHaveBeenCalledTimes(written + 1);
+  });
+
+  it("끊긴 귀속 조회가 응답하기 전의 확정 저장은 조회를 겹쳐 보내지 않고 실패하며 응답한 뒤에는 조회한다", async () => {
+    await flushSessionCheckpoint();
+    vi.mocked(getTerminalSessionAttributions).mockClear();
+    let answer!: () => void;
+    vi.mocked(getTerminalSessionAttributions).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({});
+        }),
+    );
+    markSessionCheckpointMutation();
+    const hint = flushSessionCheckpoint({ reason: "completion" });
+    await vi.advanceTimersByTimeAsync(0);
+    await flushSessionCheckpoint(daemonUpdate);
+    await hint;
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(1);
+
+    const eviction = {
+      reason: "eviction",
+      requireConclusive: true,
+      terminalIds: ["terminal-x"],
+    } as const;
+    const refused = expect(flushSessionCheckpoint(eviction)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refused;
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(1);
+
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    const retried = flushSessionCheckpoint(eviction).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await retried;
+    expect(vi.mocked(getTerminalSessionAttributions).mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("앞선 귀속 조회가 아직 응답하지 않았으면 다음 저장은 조회를 겹쳐 보내지 않고 바로 저하 저장한다", async () => {
+    await flushSessionCheckpoint();
+    vi.mocked(getTerminalSessionAttributions).mockClear();
+    vi.mocked(getTerminalSessionAttributions).mockImplementationOnce(() => never());
+    markSessionCheckpointMutation();
+    const first = flushSessionCheckpoint({ reason: "completion" });
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await first;
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(1);
+
+    // 느린 백엔드에 같은 조회가 쌓이지 않는다. 기한을 다시 기다리지도 않는다.
+    markSessionCheckpointMutation();
+    const second = await flushSessionCheckpoint({ reason: "completion" });
+    expect(getTerminalSessionAttributions).toHaveBeenCalledTimes(1);
+    expect(second.checkpointCommitId).toBeGreaterThan(0);
+  });
+
+  it("설정 저장이 응답하지 않으면 단계 이름으로 실패한다", async () => {
+    await flushSessionCheckpoint();
+    useSettingsStore.setState({ language: "en" });
+    vi.mocked(saveUserSettings).mockImplementationOnce(() => never());
+    const stuck = flushSessionCheckpoint({ reason: "mutation" });
+    const failure = expect(stuck).rejects.toThrow(
+      'session checkpoint stage "settings" did not respond within 10s',
+    );
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+  });
+
+  it("인계의 작업 폴더 조회가 응답하지 않으면 원인을 밝혀 설치를 중단한다", async () => {
+    await flushSessionCheckpoint();
+    vi.mocked(getTerminalCwds).mockImplementationOnce(() => never());
+    const stuck = flushSessionCheckpoint(daemonUpdate);
+    const failure = expect(stuck).rejects.toThrow(
+      'CWD lookup failed during terminal handoff: session checkpoint stage "cwd" did not respond within 10s',
+    );
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await failure;
+  });
+
+  it("실패한 실행에 합류했던 파괴적 요청의 옵션은 다음 인계에 남지 않는다", async () => {
+    await flushSessionCheckpoint();
+    let failSave!: (error: Error) => void;
+    vi.mocked(saveLocalSession).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          failSave = reject;
+        }),
+    );
+    markSessionCheckpointMutation();
+    const first = flushSessionCheckpoint({ reason: "watchdog" });
+    await vi.waitFor(() => expect(saveLocalSession).toHaveBeenCalledTimes(2));
+    const joined = flushSessionCheckpoint({
+      reason: "eviction",
+      requireConclusive: true,
+      terminalIds: ["terminal-hidden"],
+    });
+    failSave(new Error("disk full"));
+    await expect(first).rejects.toThrow("disk full");
+    await expect(joined).rejects.toThrow("disk full");
+
+    vi.mocked(getTerminalSessionAttributions).mockClear();
+    await flushSessionCheckpoint(daemonUpdate);
+    expect(getTerminalSessionAttributions).not.toHaveBeenCalled();
+  });
+
+  it("실행이 끝나는 순간에 들어온 요청도 자기 옵션으로 한 번은 저장된다", async () => {
+    // 마지막 응답과 같은 틱의 어느 마이크로태스크에서 요청하든 결과가 같아야 한다.
+    for (let hops = 0; hops <= 40; hops += 1) {
+      _resetClosingDown();
+      const observed = vi.fn();
+      let late: Promise<unknown> | undefined;
+      vi.mocked(saveLocalSession).mockImplementationOnce((settings, coverage) => {
+        const commit = Promise.resolve(makeLocalCommit(settings, coverage));
+        let chain: Promise<unknown> = commit;
+        for (let hop = 0; hop < hops; hop += 1) chain = chain.then(() => undefined);
+        void chain.then(() => {
+          late = flushSessionCheckpoint({ updateActivity: observed });
+        });
+        return commit;
+      });
+      markSessionCheckpointMutation();
+      await flushSessionCheckpoint();
+      await vi.advanceTimersByTimeAsync(0);
+      await late;
+      expect(observed, `hops=${hops}`).toHaveBeenCalledWith("observe");
+    }
+  });
+
+  it("진행 중인 실행이 몇 번째 저장인지 알려 주고 끝나면 0으로 돌아간다", async () => {
+    expect(getCheckpointRunPasses()).toBe(0);
+    const seen: number[] = [];
+    vi.mocked(saveLocalSession)
+      .mockImplementationOnce(async (settings, coverage) => {
+        seen.push(getCheckpointRunPasses());
+        // 저장 중 들어온 변경은 같은 실행의 다음 저장으로 이어진다.
+        markSessionCheckpointMutation();
+        return makeLocalCommit(settings, coverage);
+      })
+      .mockImplementationOnce(async (settings, coverage) => {
+        seen.push(getCheckpointRunPasses());
+        return makeLocalCommit(settings, coverage);
+      });
+    await flushSessionCheckpoint();
+    expect(seen).toEqual([1, 2]);
+    expect(getCheckpointRunPasses()).toBe(0);
+  });
+
+  it("기록 저장 한 건이 응답하지 않아도 나머지 기록과 정리는 끝난다", async () => {
+    vi.mocked(getTerminalSerializeMap).mockReturnValue(
+      new Map([
+        ["pane-stuck", () => "stuck"],
+        ["pane-ok", () => "ok"],
+      ]),
+    );
+    vi.mocked(saveTerminalOutputCache).mockImplementation((id) =>
+      id === "pane-stuck" ? never() : Promise.resolve(),
+    );
+    const caching = cacheTerminalOutputs();
+    await vi.advanceTimersByTimeAsync(CHECKPOINT_STAGE_TIMEOUT_MS);
+    await expect(caching).resolves.toBeUndefined();
+    expect(saveTerminalOutputCache).toHaveBeenCalledTimes(2);
+    expect(cleanTerminalOutputCache).toHaveBeenCalledOnce();
+    vi.mocked(saveTerminalOutputCache).mockResolvedValue(undefined);
   });
 });

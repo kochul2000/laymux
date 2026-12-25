@@ -1,11 +1,8 @@
 //! 명시적 종료 디버깅용. 문자열 원문과 사용자 지정 경로를 IPC로 받지 않는다.
 use crate::constants::{EXIT_LOG, EXIT_LOG_MAX_BYTES, EXIT_PREVIOUS_LOG};
-use crate::{error::AppError, lock_ext::MutexExt, state::AppState};
+use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tauri::State;
 
 #[derive(Deserialize, Serialize)]
@@ -100,31 +97,27 @@ pub fn record_close_diagnostic(
         return Err("No active close".into());
     }
     let path = crate::local_state::state_path()?.with_file_name(EXIT_LOG);
-    Ok(append(&path, &event, EXIT_LOG_MAX_BYTES)?)
-}
-
-fn append(path: &Path, event: &CloseDiagnostic, limit: u64) -> Result<(), AppError> {
-    static WRITER: Mutex<()> = Mutex::new(());
-    let mut line = serde_json::to_vec(event)?;
-    line.push(b'\n');
-    let _guard = WRITER.lock_or_err()?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    if path.try_exists()? && path.metadata()?.len() + line.len() as u64 > limit {
-        fs::rename(path, path.with_file_name(EXIT_PREVIOUS_LOG))?;
-    }
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?
-        .write_all(&line)?;
-    Ok(())
+    Ok(crate::diagnostic_log::append(
+        &path,
+        EXIT_PREVIOUS_LOG,
+        &event,
+        EXIT_LOG_MAX_BYTES,
+    )?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::Path;
+
+    fn append(
+        path: &Path,
+        event: &CloseDiagnostic,
+        limit: u64,
+    ) -> Result<(), crate::error::AppError> {
+        crate::diagnostic_log::append(path, EXIT_PREVIOUS_LOG, event, limit)
+    }
 
     fn event(seq: u32) -> CloseDiagnostic {
         serde_json::from_value(serde_json::json!({
