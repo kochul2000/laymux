@@ -27,7 +27,9 @@ pub fn cancel_app_close(state: State<'_, Arc<AppState>>) -> Result<(), String> {
         .lock_or_err()?
         .is_some()
     {
-        return Err("Wait for Codex status preparation to settle before cancelling close".into());
+        let error = "Wait for Codex status preparation to settle before cancelling close";
+        tracing::warn!(target: crate::app_log::LIFECYCLE, error, "app close cancel refused");
+        return Err(error.into());
     }
     if state.app_update.cancel_close() {
         tracing::info!(target: crate::app_log::LIFECYCLE, "app close cancelled");

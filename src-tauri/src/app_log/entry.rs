@@ -1,0 +1,245 @@
+//! 파일의 한 줄과, 사건에서 그 줄을 읽어 내는 방법.
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Serialize;
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Metadata};
+
+use super::limiter::Skipped;
+use super::{FRONTEND, LIFECYCLE};
+use crate::constants::{APP_LOG_FIELD_MAX_CHARS, APP_LOG_MAX_FIELDS, APP_LOG_MESSAGE_MAX_CHARS};
+
+/// 기록 체계가 스스로 남기는 줄의 대상.
+const OWN_TARGET: &str = "app_log";
+const DROPPED: &str = "entries dropped";
+const UNWRITTEN: &str = "entries not written";
+const SKIPPED: &str = "records skipped";
+/// `tracing-log`가 `log` 크레이트의 기록을 옮길 때 쓰는 대상과 이름.
+const LOG_BRIDGE: (&str, &str) = ("log", "log event");
+
+/// 파일의 한 줄.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Entry {
+    pub(super) at_ms: u64,
+    /// 쓴 프로세스. 업데이트 앞뒤의 두 앱과 함께 뜬 창들이 같은 파일에 쓴다.
+    pub(super) pid: u32,
+    pub(super) level: &'static str,
+    pub(super) target: String,
+    /// 호출 지점. 크레이트의 `src` 아래 경로와 줄.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) src: Option<String>,
+    pub(super) message: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) fields: BTreeMap<String, String>,
+    /// 프론트가 같은 문구라서 보내지 않은 수.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(super) suppressed: u32,
+    /// 수명 주기 파일에도 남긴다.
+    #[serde(skip)]
+    pub(super) lifecycle: bool,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
+impl Entry {
+    pub(super) fn from_event(event: &Event<'_>, site: Site, at_ms: u64) -> Self {
+        let mut read = Fields::default();
+        event.record(&mut read);
+        Self {
+            at_ms,
+            pid: std::process::id(),
+            level: level_name(event.metadata().level()),
+            lifecycle: read.lifecycle || site.target == LIFECYCLE,
+            target: site.target,
+            src: site.src,
+            message: read.message,
+            fields: read.fields,
+            suppressed: read.suppressed,
+        }
+    }
+
+    /// 큐가 가득 차 버린 기록을 대신하는 줄.
+    pub(super) fn dropped(count: u64, at_ms: u64) -> Self {
+        Self::counted(OWN_TARGET.into(), None, DROPPED, count, at_ms, true)
+    }
+
+    /// 디스크에 쓰지 못한 기록을 대신하는 줄.
+    pub(super) fn unwritten(count: u64, at_ms: u64) -> Self {
+        Self::counted(OWN_TARGET.into(), None, UNWRITTEN, count, at_ms, true)
+    }
+
+    /// 한도를 넘어 남기지 않은 기록을 대신하는 줄. 그 지점의 대상과 위치를 쓴다.
+    pub(super) fn skipped(skipped: Skipped<Site>, at_ms: u64) -> Self {
+        let Site { target, src } = skipped.site;
+        let lifecycle = target == LIFECYCLE;
+        let count = u64::from(skipped.count);
+        let mut entry = Self::counted(target, src, SKIPPED, count, at_ms, lifecycle);
+        entry
+            .fields
+            .insert("since_ms".into(), skipped.since_ms.to_string());
+        entry
+    }
+
+    fn counted(
+        target: String,
+        src: Option<String>,
+        message: &str,
+        count: u64,
+        at_ms: u64,
+        lifecycle: bool,
+    ) -> Self {
+        Self {
+            at_ms,
+            pid: std::process::id(),
+            level: level_name(&Level::WARN),
+            target,
+            src,
+            message: message.into(),
+            fields: BTreeMap::from([("count".into(), count.to_string())]),
+            suppressed: 0,
+            lifecycle,
+        }
+    }
+}
+
+/// 한도를 따로 세는 호출 지점.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Site {
+    pub(super) target: String,
+    pub(super) src: Option<String>,
+}
+
+impl Site {
+    pub(super) fn of(event: &Event<'_>) -> Self {
+        let metadata = event.metadata();
+        // `log` 크레이트를 거친 사건은 수준마다 호출 지점이 하나다. 원래 위치는 필드에 있다.
+        let mut origin = LogOrigin::default();
+        if (metadata.target(), metadata.name()) == LOG_BRIDGE {
+            event.record(&mut origin);
+        }
+        let file = origin.file.as_deref().or(metadata.file());
+        let line = origin.line.or(metadata.line().map(u64::from));
+        let target = origin
+            .target
+            .unwrap_or_else(|| metadata.target().to_owned());
+        // 프론트의 기록은 모두 같은 전달 지점을 지난다. 위치가 뜻이 없다.
+        let src = file.filter(|_| target != FRONTEND).map(|file| match line {
+            Some(line) => format!("{}:{line}", source_file(file)),
+            None => source_file(file),
+        });
+        Self { target, src }
+    }
+}
+
+/// `log` 크레이트의 기록이 싣고 온 원래 위치. 문구는 여기서 만들지 않는다.
+#[derive(Default)]
+struct LogOrigin {
+    target: Option<String>,
+    file: Option<String>,
+    line: Option<u64>,
+}
+
+impl Visit for LogOrigin {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "log.target" => self.target = Some(value.to_owned()),
+            "log.file" => self.file = Some(value.to_owned()),
+            _ => {}
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == "log.line" {
+            self.line = Some(value);
+        }
+    }
+
+    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
+}
+
+/// 크레이트의 `src` 아래 경로. 빌드한 기기의 절대 경로를 남기지 않는다.
+pub(super) fn source_file(file: &str) -> String {
+    let file = file.replace('\\', "/");
+    let relative = match file.rfind("/src/") {
+        Some(at) => &file[at + "/src/".len()..],
+        None => file
+            .strip_prefix("src/")
+            .unwrap_or_else(|| file.rsplit('/').next().unwrap_or(&file)),
+    };
+    relative.to_owned()
+}
+
+fn level_name(level: &Level) -> &'static str {
+    match *level {
+        Level::ERROR => "error",
+        Level::WARN => "warn",
+        Level::INFO => "info",
+        Level::DEBUG => "debug",
+        Level::TRACE => "trace",
+    }
+}
+
+/// 글자 수로 자르고 잘린 자리를 표시한다.
+pub(crate) fn clip(mut text: String, max_chars: usize) -> String {
+    if let Some((cut, _)) = text.char_indices().nth(max_chars) {
+        text.truncate(cut);
+        text.push('…');
+    }
+    text
+}
+
+#[derive(Default)]
+struct Fields {
+    message: String,
+    fields: BTreeMap<String, String>,
+    suppressed: u32,
+    lifecycle: bool,
+}
+
+impl Fields {
+    fn put(&mut self, name: &str, value: String) {
+        match name {
+            "message" => self.message = clip(value, APP_LOG_MESSAGE_MAX_CHARS),
+            "suppressed" => self.suppressed = value.parse().unwrap_or(0),
+            "lifecycle" => self.lifecycle = value == "true",
+            // `log` 크레이트가 싣는 원래 위치. `Site`가 읽는다.
+            _ if name.starts_with("log.") => {}
+            _ if self.fields.len() < APP_LOG_MAX_FIELDS => {
+                self.fields
+                    .insert(name.to_owned(), clip(value, APP_LOG_FIELD_MAX_CHARS));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Visit for Fields {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.put(field.name(), value.to_owned());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.put(field.name(), format!("{value:?}"));
+    }
+}
+
+/// 파일에 남길 사건인지. 수준과 대상만 보므로 호출 지점마다 한 번만 판정된다.
+///
+/// 정보 수준은 앱 자신의 모듈만 받는다. 서드파티의 정보 로그는 진단 가치에 비해
+/// 세션 식별자 같은 값이 많다.
+pub(crate) fn records(metadata: &Metadata<'_>) -> bool {
+    if !metadata.is_event() {
+        return false;
+    }
+    let level = *metadata.level();
+    if level <= Level::WARN {
+        return true;
+    }
+    let target = metadata.target();
+    level == Level::INFO
+        && (target == LIFECYCLE || target == FRONTEND || target.starts_with("laymux"))
+}

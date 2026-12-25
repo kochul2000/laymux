@@ -1,34 +1,46 @@
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::{Layer, SubscriberExt};
 
-use super::frontend::{admit, emit, FrontendLog};
-use super::scrub::Scrubber;
-use super::writer::{self, Message, Queue};
-use super::{
-    clip, records, source_file, subscriber, AppLogLayer, Captured, Entry, Limiter, FRONTEND,
-    LIFECYCLE,
-};
+use super::entry::source_file;
+use super::frontend::{emit, FrontendLog};
+use super::limiter::{Limiter, Skipped};
+use super::writer::{Message, Queue};
+use super::{clip, policy, subscriber, AppLogLayer, Captured, Entry, FRONTEND, LIFECYCLE};
 use crate::constants::{
-    APP_LOG, APP_LOG_CALLSITE_BURST, APP_LOG_CALLSITE_WINDOW, APP_LOG_FIELD_MAX_CHARS,
-    APP_LOG_MAX_FIELDS, APP_LOG_MESSAGE_MAX_CHARS, FRONTEND_LOG_LATE_MS,
-    FRONTEND_LOG_MESSAGE_MAX_CHARS, FRONTEND_LOG_PER_MINUTE, FRONTEND_LOG_STACK_MAX_CHARS,
+    APP_LOG_CALLSITE_BURST, APP_LOG_CALLSITE_WINDOW, APP_LOG_FIELD_MAX_CHARS, APP_LOG_MAX_FIELDS,
+    APP_LOG_MESSAGE_MAX_CHARS, FRONTEND_LOG_LATE_MS, FRONTEND_LOG_MESSAGE_MAX_CHARS,
+    FRONTEND_LOG_PER_MINUTE, FRONTEND_LOG_STACK_MAX_CHARS,
 };
 
-/// 이 스레드의 사건만 받는 구독자로 실행하고 큐에 들어간 기록을 돌려준다.
+/// 이 스레드의 사건만 받는 프로덕션 계층으로 실행하고 큐에 들어간 기록을 돌려준다.
+/// `flush`가 하듯 끝에서 남기지 않은 수를 거둔다.
 fn capture(run: impl FnOnce()) -> Vec<Entry> {
-    let (queue, receiver, _dropped) = Queue::for_test(256);
-    let layer = AppLogLayer::new(queue).with_filter(filter_fn(records));
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), run);
+    let (queue, receiver, _dropped) = Queue::for_test(1024);
+    let layer = AppLogLayer::new(queue);
+    let shared = Arc::clone(&layer.0);
+    let subscriber = tracing_subscriber::registry().with(layer.with_filter(policy()));
+    tracing::subscriber::with_default(subscriber, run);
+    shared.report_skipped();
     receiver
         .try_iter()
         .filter_map(|message| match message {
-            Message::Entry(entry) => Some(entry),
+            Message::Entry { entry, .. } => Some(entry),
             Message::Flush(_) => None,
         })
         .collect()
+}
+
+fn messages(entries: &[Entry]) -> Vec<&str> {
+    entries.iter().map(|entry| entry.message.as_str()).collect()
+}
+
+fn count(entries: &[Entry], message: &str) -> usize {
+    entries
+        .iter()
+        .filter(|entry| entry.message == message)
+        .count()
 }
 
 #[test]
@@ -36,14 +48,14 @@ fn other_modules_see_their_records_in_the_file_format() {
     let captured = Captured::start();
     tracing::warn!(target: LIFECYCLE, stage = "Preparing", "update failed");
 
+    let entries = captured.entries();
     assert_eq!(
-        captured.entries()[0]["fields"],
+        entries[0]["fields"],
         serde_json::json!({"stage": "Preparing"})
     );
-}
-
-fn messages(entries: &[Entry]) -> Vec<&str> {
-    entries.iter().map(|entry| entry.message.as_str()).collect()
+    assert_eq!(entries[0]["pid"], std::process::id());
+    // 어느 파일로 갈지는 파일의 내용이 아니다.
+    assert!(entries[0].get("lifecycle").is_none());
 }
 
 #[test]
@@ -72,6 +84,9 @@ fn warnings_and_errors_are_recorded_from_any_crate_but_information_only_from_the
     assert_eq!(entries[2].level, "info");
     assert_eq!(entries[0].target, "wry::webview");
     assert!(entries[2].target.starts_with("laymux"));
+    // 수명 주기 단계만 수명 주기 파일에도 간다.
+    let lifecycle: Vec<bool> = entries.iter().map(|entry| entry.lifecycle).collect();
+    assert_eq!(lifecycle, [false, false, false, true]);
 }
 
 #[test]
@@ -102,6 +117,7 @@ fn an_entry_keeps_the_message_the_fields_and_the_call_site() {
     assert_eq!(entry.fields["stage"], "Some(\"download\")");
     assert_eq!(entry.fields["name"], "plain");
     assert_eq!(entry.suppressed, 0);
+    assert_eq!(entry.pid, std::process::id());
     assert!(entry.at_ms > 1_600_000_000_000);
 }
 
@@ -180,189 +196,169 @@ fn long_text_and_extra_fields_are_cut() {
 }
 
 #[test]
-fn a_call_site_that_keeps_firing_leaves_a_burst_then_the_count_it_skipped() {
+fn a_site_that_keeps_firing_leaves_a_burst_and_then_the_count_it_skipped() {
     let started = Instant::now();
     let mut limiter = Limiter::new();
-    for _ in 0..APP_LOG_CALLSITE_BURST {
-        assert_eq!(limiter.admit("noisy", started), Some(0));
+    let mut ended = Vec::new();
+    for _ in 0..3 {
+        assert!(limiter.admit(&"noisy", 3, started, 1_000, &mut ended));
     }
     for _ in 0..7 {
-        assert_eq!(
-            limiter.admit("noisy", started + Duration::from_secs(1)),
-            None
-        );
+        let later = started + Duration::from_secs(1);
+        assert!(!limiter.admit(&"noisy", 3, later, 2_000, &mut ended));
     }
     // 다른 지점은 영향을 받지 않는다.
-    assert_eq!(limiter.admit("quiet", started), Some(0));
+    assert!(limiter.admit(&"quiet", 3, started, 1_000, &mut ended));
+    assert!(ended.is_empty());
 
     let next = started + APP_LOG_CALLSITE_WINDOW;
-    assert_eq!(limiter.admit("noisy", next), Some(7));
-    assert_eq!(limiter.admit("noisy", next), Some(0));
+    assert!(limiter.admit(&"noisy", 3, next, 61_000, &mut ended));
+    let skipped = Skipped {
+        site: "noisy",
+        count: 7,
+        since_ms: 1_000,
+    };
+    assert_eq!(ended, [skipped]);
+    // 알린 수는 다시 알리지 않는다.
+    assert!(limiter.drain().is_empty());
 }
 
 #[test]
-fn lifecycle_steps_are_never_limited_and_ordinary_bursts_are() {
+fn a_site_that_went_quiet_is_reported_when_any_other_site_records() {
+    let started = Instant::now();
+    let mut limiter = Limiter::new();
+    let mut ended = Vec::new();
+    assert!(limiter.admit(&"noisy", 1, started, 1_000, &mut ended));
+    for _ in 0..4 {
+        assert!(!limiter.admit(&"noisy", 1, started, 1_000, &mut ended));
+    }
+
+    let later = started + APP_LOG_CALLSITE_WINDOW;
+    assert!(limiter.admit(&"other", 1, later, 61_000, &mut ended));
+
+    assert_eq!(ended.len(), 1);
+    assert_eq!((ended[0].site, ended[0].count), ("noisy", 4));
+}
+
+#[test]
+fn a_site_reports_its_own_finished_window_between_sweeps() {
+    let started = Instant::now();
+    let at = |seconds: u64| started + Duration::from_secs(seconds);
+    let mut limiter = Limiter::new();
+    let mut ended = Vec::new();
+    assert!(limiter.admit(&"first", 1, at(0), 0, &mut ended));
+    assert!(limiter.admit(&"late", 1, at(30), 30_000, &mut ended));
+    assert!(!limiter.admit(&"late", 1, at(31), 31_000, &mut ended));
+    // 거두는 때가 와도 아직 열린 구간은 남는다.
+    assert!(limiter.admit(&"first", 1, at(60), 60_000, &mut ended));
+    assert!(ended.is_empty());
+
+    assert!(limiter.admit(&"late", 1, at(90), 90_000, &mut ended));
+
+    assert_eq!(ended.len(), 1);
+    assert_eq!(
+        (ended[0].site, ended[0].count, ended[0].since_ms),
+        ("late", 1, 30_000)
+    );
+}
+
+#[test]
+fn counts_not_yet_reported_can_be_taken_before_the_window_ends() {
+    let started = Instant::now();
+    let mut limiter = Limiter::new();
+    let mut ended = Vec::new();
+    assert!(limiter.admit(&"noisy", 1, started, 5, &mut ended));
+    assert!(!limiter.admit(&"noisy", 1, started, 5, &mut ended));
+    assert!(!limiter.admit(&"noisy", 1, started, 5, &mut ended));
+
+    let taken = limiter.drain();
+
+    assert_eq!(taken.len(), 1);
+    assert_eq!((taken[0].count, taken[0].since_ms), (2, 5));
+    assert!(limiter.drain().is_empty());
+    // 구간은 그대로다. 한도는 다시 열리지 않는다.
+    assert!(!limiter.admit(&"noisy", 1, started, 5, &mut ended));
+}
+
+#[test]
+fn a_storm_leaves_a_burst_and_one_line_that_says_how_many_were_skipped() {
     let repeats = APP_LOG_CALLSITE_BURST + 10;
     let entries = capture(|| {
         for _ in 0..repeats {
-            tracing::info!(target: LIFECYCLE, "step");
-        }
-        for _ in 0..repeats {
             tracing::warn!("storm");
         }
+        // 수명 주기 단계도 한 지점이 파일을 채우지는 못한다.
+        for _ in 0..repeats {
+            tracing::info!(target: LIFECYCLE, "step");
+        }
+        tracing::warn!("once");
     });
 
-    let count = |message: &str| entries.iter().filter(|e| e.message == message).count();
-    assert_eq!(count("step"), repeats as usize);
-    assert_eq!(count("storm"), APP_LOG_CALLSITE_BURST as usize);
+    assert_eq!(count(&entries, "storm"), APP_LOG_CALLSITE_BURST as usize);
+    assert_eq!(count(&entries, "step"), APP_LOG_CALLSITE_BURST as usize);
+    assert_eq!(count(&entries, "once"), 1);
+    let skipped: Vec<&Entry> = entries
+        .iter()
+        .filter(|entry| entry.message == "records skipped")
+        .collect();
+    assert_eq!(skipped.len(), 2);
+    for summary in skipped {
+        // 건너뛴 지점의 대상과 위치를 그대로 쓴다.
+        let recorded = entries
+            .iter()
+            .find(|entry| entry.src == summary.src && entry.message != summary.message)
+            .expect("the site recorded before it was limited");
+        assert!(["storm", "step"].contains(&recorded.message.as_str()));
+        assert_eq!(summary.target, recorded.target);
+        assert_eq!(summary.lifecycle, recorded.lifecycle);
+        assert_eq!(summary.level, "warn");
+        assert_eq!(summary.fields["count"], "10");
+        assert!(summary.fields["since_ms"].parse::<u64>().expect("a time") > 1_600_000_000_000);
+    }
 }
 
-fn scrubbed(home: Option<&str>, message: &str) -> String {
-    let mut entry = Entry::dropped(0, 0);
-    entry.message = message.into();
-    entry.fields.insert("detail".into(), message.into());
-    Scrubber::new(home).apply(&mut entry);
-    assert_eq!(entry.fields["detail"], entry.message);
-    entry.message
+fn log_record(target: &str, file: &str, line: u32, message: &str) {
+    tracing_log::format_trace(
+        &log::Record::builder()
+            .args(format_args!("{message}"))
+            .level(log::Level::Warn)
+            .target(target)
+            .file(Some(file))
+            .line(Some(line))
+            .build(),
+    )
+    .expect("dispatched");
 }
 
+/// `log` 크레이트의 기록은 수준마다 호출 지점 하나를 함께 쓴다.
 #[test]
-fn the_home_directory_is_written_as_a_tilde_in_every_spelling() {
-    let home = Some(r"C:\Users\Someone");
-    assert_eq!(
-        scrubbed(home, r"cannot open C:\Users\Someone\work\a.txt"),
-        r"cannot open ~\work\a.txt"
-    );
-    assert_eq!(
-        scrubbed(home, "cannot open c:/users/someone/work/a.txt"),
-        "cannot open ~/work/a.txt"
-    );
-    // 디버그 출력은 역슬래시를 겹쳐 쓴다.
-    assert_eq!(
-        scrubbed(home, r#"path "C:\\Users\\Someone\\한글 폴더""#),
-        r#"path "~\\한글 폴더""#
-    );
-    assert_eq!(
-        scrubbed(
-            Some("/home/someone/"),
-            "at /home/someone/src and /home/someone"
-        ),
-        "at ~/src and ~"
-    );
-    // 루트나 드라이브뿐인 홈은 모든 경로를 지운다. 쓰지 않는다.
-    assert_eq!(scrubbed(Some("/"), "at /var/log"), "at /var/log");
-    assert_eq!(scrubbed(None, "at /var/log"), "at /var/log");
-}
-
-#[test]
-fn values_after_secret_names_are_masked_and_ordinary_words_are_kept() {
-    let home = None;
-    assert_eq!(
-        scrubbed(home, "GET https://host/remote/?token=abc123&tab=2 failed"),
-        "GET https://host/remote/?token=***&tab=2 failed"
-    );
-    assert_eq!(
-        scrubbed(home, r#"body {"access_token":"abc.def","user":"한글"}"#),
-        r#"body {"access_token":"***","user":"한글"}"#
-    );
-    assert_eq!(
-        scrubbed(home, r#"debug {\"password\": \"p@ss w0rd\"}"#),
-        r#"debug {\"password\": \"*** w0rd\"}"#
-    );
-    assert_eq!(
-        scrubbed(home, "header Authorization: Bearer abc.def-ghi end"),
-        "header Authorization: *** *** end"
-    );
-    assert_eq!(scrubbed(home, "api_key = k-1; next"), "api_key = ***; next");
-    // 이름 뒤에 구분자가 없으면 값이 아니다.
-    assert_eq!(
-        scrubbed(home, "tokens_match failed for token bucket"),
-        "tokens_match failed for token bucket"
-    );
-    assert_eq!(scrubbed(home, "secret"), "secret");
-}
-
-#[test]
-fn a_field_named_like_a_secret_is_masked_whatever_it_holds() {
-    let mut entry = Entry::dropped(0, 0);
-    entry.fields.clear();
-    entry.fields.insert("auth_token".into(), "abc123".into());
-    entry.fields.insert("Cookie".into(), "sid=1".into());
-    entry
-        .fields
-        .insert("error".into(), "token bucket is empty".into());
-
-    Scrubber::new(None).apply(&mut entry);
-
-    assert_eq!(entry.fields["auth_token"], "***");
-    assert_eq!(entry.fields["Cookie"], "***");
-    assert_eq!(entry.fields["error"], "token bucket is empty");
-}
-
-fn read_lines(path: &std::path::Path) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("each line is one JSON object"))
-        .collect()
-}
-
-#[test]
-fn queued_entries_reach_the_file_as_one_scrubbed_json_object_per_line() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join(APP_LOG);
-    let queue = writer::spawn(path.clone(), Scrubber::new(Some("/home/someone"))).expect("spawn");
-    let layer = AppLogLayer::new(queue.clone()).with_filter(filter_fn(records));
-
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-        tracing::info!(target: LIFECYCLE, version = "9.9.9", "app started");
-        tracing::warn!(path = "/home/someone/state.db", "cannot open\nsecond line");
+fn records_from_the_log_crate_keep_their_own_place_and_their_own_limit() {
+    let window = "/cargo/registry/src/index-1/tao-0.30.0/src/platform_impl/window.rs";
+    let entries = capture(|| {
+        for _ in 0..APP_LOG_CALLSITE_BURST + 5 {
+            log_record("tao::window", window, 42, "noisy");
+        }
+        log_record("tauri_plugin_updater", "src/updater.rs", 7, "quiet");
     });
-    assert!(queue.flush(Duration::from_secs(5)));
 
-    let lines = read_lines(&path);
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0]["level"], "info");
-    assert_eq!(lines[0]["target"], "lifecycle");
-    assert_eq!(lines[0]["message"], "app started");
-    assert_eq!(lines[0]["fields"]["version"], "9.9.9");
-    assert!(lines[0]["atMs"].as_u64().is_some());
-    assert!(lines[0].get("suppressed").is_none());
-    assert_eq!(lines[1]["message"], "cannot open\nsecond line");
-    assert_eq!(lines[1]["fields"]["path"], "~/state.db");
-    assert!(lines[1]["src"]
-        .as_str()
-        .expect("src")
-        .starts_with("app_log/tests.rs:"));
-}
-
-#[test]
-fn a_full_queue_drops_entries_and_the_next_line_says_how_many() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join(APP_LOG);
-    let (queue, receiver, dropped) = Queue::for_test(1);
-    let entry = |message: &str| {
-        let mut entry = Entry::dropped(0, 42);
-        entry.message = message.into();
-        entry
-    };
-
-    queue.push(entry("kept"));
-    queue.push(entry("lost 1"));
-    queue.push(entry("lost 2"));
-    assert_eq!(dropped.load(Ordering::Relaxed), 2);
-    // 쓰는 스레드가 없으면 기다리다 포기한다.
-    assert!(!queue.flush(Duration::from_millis(30)));
-
-    drop(queue);
-    writer::run(receiver, &path, &Scrubber::new(None), &dropped);
-
-    let lines = read_lines(&path);
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0]["message"], "entries dropped");
-    assert_eq!(lines[0]["fields"]["count"], "2");
-    assert_eq!(lines[1]["message"], "kept");
-    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+    assert_eq!(count(&entries, "noisy"), APP_LOG_CALLSITE_BURST as usize);
+    assert_eq!(count(&entries, "quiet"), 1);
+    let noisy = &entries[0];
+    assert_eq!(noisy.target, "tao::window");
+    assert_eq!(noisy.src.as_deref(), Some("platform_impl/window.rs:42"));
+    assert!(noisy.fields.is_empty());
+    let quiet = entries
+        .iter()
+        .find(|entry| entry.message == "quiet")
+        .expect("recorded");
+    assert_eq!(quiet.target, "tauri_plugin_updater");
+    assert_eq!(quiet.src.as_deref(), Some("updater.rs:7"));
+    let skipped = entries
+        .iter()
+        .find(|entry| entry.message == "records skipped")
+        .expect("reported");
+    assert_eq!(skipped.target, "tao::window");
+    assert_eq!(skipped.fields["count"], "5");
 }
 
 const NOW_MS: u64 = 1_798_156_800_000;
@@ -381,18 +377,17 @@ fn frontend_reports_land_under_the_frontend_target_with_their_level_and_stack() 
                 "suppressed": 4,
             }))
             .expect("valid"),
-            3,
             NOW_MS,
         );
         emit(
             frontend_log(serde_json::json!({"level": "warn", "message": "slow"})).expect("valid"),
-            0,
             NOW_MS,
         );
         emit(
-            frontend_log(serde_json::json!({"level": "info", "message": "close started"}))
-                .expect("valid"),
-            0,
+            frontend_log(serde_json::json!({
+                "level": "info", "message": "app close: forced by the user", "lifecycle": true,
+            }))
+            .expect("valid"),
             NOW_MS,
         );
     });
@@ -402,12 +397,15 @@ fn frontend_reports_land_under_the_frontend_target_with_their_level_and_stack() 
     assert_eq!(entries[0].level, "error");
     assert_eq!(entries[0].message, "x is not a function");
     assert!(entries[0].fields["stack"].contains("at a (index.js:1:2)"));
-    // 프론트가 건너뛴 수와 Rust가 버린 수를 더한다.
-    assert_eq!(entries[0].suppressed, 7);
+    assert_eq!(entries[0].suppressed, 4);
     assert!(!entries[0].fields.contains_key("suppressed"));
     assert_eq!(entries[1].level, "warn");
     assert!(entries[1].fields.is_empty());
     assert_eq!(entries[2].level, "info");
+    // 종료 단계는 수명 주기 파일에도 간다. 표시는 파일의 내용이 아니다.
+    let lifecycle: Vec<bool> = entries.iter().map(|entry| entry.lifecycle).collect();
+    assert_eq!(lifecycle, [false, false, true]);
+    assert!(entries[2].fields.is_empty());
     // 모두 같은 전달 지점을 지나므로 위치를 남기지 않는다.
     assert!(entries.iter().all(|entry| entry.src.is_none()));
 }
@@ -419,10 +417,10 @@ fn a_frontend_report_that_arrives_late_says_how_late() {
             .expect("valid")
     };
     let entries = capture(|| {
-        emit(report(NOW_MS - FRONTEND_LOG_LATE_MS + 1), 0, NOW_MS);
-        emit(report(NOW_MS - 38_000), 0, NOW_MS);
+        emit(report(NOW_MS - FRONTEND_LOG_LATE_MS + 1), NOW_MS);
+        emit(report(NOW_MS - 38_000), NOW_MS);
         // 앞선 시계는 늦은 것이 아니다.
-        emit(report(NOW_MS + 5_000), 0, NOW_MS);
+        emit(report(NOW_MS + 5_000), NOW_MS);
     });
 
     assert!(entries[0].fields.is_empty());
@@ -440,7 +438,6 @@ fn frontend_reports_are_cut_and_unknown_shapes_are_refused() {
                 "stack": "s".repeat(FRONTEND_LOG_STACK_MAX_CHARS + 10),
             }))
             .expect("valid"),
-            0,
             NOW_MS,
         );
     });
@@ -460,21 +457,23 @@ fn frontend_reports_are_cut_and_unknown_shapes_are_refused() {
     );
 }
 
+/// 프론트의 자체 제한이 깨져도 파일을 지킨다.
 #[test]
-fn frontend_reports_beyond_the_minute_budget_are_refused_and_counted() {
-    let started = Instant::now();
-    let mut budget = None;
-    for _ in 0..FRONTEND_LOG_PER_MINUTE {
-        assert_eq!(admit(&mut budget, started), Some(0));
-    }
-    assert_eq!(admit(&mut budget, started + Duration::from_secs(59)), None);
-    assert_eq!(admit(&mut budget, started + Duration::from_secs(59)), None);
-    assert_eq!(
-        admit(&mut budget, started + Duration::from_secs(60)),
-        Some(2)
-    );
-    assert_eq!(
-        admit(&mut budget, started + Duration::from_secs(60)),
-        Some(0)
-    );
+fn frontend_reports_beyond_the_minute_budget_are_skipped_and_counted() {
+    let entries = capture(|| {
+        for _ in 0..FRONTEND_LOG_PER_MINUTE + 3 {
+            emit(
+                frontend_log(serde_json::json!({"level": "warn", "message": "flood"}))
+                    .expect("valid"),
+                NOW_MS,
+            );
+        }
+    });
+
+    assert_eq!(count(&entries, "flood"), FRONTEND_LOG_PER_MINUTE as usize);
+    let skipped = entries.last().expect("a summary");
+    assert_eq!(skipped.message, "records skipped");
+    assert_eq!(skipped.target, FRONTEND);
+    assert_eq!(skipped.src, None);
+    assert_eq!(skipped.fields["count"], "3");
 }

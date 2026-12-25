@@ -38,7 +38,7 @@ use crate::constants::ENV_LAYMUX_PTY_TRACE;
 /// `tracing` target of every byte and cursor trace event. These carry terminal
 /// input and output, so the diagnostic file (ADR-0412) must not take them: its
 /// information level accepts the app's own module targets, and this is not one.
-pub const TARGET: &str = "pty_trace";
+pub const TARGET: &str = crate::constants::PTY_TRACE_TARGET;
 
 /// Maximum byte length of a `summarize_terminal_bytes` preview before a
 /// trailing ellipsis is appended. Chosen to fit a single log line.
@@ -149,15 +149,48 @@ pub fn detect_terminal_signals(data: &[u8]) -> Vec<&'static str> {
 mod tests {
     use super::*;
 
-    /// A trace call on a module target would put terminal bytes into the
-    /// diagnostic file whenever tracing is switched on (ADR-0412).
+    fn sources_under(dir: &std::path::Path, found: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).expect("source dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources_under(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path).expect("source file");
+                found.push((path.to_string_lossy().into_owned(), source));
+            }
+        }
+    }
+
+    /// The diagnostic file (ADR-0412) takes warnings from every target and
+    /// information from the module targets, so a trace call that is not an
+    /// information event on the trace target would put terminal bytes into it.
     #[test]
-    fn every_trace_call_uses_the_trace_target() {
-        let source = include_str!("commands/terminal.rs");
-        let gated = source.matches("is_pty_trace_enabled()").count()
-            + source.matches("is_cursor_trace_enabled()").count();
-        assert!(gated > 0);
-        assert_eq!(source.matches("target: pty_trace::TARGET,").count(), gated);
+    fn every_trace_call_is_an_information_event_on_the_trace_target() {
+        let mut sources = Vec::new();
+        sources_under(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+            &mut sources,
+        );
+        let (mut gates, mut traces) = (0, 0);
+        for (path, source) in &sources {
+            if path.ends_with("pty_trace.rs") {
+                continue;
+            }
+            gates += source.matches("is_pty_trace_enabled()").count()
+                + source.matches("is_cursor_trace_enabled()").count();
+            for call in source.split("tracing::").skip(1) {
+                let call = call.split_once(");").map_or(call, |(call, _)| call);
+                if !call.contains("pty_trace::") {
+                    continue;
+                }
+                traces += 1;
+                assert!(call.starts_with("info!("), "{path}: {call}");
+                assert!(call.contains("pty_trace::TARGET,"), "{path}: {call}");
+            }
+        }
+        assert!(gates > 0);
+        // 미리보기를 만드는 호출은 모두 게이트 안의 추적 하나다. 테스트의 호출 하나가 더 있다.
+        assert_eq!(traces, gates + 1);
     }
 
     #[test]

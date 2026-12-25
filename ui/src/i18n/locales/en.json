@@ -1048,12 +1048,11 @@
       "title": "Diagnostics",
       "description": "Laymux records warnings, errors and its startup, update and exit steps on this PC only. Nothing is sent anywhere automatically.",
       "export": "Export diagnostics",
-      "exportDesc": "Bundles the records into one zip file you can attach to a report. Settings and terminal output are not included. The records may contain file paths and error text, so check them before sharing.",
+      "exportDesc": "Bundles the records into one zip file you can attach to a report. Settings and terminal screen history are not included. The records may contain file paths, URLs, error text, workspace names and the IP addresses of connected devices, so check them before sharing.",
       "exportAction": "Export",
       "exporting": "Exporting…",
       "exported": "Exported file",
-      "reveal": "Show in folder",
-      "failed": "That did not work: {{error}}"
+      "failed": "Could not export: {{error}}"
     },
     "ptySessions": {
       "title": "PTY sessions",

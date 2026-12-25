@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/Button";
 import { FolderOpenIcon } from "@/components/ui/icons";
-import { exportDiagnostics, openInOs } from "@/lib/tauri-api";
+import { useOsHandoff } from "@/hooks/useOsHandoff";
+import { exportDiagnostics } from "@/lib/tauri-api";
 import { SettingsField, SettingsGroup } from "./SettingsLayout";
 
 /**
@@ -13,63 +14,89 @@ import { SettingsField, SettingsGroup } from "./SettingsLayout";
  */
 export function DiagnosticsGroup() {
   const { t } = useTranslation("settings");
+  const { t: tCommon } = useTranslation("common");
+  const { request, failureFor } = useOsHandoff();
   const [busy, setBusy] = useState(false);
   const [exported, setExported] = useState<string>();
   const [error, setError] = useState<string>();
 
-  const run = async (action: () => Promise<void>) => {
-    setError(undefined);
-    try {
-      await action();
-    } catch (reason) {
-      setError(String(reason));
-    }
-  };
   const exportNow = async () => {
     setBusy(true);
-    await run(async () => setExported((await exportDiagnostics()).path));
-    setBusy(false);
+    setError(undefined);
+    // 이전 묶음의 경로가 방금 결과로 읽히지 않게 한다.
+    setExported(undefined);
+    try {
+      setExported((await exportDiagnostics()).path);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
   };
+  const revealFailure = exported ? failureFor(exported) : null;
 
   return (
     <SettingsGroup title={t("diagnostics.title")} description={t("diagnostics.description")}>
-      <SettingsField label={t("diagnostics.export")} desc={t("diagnostics.exportDesc")}>
+      <SettingsField
+        label={t("diagnostics.export")}
+        desc={
+          <>
+            {t("diagnostics.exportDesc")}
+            {error && (
+              <span
+                role="alert"
+                data-testid="diagnostics-error"
+                className="mt-1 block"
+                style={{ color: "var(--red)" }}
+              >
+                {t("diagnostics.failed", { error })}
+              </span>
+            )}
+          </>
+        }
+      >
         <Button
           data-testid="diagnostics-export-btn"
           disabled={busy}
+          title={busy ? t("diagnostics.exporting") : undefined}
           onClick={() => void exportNow()}
         >
           {busy ? t("diagnostics.exporting") : t("diagnostics.exportAction")}
         </Button>
       </SettingsField>
-      {exported && (
-        <SettingsField
-          label={t("diagnostics.exported")}
-          desc={
-            <span data-testid="diagnostics-export-path" className="break-all select-text">
-              {exported}
-            </span>
-          }
-        >
-          <Button
-            icon={<FolderOpenIcon />}
-            data-testid="diagnostics-reveal-btn"
-            onClick={() => void run(() => openInOs(exported, "reveal"))}
+      {/* 늘 있는 자리여야 새로 생긴 결과를 화면 읽기 프로그램이 알린다. */}
+      <div aria-live="polite" className="contents">
+        {exported && (
+          <SettingsField
+            label={t("diagnostics.exported")}
+            desc={
+              <>
+                <span data-testid="diagnostics-export-path" className="break-all select-text">
+                  {exported}
+                </span>
+                {revealFailure && (
+                  <span
+                    role="alert"
+                    data-testid="diagnostics-reveal-error"
+                    className="mt-1 block"
+                    style={{ color: "var(--red)" }}
+                  >
+                    {revealFailure}
+                  </span>
+                )}
+              </>
+            }
           >
-            {t("diagnostics.reveal")}
-          </Button>
-        </SettingsField>
-      )}
-      {error && (
-        <p
-          role="alert"
-          data-testid="diagnostics-error"
-          className="settings-field text-xs"
-          style={{ color: "var(--red)" }}
-        >
-          {t("diagnostics.failed", { error })}
-        </p>
-      )}
+            <Button
+              icon={<FolderOpenIcon />}
+              data-testid="diagnostics-reveal-btn"
+              onClick={() => request(exported, "reveal")}
+            >
+              {tCommon("osHandoff.reveal")}
+            </Button>
+          </SettingsField>
+        )}
+      </div>
     </SettingsGroup>
   );
 }

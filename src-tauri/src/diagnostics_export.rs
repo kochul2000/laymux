@@ -4,30 +4,47 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde::Serialize;
 
 use crate::app_log::Scrubber;
 use crate::constants::{
-    APP_LOG, APP_PREVIOUS_LOG, CHECKPOINT_LOG, CHECKPOINT_PREVIOUS_LOG, DIAGNOSTICS_EXPORT_DIR,
-    DIAGNOSTICS_EXPORT_FILE_MAX_BYTES, DIAGNOSTICS_EXPORT_KEEP, DIAGNOSTICS_EXPORT_PREFIX,
-    EXIT_LOG, EXIT_PREVIOUS_LOG, PTY_DAEMON_LOG_FILE, WEBVIEW_RECOVERY_HISTORY_FILE,
+    APP_LOG, APP_PREVIOUS_LOG, BUILD_KIND, CHECKPOINT_LOG, CHECKPOINT_PREVIOUS_LOG,
+    DIAGNOSTICS_EXPORT_DIR, DIAGNOSTICS_EXPORT_FILE_MAX_BYTES, DIAGNOSTICS_EXPORT_KEEP,
+    DIAGNOSTICS_EXPORT_PARTIAL_MAX_AGE, DIAGNOSTICS_EXPORT_PREFIX, EXIT_LOG, EXIT_PREVIOUS_LOG,
+    LIFECYCLE_LOG, LIFECYCLE_PREVIOUS_LOG, PTY_DAEMON_LOG_FILE, WEBVIEW_RECOVERY_HISTORY_FILE,
 };
 use crate::error::AppError;
+use crate::lock_ext::MutexExt;
 
 #[cfg(test)]
 mod tests;
 
 const SUMMARY: &str = "summary.json";
 const BUNDLE_EXTENSION: &str = ".zip";
+const PARTIAL_EXTENSION: &str = ".partial";
+/// 묶음 이름에 넣는 시각의 길이. `YYYYMMDD-HHMMSS`.
+const STAMP_LENGTH: usize = 15;
+
+/// 파일의 형식. 묶음에 넣기 전에 내용을 가리는 방법이 다르다.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// 줄마다 JSON 값 하나.
+    JsonLines,
+    /// JSON 문서 하나.
+    Json,
+    /// 자유 문구.
+    Text,
+}
 
 /// 묶음에 넣을 후보 하나.
 struct Source {
     /// 묶음 안의 이름.
     name: String,
     path: PathBuf,
-    /// 자유 문구를 담는 일반 텍스트. 내보낼 때 비밀 값의 형태를 가린다.
-    free_text: bool,
+    kind: Kind,
 }
 
 /// 묶음에 넣을 후보의 전체 목록. 여기에 없는 파일은 묶음에 들어가지 않는다.
@@ -42,40 +59,37 @@ impl Sources {
         daemon_logs: Vec<(String, PathBuf)>,
     ) -> Self {
         let mut sources = Vec::new();
-        let mut add = |name: String, path: PathBuf, free_text: bool| {
-            sources.push(Source {
-                name,
-                path,
-                free_text,
-            })
-        };
+        let mut add =
+            |name: String, path: PathBuf, kind: Kind| sources.push(Source { name, path, kind });
         for name in [
             APP_LOG,
             APP_PREVIOUS_LOG,
+            LIFECYCLE_LOG,
+            LIFECYCLE_PREVIOUS_LOG,
             EXIT_LOG,
             EXIT_PREVIOUS_LOG,
             CHECKPOINT_LOG,
             CHECKPOINT_PREVIOUS_LOG,
         ] {
-            add(name.to_owned(), state_dir.join(name), false);
+            add(name.to_owned(), state_dir.join(name), Kind::JsonLines);
         }
         if let Some(cache_dir) = cache_dir {
             for name in [
                 crate::render_incidents::FILE_NAME,
                 WEBVIEW_RECOVERY_HISTORY_FILE,
             ] {
-                add(name.to_owned(), cache_dir.join(name), false);
+                add(name.to_owned(), cache_dir.join(name), Kind::Json);
             }
         }
         if let Some(config_dir) = config_dir {
             let name = crate::crash_reporter::CRASH_LOG_FILENAME;
-            add(name.to_owned(), config_dir.join(name), true);
+            add(name.to_owned(), config_dir.join(name), Kind::Text);
         }
         for (generation, path) in daemon_logs {
             add(
                 format!("daemon/{generation}/{PTY_DAEMON_LOG_FILE}"),
                 path,
-                true,
+                Kind::Text,
             );
         }
         Self(sources)
@@ -139,6 +153,9 @@ struct Unreadable {
 
 /// 실행 중인 앱의 진단 파일을 묶는다.
 pub fn export_current() -> Result<Exported, AppError> {
+    // 같은 초의 두 요청은 같은 이름을 쓴다. 차례로 만든다.
+    static EXPORTING: Mutex<()> = Mutex::new(());
+    let _exporting = EXPORTING.lock_or_err()?;
     // 방금 일어난 일까지 묶음에 들어가게 한다.
     crate::app_log::flush();
     let state = crate::local_state::state_path()?;
@@ -165,8 +182,8 @@ fn export(
         utc_stamp(now_ms / 1_000)
     );
     let path = dir.join(&name);
-    // 완성된 묶음만 그 이름으로 보이게 한다.
-    let partial = dir.join(format!("{name}.partial"));
+    // 완성된 묶음만 그 이름으로 보이게 한다. 함께 뜬 다른 앱과 만드는 중인 파일을 나눠 쓰지 않는다.
+    let partial = dir.join(format!("{name}.{}{PARTIAL_EXTENSION}", std::process::id()));
     let written = write_bundle(sources, &partial, scrubber, now_ms)
         .and_then(|files| Ok(std::fs::rename(&partial, &path).map(|()| files)?));
     let files = match written {
@@ -176,7 +193,7 @@ fn export(
             return Err(error);
         }
     };
-    prune(dir);
+    prune(dir, &path, SystemTime::now());
     Ok(Exported {
         path: path.to_string_lossy().into_owned(),
         files,
@@ -196,11 +213,7 @@ fn write_bundle(
     let mut summary = Summary {
         app: "laymux",
         version: env!("CARGO_PKG_VERSION"),
-        build: if cfg!(debug_assertions) {
-            "dev"
-        } else {
-            "release"
-        },
+        build: BUILD_KIND,
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         exported_at_ms: now_ms,
@@ -224,11 +237,12 @@ fn write_bundle(
             }
         };
         let text = String::from_utf8_lossy(&bytes);
-        let text = if source.free_text {
-            scrubber.text(&text)
-        } else {
-            scrubber.paths(&text)
+        // 자른 내용은 줄과 글자의 가운데에서 시작한다. 첫 줄바꿈까지 버린다.
+        let text = match text.find('\n') {
+            Some(newline) if truncated => &text[newline + 1..],
+            _ => &text,
         };
+        let text = scrubbed(text, source.kind, scrubber);
         bundle
             .start_file(source.name.as_str(), options)
             .map_err(zip_error)?;
@@ -243,6 +257,28 @@ fn write_bundle(
     bundle.write_all(&serde_json::to_vec_pretty(&summary)?)?;
     bundle.finish().map_err(zip_error)?;
     Ok(summary.files.len())
+}
+
+/// 묶음에 넣을 내용. 문자열마다 경로와 URL, 비밀 값의 형태를 가린다.
+fn scrubbed(text: &str, kind: Kind, scrubber: &Scrubber) -> String {
+    // 읽지 못한 JSON은 경로만 바꾼다. 문구 밖의 값을 가리면 형식이 깨진다.
+    let json = |text: &str, pretty: bool| {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
+            return scrubber.paths(text);
+        };
+        scrubber.json(&mut value);
+        let written = if pretty {
+            serde_json::to_string_pretty(&value)
+        } else {
+            serde_json::to_string(&value)
+        };
+        written.unwrap_or_else(|_| scrubber.paths(text))
+    };
+    match kind {
+        Kind::Text => scrubber.text(text),
+        Kind::Json => json(text, true),
+        Kind::JsonLines => text.lines().map(|line| json(line, false) + "\n").collect(),
+    }
 }
 
 /// 파일의 끝에서 `limit`바이트까지 읽는다. 잘랐는지도 돌려준다.
@@ -260,26 +296,50 @@ fn read_tail(path: &Path, limit: u64) -> std::io::Result<(Vec<u8>, bool)> {
 }
 
 /// 최근 묶음만 남긴다. 이름의 시각이 시간순이다.
-fn prune(dir: &Path) {
+///
+/// 방금 만든 것은 시계가 뒤로 갔어도 남긴다. 이 모듈이 짓지 않은 이름은 건드리지 않는다.
+fn prune(dir: &Path, created: &Path, now: SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut bundles: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.starts_with(DIAGNOSTICS_EXPORT_PREFIX) && name.ends_with(BUNDLE_EXTENSION)
-                })
-        })
-        .collect();
-    bundles.sort();
-    let excess = bundles.len().saturating_sub(DIAGNOSTICS_EXPORT_KEEP);
-    for old in &bundles[..excess] {
+    let mut earlier = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(DIAGNOSTICS_EXPORT_PREFIX) else {
+            continue;
+        };
+        if rest.strip_suffix(BUNDLE_EXTENSION).is_some_and(is_stamp) {
+            if path != created {
+                earlier.push(path);
+            }
+        } else if rest.ends_with(PARTIAL_EXTENSION) && is_abandoned(&path, now) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    earlier.sort();
+    let excess = (earlier.len() + 1).saturating_sub(DIAGNOSTICS_EXPORT_KEEP);
+    for old in earlier.iter().take(excess) {
         let _ = std::fs::remove_file(old);
     }
+}
+
+fn is_stamp(stamp: &str) -> bool {
+    stamp.len() == STAMP_LENGTH
+        && stamp.bytes().enumerate().all(|(at, byte)| match at {
+            8 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+/// 만들다 만 묶음인지. 함께 뜬 다른 앱이 지금 쓰는 파일은 최근에 바뀌었다.
+fn is_abandoned(partial: &Path, now: SystemTime) -> bool {
+    let modified = partial.metadata().and_then(|metadata| metadata.modified());
+    modified.is_ok_and(|modified| {
+        now.duration_since(modified)
+            .is_ok_and(|age| age >= DIAGNOSTICS_EXPORT_PARTIAL_MAX_AGE)
+    })
 }
 
 /// `YYYYMMDD-HHMMSS` (UTC).

@@ -1,17 +1,37 @@
 //! 기록을 파일에 쓰는 전용 스레드. 로그를 남기는 스레드에 디스크 I/O를 두지 않는다.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use super::scrub::Scrubber;
 use super::Entry;
-use crate::constants::{APP_LOG_MAX_BYTES, APP_LOG_QUEUE, APP_PREVIOUS_LOG};
+use crate::constants::{
+    APP_LOG_MAX_BYTES, APP_LOG_QUEUE, APP_PREVIOUS_LOG, LIFECYCLE_LOG_MAX_BYTES,
+    LIFECYCLE_PREVIOUS_LOG,
+};
+use crate::diagnostic_log::append_unshared;
+use crate::error::AppError;
+
+#[cfg(test)]
+mod tests;
 
 pub(super) enum Message {
-    Entry(Entry),
+    Entry {
+        entry: Entry,
+        /// 이 기록 바로 앞에서 큐가 가득 차 버린 수.
+        lost: u64,
+    },
     /// 앞서 넣은 기록을 모두 쓴 뒤 응답한다.
     Flush(mpsc::SyncSender<()>),
+}
+
+/// 기록이 가는 두 파일.
+pub(super) struct Files {
+    /// 모든 기록.
+    pub(super) app: PathBuf,
+    /// 수명 주기 단계만. 다른 기록이 밀어내지 못한다.
+    pub(super) lifecycle: PathBuf,
 }
 
 #[derive(Clone)]
@@ -31,10 +51,15 @@ impl Queue {
         (queue, receiver, dropped)
     }
 
-    /// 기다리지 않는다. 가득 차면 버리고 수만 센다.
+    /// 기다리지 않는다. 가득 차면 버리고, 버린 수는 다음에 들어간 기록이 그 자리에 남긴다.
     pub(super) fn push(&self, entry: Entry) {
-        if self.sender.try_send(Message::Entry(entry)).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+        let lost = self.dropped.swap(0, Ordering::Relaxed);
+        if self
+            .sender
+            .try_send(Message::Entry { entry, lost })
+            .is_err()
+        {
+            self.dropped.fetch_add(lost + 1, Ordering::Relaxed);
         }
     }
 
@@ -64,40 +89,80 @@ impl Queue {
     }
 }
 
-pub(super) fn spawn(path: PathBuf, scrubber: Scrubber) -> std::io::Result<Queue> {
+pub(super) fn spawn(files: Files, scrubber: Scrubber) -> std::io::Result<Queue> {
     let (queue, receiver, dropped) = Queue::bounded(APP_LOG_QUEUE);
     std::thread::Builder::new()
         .name("app-log".into())
-        .spawn(move || run(receiver, &path, &scrubber, &dropped))?;
+        .spawn(move || run(receiver, &files, &scrubber, &dropped))?;
     Ok(queue)
 }
 
 /// 보내는 쪽이 모두 사라질 때까지 돈다.
-///
-/// 쓰기 실패는 알릴 곳이 없다. 여기서 `tracing`을 부르면 실패가 자기 자신을 다시 부른다.
 pub(super) fn run(
     receiver: mpsc::Receiver<Message>,
-    path: &Path,
+    files: &Files,
     scrubber: &Scrubber,
     dropped: &AtomicU64,
 ) {
+    let mut sink = Sink {
+        files,
+        unwritten: 0,
+    };
     for message in receiver {
         match message {
-            Message::Entry(mut entry) => {
-                let lost = dropped.swap(0, Ordering::Relaxed);
+            Message::Entry { mut entry, lost } => {
                 if lost > 0 {
-                    write(path, &Entry::dropped(lost, entry.at_ms));
+                    sink.write(&Entry::dropped(lost, entry.at_ms));
                 }
                 scrubber.apply(&mut entry);
-                write(path, &entry);
+                sink.write(&entry);
             }
             Message::Flush(done) => {
+                // 뒤따르는 기록이 없으면 버린 수가 남지 않는다.
+                let lost = dropped.swap(0, Ordering::Relaxed);
+                if lost > 0 {
+                    sink.write(&Entry::dropped(
+                        lost,
+                        crate::frontend_health::epoch_millis(),
+                    ));
+                }
                 let _ = done.try_send(());
             }
         }
     }
 }
 
-fn write(path: &Path, entry: &Entry) {
-    let _ = crate::diagnostic_log::append(path, APP_PREVIOUS_LOG, entry, APP_LOG_MAX_BYTES);
+/// 파일에 쓰고, 쓰지 못한 수를 다음에 쓴 줄 뒤에 남긴다.
+struct Sink<'a> {
+    files: &'a Files,
+    unwritten: u64,
+}
+
+impl Sink<'_> {
+    fn write(&mut self, entry: &Entry) {
+        if self.append(entry).is_err() {
+            self.unwritten += 1;
+        } else if self.unwritten > 0 {
+            let gap = Entry::unwritten(self.unwritten, entry.at_ms);
+            if self.append(&gap).is_ok() {
+                self.unwritten = 0;
+            }
+        }
+    }
+
+    /// 실패는 알릴 곳이 없다. 여기서 `tracing`을 부르면 실패가 자기 자신을 다시 부른다.
+    ///
+    /// 두 파일은 이 스레드만 쓴다. 다른 진단 파일의 쓰기를 기다리지 않는다.
+    fn append(&self, entry: &Entry) -> Result<(), AppError> {
+        append_unshared(&self.files.app, APP_PREVIOUS_LOG, entry, APP_LOG_MAX_BYTES)?;
+        if entry.lifecycle {
+            append_unshared(
+                &self.files.lifecycle,
+                LIFECYCLE_PREVIOUS_LOG,
+                entry,
+                LIFECYCLE_LOG_MAX_BYTES,
+            )?;
+        }
+        Ok(())
+    }
 }

@@ -19,6 +19,9 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    // DevTools shows the caller of console.error/warn, not the recorder that wraps them (ADR-0412).
+    sourcemapIgnoreList: (sourcePath) =>
+      sourcePath.includes("node_modules") || sourcePath.endsWith("src/lib/frontend-log.ts"),
   },
   build: {
     outDir: "dist",

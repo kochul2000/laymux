@@ -147,6 +147,31 @@ fn a_failure_records_the_stage_it_stopped_at() {
     );
 }
 
+/// A request from Remote or Automation leaves nothing on screen when it is refused.
+#[test]
+fn a_refused_install_request_records_why() {
+    let manager = candidate();
+    manager.begin_install(UpdateChannel::Stable).unwrap();
+    let captured = crate::app_log::Captured::start();
+
+    assert!(manager
+        .begin_install_with_force(UpdateChannel::Stable, true)
+        .is_err());
+
+    let entries = captured.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["target"], "lifecycle");
+    assert_eq!(entries[0]["level"], "warn");
+    assert_eq!(entries[0]["message"], "update install refused");
+    assert_eq!(
+        entries[0]["fields"],
+        serde_json::json!({
+            "error": "another update operation is already running",
+            "force": "true",
+        })
+    );
+}
+
 #[test]
 fn a_finished_check_records_its_channel_and_candidate() {
     let manager = candidate();

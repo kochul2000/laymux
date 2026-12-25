@@ -15,6 +15,7 @@ pub fn schedule_install(
     // install format made it unreachable must not start a download that can only
     // end in a format error.
     if let Some(reason) = unsupported_channel_install(channel) {
+        install_refused(&reason, force);
         return Err(reason);
     }
     let accepted = if force {
@@ -39,7 +40,7 @@ pub fn schedule_install(
         if let Err(error) =
             install_and_restart(&app, &manager, channel, &expected_version, force).await
         {
-            tracing::error!(%error, "application update failed");
+            // 멈춘 단계와 사유는 `fail_operation`이 한 줄로 남긴다.
             match manager.fail_operation(error) {
                 Ok(status) => publish(&app, &status),
                 Err(lock_error) => tracing::error!(%lock_error, "failed to publish update error"),
@@ -147,6 +148,12 @@ async fn install_and_restart(
     tracing::info!(target: LIFECYCLE, "update installed; restarting");
     crate::app_log::flush();
     app.restart();
+}
+
+/// A refused request is recorded too: one from Remote or Automation leaves
+/// nothing on screen (ADR-0412).
+pub(super) fn install_refused(error: &str, force: bool) {
+    tracing::warn!(target: LIFECYCLE, error, force, "update install refused");
 }
 
 /// Even a loss override must fence and drain input before installer teardown.

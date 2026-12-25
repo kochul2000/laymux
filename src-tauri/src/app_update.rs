@@ -206,29 +206,33 @@ impl UpdateManager {
     }
 
     fn finish_check(&self, update: Option<AvailableUpdate>) -> Result<UpdateStatus, String> {
-        let mut status = self.status.lock_or_err()?;
+        let finished = {
+            let mut status = self.status.lock_or_err()?;
+            status.operation = UpdateOperation::Idle;
+            status.checked_at_ms = unix_time_millis();
+            status.last_error = None;
+            match update {
+                Some(update) => {
+                    status.available_version = Some(update.version);
+                    status.notes = update.notes;
+                    status.published_at = update.published_at;
+                }
+                None => {
+                    status.available_version = None;
+                    status.notes = None;
+                    status.published_at = None;
+                }
+            }
+            status.clone()
+        };
+        // 기록은 잠금 밖에서 한다. 막힌 콘솔이 상태 조회까지 세우지 않는다.
         tracing::info!(
             target: LIFECYCLE,
-            channel = status.channel.as_str(),
-            available = update.as_ref().map(|update| update.version.as_str()),
+            channel = finished.channel.as_str(),
+            available = finished.available_version.as_deref(),
             "update check finished"
         );
-        status.operation = UpdateOperation::Idle;
-        status.checked_at_ms = unix_time_millis();
-        status.last_error = None;
-        match update {
-            Some(update) => {
-                status.available_version = Some(update.version);
-                status.notes = update.notes;
-                status.published_at = update.published_at;
-            }
-            None => {
-                status.available_version = None;
-                status.notes = None;
-                status.published_at = None;
-            }
-        }
-        Ok(status.clone())
+        Ok(finished)
     }
 
     /// End a check whose channel changed while it was in flight. That is neither
@@ -251,13 +255,22 @@ impl UpdateManager {
     }
 
     fn fail_operation(&self, message: String) -> Result<UpdateStatus, String> {
-        let mut status = self.status.lock_or_err()?;
+        let (stage, failed) = {
+            let mut status = self.status.lock_or_err()?;
+            let stage = status.operation;
+            status.can_force_install = stage == UpdateOperation::Preparing;
+            status.operation = UpdateOperation::Idle;
+            status.last_error = Some(message);
+            (stage, status.clone())
+        };
         // 멈춘 단계를 남긴다. 화면에는 사유 문구만 보인다 (ADR-0412).
-        tracing::warn!(target: LIFECYCLE, stage = ?status.operation, error = %message, "update failed");
-        status.can_force_install = status.operation == UpdateOperation::Preparing;
-        status.operation = UpdateOperation::Idle;
-        status.last_error = Some(message);
-        Ok(status.clone())
+        tracing::warn!(
+            target: LIFECYCLE,
+            ?stage,
+            error = failed.last_error.as_deref(),
+            "update failed"
+        );
+        Ok(failed)
     }
 
     /// `channel` is the channel the settings file names right now. The pending
@@ -273,6 +286,11 @@ impl UpdateManager {
         channel: UpdateChannel,
         force: bool,
     ) -> Result<UpdateStatus, String> {
+        self.accept_install(channel, force)
+            .inspect_err(|error| install::install_refused(error, force))
+    }
+
+    fn accept_install(&self, channel: UpdateChannel, force: bool) -> Result<UpdateStatus, String> {
         let mut status = self.status.lock_or_err()?;
         if self.is_closing() {
             return Err("window close is in progress".into());

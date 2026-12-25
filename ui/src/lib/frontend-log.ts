@@ -1,4 +1,7 @@
 // WebView의 오류와 경고를 앱의 진단 파일로 보낸다 (ADR-0412).
+//
+// 콘솔 호출마다 메인 스레드에서 돈다. 건너뛰는 호출은 값을 읽지 않고, 남기는 호출도
+// 값의 크기와 상관없이 정해진 만큼만 읽는다.
 import { invoke } from "@tauri-apps/api/core";
 
 // Rust의 `FRONTEND_LOG_*` 상한과 같다.
@@ -11,8 +14,13 @@ export const FRONTEND_LOG_PER_MESSAGE = 5;
 export const FRONTEND_LOG_PER_WINDOW = 60;
 /** 문구를 구분하는 앞부분의 길이. */
 const KEY_CHARS = 200;
-/** 값 하나를 문구로 바꿀 때 훑는 노드의 수. 넘으면 종류만 남긴다. */
-const DESCRIBE_MAX_NODES = 200;
+/** 값 하나를 문구로 바꿀 때 들르는 값의 수와 깊이. */
+const DESCRIBE_MAX_VALUES = 100;
+const DESCRIBE_MAX_DEPTH = 4;
+/** 객체 안에 든 문자열 하나에서 남기는 길이. */
+const DESCRIBE_STRING_CHARS = 200;
+const UNPRINTABLE = "[unprintable]";
+const SURROGATES = /[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g;
 
 export type FrontendLogLevel = "error" | "warn" | "info";
 
@@ -24,33 +32,134 @@ export interface FrontendLogEntry {
   stack?: string;
   /** 직전에 보낸 뒤로 보내지 않은 수. 같은 문구의 것과 구간 한도로 버린 것을 더한다. */
   suppressed?: number;
+  /** 수명 주기 단계. Rust가 수명 주기 파일에도 남긴다. */
+  lifecycle?: true;
 }
 
 export interface FrontendLog {
+  /** 한도 안에서 남긴다. 콘솔과 전역 오류가 쓴다. */
   record: (level: FrontendLogLevel, parts: readonly unknown[], stack?: string) => void;
+  /** 수명 주기 단계를 한도와 무관하게 남긴다. 드물게 일어나는 일에만 쓴다. */
+  step: (level: FrontendLogLevel, parts: readonly unknown[]) => void;
+}
+
+export interface FrontendLogClock {
+  /** 기록에 싣는 시각. */
+  now: () => number;
+  /** 구간을 재는 시계. 시스템 시각이 바뀌어도 뒤로 가지 않는다. */
+  ticks: () => number;
 }
 
 type Send = (entry: FrontendLogEntry) => Promise<unknown>;
 
-class TooLarge extends Error {}
-
-/** 콘솔에 넘긴 값 하나를 문구로 바꾼다. 값의 크기와 상관없이 정해진 만큼만 일한다. */
-function describe(value: unknown): string {
-  if (typeof value === "string") return value.slice(0, FRONTEND_LOG_MESSAGE_MAX_CHARS + 1);
+function kindOf(value: unknown): string {
   try {
-    if (value instanceof Error) return `${value.name}: ${value.message}`;
-    if (typeof value !== "object" && typeof value !== "function") return String(value);
-    let visited = 0;
-    const json = JSON.stringify(value, (_key, nested: unknown) => {
-      visited += 1;
-      if (visited > DESCRIBE_MAX_NODES) throw new TooLarge();
-      return nested;
-    });
-    if (json !== undefined) return json;
+    return Object.prototype.toString.call(value);
   } catch {
-    // 순환 참조, 던지는 접근자, 큰 값은 종류만 남긴다.
+    return UNPRINTABLE;
   }
-  return Object.prototype.toString.call(value);
+}
+
+/** 다른 창에서 온 값과 취소된 Proxy에서도 던지지 않는다. */
+function isError(value: unknown): value is Error {
+  try {
+    return value instanceof Error || kindOf(value) === "[object Error]";
+  } catch {
+    return false;
+  }
+}
+
+/** 예산 안에서 값을 JSON에 가까운 문구로 바꾼다. */
+function render(
+  value: unknown,
+  depth: number,
+  budget: { left: number },
+  seen: Set<object>,
+): string {
+  budget.left -= 1;
+  if (value === null) return "null";
+  if (typeof value === "string") {
+    const short = value.length > DESCRIBE_STRING_CHARS;
+    return JSON.stringify(short ? `${value.slice(0, DESCRIBE_STRING_CHARS)}…` : value);
+  }
+  if (typeof value === "function") return "[Function]";
+  if (typeof value === "symbol") return value.toString();
+  if (typeof value !== "object") return String(value);
+  // 바이트 묶음은 크기만 남긴다. 터미널 입출력이 들어 있을 수 있다.
+  if (ArrayBuffer.isView(value)) return `[${kindOf(value).slice(8, -1)}(${value.byteLength})]`;
+  const kind = kindOf(value);
+  if (kind === "[object ArrayBuffer]" || kind === "[object SharedArrayBuffer]") {
+    return `[${kind.slice(8, -1)}(${(value as ArrayBuffer).byteLength})]`;
+  }
+  if (isError(value)) return `${String(value.name)}: ${String(value.message)}`;
+  // DOM 노드에는 프레임워크가 붙인 큰 내부 값이 달려 있다.
+  if (typeof Node !== "undefined" && value instanceof Node) return kind;
+  if (depth >= DESCRIBE_MAX_DEPTH || seen.has(value)) return kind;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const items: string[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      if (budget.left <= 0) {
+        items.push("…");
+        break;
+      }
+      items.push(render(value[index], depth + 1, budget, seen));
+    }
+    return `[${items.join(",")}]`;
+  }
+  // 키 목록은 통째로 만들어진다. 키가 아주 많은 객체는 그만큼 든다.
+  const keys = Object.keys(value);
+  const prototype: unknown = Object.getPrototypeOf(value);
+  // 자기 속성이 없는 Map·Set·Date 같은 값은 종류가 더 많이 알려 준다.
+  if (keys.length === 0 && prototype !== Object.prototype && prototype !== null) return kind;
+  const fields: string[] = [];
+  for (const key of keys) {
+    if (budget.left <= 0) {
+      fields.push("…");
+      break;
+    }
+    const field = (value as Record<string, unknown>)[key];
+    fields.push(`${JSON.stringify(key)}:${render(field, depth + 1, budget, seen)}`);
+  }
+  return `{${fields.join(",")}}`;
+}
+
+/** 콘솔에 넘긴 값 하나를 문구로 바꾼다. */
+function describe(value: unknown): string {
+  try {
+    if (typeof value === "string") return value.slice(0, FRONTEND_LOG_MESSAGE_MAX_CHARS + 1);
+    return render(value, 0, { left: DESCRIBE_MAX_VALUES }, new Set());
+  } catch {
+    return kindOf(value);
+  }
+}
+
+function compose(parts: readonly unknown[]): string {
+  let message = "";
+  for (const part of parts) {
+    if (message.length > FRONTEND_LOG_MESSAGE_MAX_CHARS) break;
+    message += (message ? " " : "") + describe(part);
+  }
+  return message;
+}
+
+/**
+ * 한도를 함께 쓰는 문구의 이름. 값을 읽지 않고 첫 인자만 본다.
+ *
+ * 숫자는 지운다. `exceeded by 12ms`와 `exceeded by 13ms`는 같은 문구다.
+ */
+function keyOf(level: FrontendLogLevel, parts: readonly unknown[]): string {
+  const first = parts[0];
+  let head: string;
+  if (typeof first === "string") head = first;
+  else if (isError(first)) head = `${String(first.name)}: ${String(first.message)}`;
+  else head = kindOf(first);
+  return `${level}:${head.slice(0, KEY_CHARS).replace(/\d+/g, "#")}`;
+}
+
+/** 짝 없는 대리 문자가 남으면 Rust가 요청 전체를 거절한다. */
+function wellFormed(text: string): string {
+  return text.replace(SURROGATES, (match) => (match.length === 2 ? match : "\uFFFD"));
 }
 
 function clip(text: string, maxChars: number): string {
@@ -62,7 +171,7 @@ function clip(text: string, maxChars: number): string {
 
 function stackOf(parts: readonly unknown[]): string | undefined {
   for (const part of parts) {
-    if (part instanceof Error && part.stack) return part.stack;
+    if (isError(part) && typeof part.stack === "string" && part.stack) return part.stack;
   }
   return undefined;
 }
@@ -74,10 +183,15 @@ interface MessageState {
   carried: boolean;
 }
 
-export function createFrontendLog(send: Send, now: () => number = Date.now): FrontendLog {
+const SYSTEM_CLOCK: FrontendLogClock = {
+  now: () => Date.now(),
+  ticks: () => performance.now(),
+};
+
+export function createFrontendLog(send: Send, clock: FrontendLogClock = SYSTEM_CLOCK): FrontendLog {
   // 새 문구는 보낼 수 있을 때만 들어오므로 크기가 구간 한도의 두 배를 넘지 않는다.
   const messages = new Map<string, MessageState>();
-  let windowStart = now();
+  let windowStart = clock.ticks();
   let sentInWindow = 0;
   /** 문구를 붙이지 못하고 버린 수. 다음에 보내는 기록이 싣는다. */
   let dropped = 0;
@@ -98,46 +212,76 @@ export function createFrontendLog(send: Send, now: () => number = Date.now): Fro
     }
   }
 
+  function build(
+    level: FrontendLogLevel,
+    parts: readonly unknown[],
+    stack: string | undefined,
+  ): FrontendLogEntry {
+    const message = clip(wellFormed(compose(parts)), FRONTEND_LOG_MESSAGE_MAX_CHARS);
+    const entry: FrontendLogEntry = { atMs: clock.now(), level, message };
+    if (stack) entry.stack = clip(wellFormed(stack), FRONTEND_LOG_STACK_MAX_CHARS);
+    return entry;
+  }
+
+  function deliver(entry: FrontendLogEntry) {
+    sending = true;
+    try {
+      // 전송 실패는 남길 곳이 없다.
+      void send(entry).catch(() => {});
+    } catch {
+      // 위와 같다.
+    } finally {
+      sending = false;
+    }
+  }
+
+  function limited(level: FrontendLogLevel, parts: readonly unknown[], stack?: string) {
+    const tick = clock.ticks();
+    if (tick - windowStart >= FRONTEND_LOG_WINDOW_MS) startWindow(tick);
+    if (sentInWindow >= FRONTEND_LOG_PER_WINDOW) {
+      dropped += 1;
+      return;
+    }
+    const key = keyOf(level, parts);
+    let state = messages.get(key);
+    if (!state) {
+      state = { sent: 0, suppressed: 0, carried: false };
+      messages.set(key, state);
+    }
+    if (state.sent >= FRONTEND_LOG_PER_MESSAGE) {
+      state.suppressed += 1;
+      return;
+    }
+    // 스택은 같은 문구의 구간 첫 건에만 싣는다. 반복되는 오류는 스택이 같다.
+    const trace = state.sent === 0 ? (stack ?? stackOf(parts)) : undefined;
+    const entry = build(level, parts, trace);
+    state.sent += 1;
+    sentInWindow += 1;
+    const suppressed = state.suppressed + dropped;
+    if (suppressed > 0) entry.suppressed = suppressed;
+    state.suppressed = 0;
+    state.carried = false;
+    dropped = 0;
+    deliver(entry);
+  }
+
+  // 기록은 호출자의 흐름을 바꾸지 않는다. 읽을 수 없는 값은 그 기록만 잃는다.
+  // 전송이 찍은 콘솔 출력을 다시 보내면 전송이 자기 자신을 부른다.
   return {
     record(level, parts, stack) {
-      // 전송이 찍은 콘솔 출력을 다시 보내면 전송이 자기 자신을 부른다.
       if (sending) return;
-      const at = now();
-      if (at - windowStart >= FRONTEND_LOG_WINDOW_MS) startWindow(at);
-      if (sentInWindow >= FRONTEND_LOG_PER_WINDOW) {
-        // 보낼 수 없는 구간에서는 문구를 만들지 않는다.
-        dropped += 1;
-        return;
-      }
-      const message = clip(parts.map(describe).join(" "), FRONTEND_LOG_MESSAGE_MAX_CHARS);
-      const key = `${level}:${message.slice(0, KEY_CHARS)}`;
-      let state = messages.get(key);
-      if (!state) {
-        state = { sent: 0, suppressed: 0, carried: false };
-        messages.set(key, state);
-      }
-      if (state.sent >= FRONTEND_LOG_PER_MESSAGE) {
-        state.suppressed += 1;
-        return;
-      }
-      state.sent += 1;
-      sentInWindow += 1;
-      const entry: FrontendLogEntry = { atMs: at, level, message };
-      const trace = stack ?? stackOf(parts);
-      if (trace) entry.stack = clip(trace, FRONTEND_LOG_STACK_MAX_CHARS);
-      const suppressed = state.suppressed + dropped;
-      if (suppressed > 0) entry.suppressed = suppressed;
-      state.suppressed = 0;
-      state.carried = false;
-      dropped = 0;
-      sending = true;
       try {
-        // 전송 실패는 남길 곳이 없다.
-        void send(entry).catch(() => {});
+        limited(level, parts, stack);
       } catch {
-        // 위와 같다.
-      } finally {
-        sending = false;
+        // 남길 곳이 없다.
+      }
+    },
+    step(level, parts) {
+      if (sending) return;
+      try {
+        deliver({ ...build(level, parts, stackOf(parts)), lifecycle: true });
+      } catch {
+        // 남길 곳이 없다.
       }
     },
   };
@@ -145,9 +289,13 @@ export function createFrontendLog(send: Send, now: () => number = Date.now): Fro
 
 const appLog = createFrontendLog((entry) => invoke("record_frontend_log", { entry }));
 
-/** 수명 주기의 프론트 쪽 단계와 실패 사유를 남긴다. */
-export function logFrontend(level: FrontendLogLevel, message: string, error?: unknown): void {
-  appLog.record(level, error === undefined ? [message] : [message, error]);
+/**
+ * 수명 주기의 프론트 쪽 단계와 실패 사유를 남긴다.
+ *
+ * 콘솔의 한도를 함께 쓰지 않는다. 경고가 쏟아진 뒤의 종료 단계가 버려지면 안 된다.
+ */
+export function logLifecycle(level: FrontendLogLevel, message: string, error?: unknown): void {
+  appLog.step(level, error === undefined ? [message] : [message, error]);
 }
 
 interface ErrorLike {
@@ -181,11 +329,13 @@ export function installFrontendLog(
     record(
       "error",
       [message || describe(error)],
-      thrown?.stack ?? (filename ? `${filename}:${lineno ?? 0}:${colno ?? 0}` : undefined),
+      stackOf([thrown]) ?? (filename ? `${filename}:${lineno ?? 0}:${colno ?? 0}` : undefined),
     );
   };
   const onRejection = (event: Event) => {
-    record("error", ["Unhandled rejection:", (event as { reason?: unknown }).reason]);
+    const reason = (event as { reason?: unknown }).reason;
+    // 사유를 첫 문구에 넣어야 서로 다른 거부를 따로 센다.
+    record("error", [`Unhandled rejection: ${describe(reason)}`], stackOf([reason]));
   };
   const original = { error: sink.error, warn: sink.warn };
   sink.error = (...parts: unknown[]) => {
