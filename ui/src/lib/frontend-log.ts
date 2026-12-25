@@ -9,10 +9,10 @@ export const FRONTEND_LOG_WINDOW_MS = 60_000;
 export const FRONTEND_LOG_PER_MESSAGE = 5;
 /** 모든 문구가 한 구간에 보내는 수. */
 export const FRONTEND_LOG_PER_WINDOW = 60;
-/** 한 구간에 따로 세는 문구의 수. 넘는 문구는 한 묶음으로 센다. */
-const MAX_TRACKED_MESSAGES = 200;
-const UNTRACKED = "\u0000untracked";
+/** 문구를 구분하는 앞부분의 길이. */
 const KEY_CHARS = 200;
+/** 값 하나를 문구로 바꿀 때 훑는 노드의 수. 넘으면 종류만 남긴다. */
+const DESCRIBE_MAX_NODES = 200;
 
 export type FrontendLogLevel = "error" | "warn" | "info";
 
@@ -22,7 +22,7 @@ export interface FrontendLogEntry {
   level: FrontendLogLevel;
   message: string;
   stack?: string;
-  /** 직전에 보낸 뒤로 같은 문구를 보내지 않은 수. */
+  /** 직전에 보낸 뒤로 보내지 않은 수. 같은 문구의 것과 구간 한도로 버린 것을 더한다. */
   suppressed?: number;
 }
 
@@ -32,16 +32,25 @@ export interface FrontendLog {
 
 type Send = (entry: FrontendLogEntry) => Promise<unknown>;
 
+class TooLarge extends Error {}
+
+/** 콘솔에 넘긴 값 하나를 문구로 바꾼다. 값의 크기와 상관없이 정해진 만큼만 일한다. */
 function describe(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value instanceof Error) return `${value.name}: ${value.message}`;
+  if (typeof value === "string") return value.slice(0, FRONTEND_LOG_MESSAGE_MAX_CHARS + 1);
   try {
-    const json = JSON.stringify(value);
+    if (value instanceof Error) return `${value.name}: ${value.message}`;
+    if (typeof value !== "object" && typeof value !== "function") return String(value);
+    let visited = 0;
+    const json = JSON.stringify(value, (_key, nested: unknown) => {
+      visited += 1;
+      if (visited > DESCRIBE_MAX_NODES) throw new TooLarge();
+      return nested;
+    });
     if (json !== undefined) return json;
   } catch {
-    // 순환 참조와 BigInt는 JSON으로 바꿀 수 없다.
+    // 순환 참조, 던지는 접근자, 큰 값은 종류만 남긴다.
   }
-  return String(value);
+  return Object.prototype.toString.call(value);
 }
 
 function clip(text: string, maxChars: number): string {
@@ -58,46 +67,77 @@ function stackOf(parts: readonly unknown[]): string | undefined {
   return undefined;
 }
 
+interface MessageState {
+  sent: number;
+  suppressed: number;
+  /** 건너뛴 수를 들고 구간을 한 번 넘겼다. */
+  carried: boolean;
+}
+
 export function createFrontendLog(send: Send, now: () => number = Date.now): FrontendLog {
-  const messages = new Map<string, { sent: number; suppressed: number }>();
+  // 새 문구는 보낼 수 있을 때만 들어오므로 크기가 구간 한도의 두 배를 넘지 않는다.
+  const messages = new Map<string, MessageState>();
   let windowStart = now();
   let sentInWindow = 0;
+  /** 문구를 붙이지 못하고 버린 수. 다음에 보내는 기록이 싣는다. */
+  let dropped = 0;
+  let sending = false;
+
+  function startWindow(at: number) {
+    windowStart = at;
+    sentInWindow = 0;
+    for (const [key, state] of messages) {
+      if (state.suppressed > 0 && !state.carried) {
+        // 그 문구가 다음 구간에 다시 나오면 건너뛴 수를 그 줄에 싣는다.
+        state.sent = 0;
+        state.carried = true;
+        continue;
+      }
+      dropped += state.suppressed;
+      messages.delete(key);
+    }
+  }
 
   return {
-    record(level, parts, stack = stackOf(parts)) {
+    record(level, parts, stack) {
+      // 전송이 찍은 콘솔 출력을 다시 보내면 전송이 자기 자신을 부른다.
+      if (sending) return;
       const at = now();
-      if (at - windowStart >= FRONTEND_LOG_WINDOW_MS) {
-        windowStart = at;
-        sentInWindow = 0;
-        for (const [key, state] of messages) {
-          // 건너뛴 수는 그 문구가 다시 나올 때 싣는다.
-          if (state.suppressed === 0) messages.delete(key);
-          else state.sent = 0;
-        }
+      if (at - windowStart >= FRONTEND_LOG_WINDOW_MS) startWindow(at);
+      if (sentInWindow >= FRONTEND_LOG_PER_WINDOW) {
+        // 보낼 수 없는 구간에서는 문구를 만들지 않는다.
+        dropped += 1;
+        return;
       }
       const message = clip(parts.map(describe).join(" "), FRONTEND_LOG_MESSAGE_MAX_CHARS);
-      const exact = `${level}:${message.slice(0, KEY_CHARS)}`;
-      const key = messages.has(exact) || messages.size < MAX_TRACKED_MESSAGES ? exact : UNTRACKED;
+      const key = `${level}:${message.slice(0, KEY_CHARS)}`;
       let state = messages.get(key);
       if (!state) {
-        state = { sent: 0, suppressed: 0 };
+        state = { sent: 0, suppressed: 0, carried: false };
         messages.set(key, state);
       }
-      if (state.sent >= FRONTEND_LOG_PER_MESSAGE || sentInWindow >= FRONTEND_LOG_PER_WINDOW) {
+      if (state.sent >= FRONTEND_LOG_PER_MESSAGE) {
         state.suppressed += 1;
         return;
       }
       state.sent += 1;
       sentInWindow += 1;
       const entry: FrontendLogEntry = { atMs: at, level, message };
-      if (stack) entry.stack = clip(stack, FRONTEND_LOG_STACK_MAX_CHARS);
-      if (state.suppressed > 0) entry.suppressed = state.suppressed;
+      const trace = stack ?? stackOf(parts);
+      if (trace) entry.stack = clip(trace, FRONTEND_LOG_STACK_MAX_CHARS);
+      const suppressed = state.suppressed + dropped;
+      if (suppressed > 0) entry.suppressed = suppressed;
       state.suppressed = 0;
-      // 전송 실패를 다시 기록하면 실패가 자기 자신을 부른다.
+      state.carried = false;
+      dropped = 0;
+      sending = true;
       try {
+        // 전송 실패는 남길 곳이 없다.
         void send(entry).catch(() => {});
       } catch {
-        // 남길 곳이 없다.
+        // 위와 같다.
+      } finally {
+        sending = false;
       }
     },
   };

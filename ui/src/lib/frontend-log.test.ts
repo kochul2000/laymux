@@ -131,12 +131,92 @@ describe("createFrontendLog", () => {
     log.record("warn", ["distinct 0"]);
     log.record("warn", [`distinct ${FRONTEND_LOG_PER_WINDOW}`]);
 
-    expect(sent.at(-2)).toEqual({ level: "warn", message: "distinct 0" });
+    // 한도를 넘겨 버린 것은 문구를 만들지 않는다. 다음에 보내는 기록이 그 수를 싣는다.
+    expect(sent.at(-2)).toEqual({ level: "warn", message: "distinct 0", suppressed: 25 });
     expect(sent.at(-1)).toEqual({
       level: "warn",
       message: `distinct ${FRONTEND_LOG_PER_WINDOW}`,
-      suppressed: 1,
     });
+  });
+
+  it("보낼 수 없는 구간에서는 값을 문자열로 바꾸지 않는다", () => {
+    const { log } = harness();
+    const probe = { toJSON: vi.fn(() => "probe") };
+
+    for (let index = 0; index < FRONTEND_LOG_PER_WINDOW; index += 1) {
+      log.record("warn", [`distinct ${index}`]);
+    }
+    log.record("warn", ["late", probe]);
+
+    expect(probe.toJSON).not.toHaveBeenCalled();
+  });
+
+  it("다시 나오지 않는 문구의 건너뛴 수도 잃지 않는다", () => {
+    const { log, sent, advance } = harness();
+
+    for (let index = 0; index < FRONTEND_LOG_PER_MESSAGE + 3; index += 1) {
+      log.record("warn", ["gone"]);
+    }
+    advance(FRONTEND_LOG_WINDOW_MS);
+    log.record("warn", ["first"]);
+    // 한 구간은 그 문구가 다시 나오기를 기다린다.
+    expect(sent.at(-1)).toEqual({ level: "warn", message: "first" });
+
+    advance(FRONTEND_LOG_WINDOW_MS);
+    log.record("warn", ["second"]);
+
+    expect(sent.at(-1)).toEqual({ level: "warn", message: "second", suppressed: 3 });
+  });
+
+  it("문구가 아무리 많이 바뀌어도 새 문구를 계속 따로 센다", () => {
+    const { log, sent, advance } = harness();
+
+    // 여러 구간에 걸쳐 서로 다른 문구가 한도를 넘겨 쏟아진다.
+    for (let round = 0; round < 6; round += 1) {
+      for (let index = 0; index < FRONTEND_LOG_PER_WINDOW * 2; index += 1) {
+        log.record("warn", [`round ${round} message ${index}`]);
+      }
+      advance(FRONTEND_LOG_WINDOW_MS);
+    }
+    sent.length = 0;
+    for (let index = 0; index < FRONTEND_LOG_PER_MESSAGE + 1; index += 1) {
+      log.record("warn", [`fresh ${index}`]);
+    }
+
+    expect(sent.map((entry) => entry.message)).toEqual(
+      Array.from({ length: FRONTEND_LOG_PER_MESSAGE + 1 }, (_, index) => `fresh ${index}`),
+    );
+  });
+
+  it("전송이 찍은 콘솔 출력은 다시 보내지 않는다", () => {
+    const sent: string[] = [];
+    const log = createFrontendLog((entry) => {
+      sent.push(entry.message);
+      // 전송 계층이 실패를 콘솔에 찍는 경우.
+      log.record("warn", ["transport complained about", entry.message]);
+      return Promise.resolve();
+    });
+
+    log.record("error", ["boom"]);
+    log.record("error", ["after"]);
+
+    expect(sent).toEqual(["boom", "after"]);
+  });
+
+  it("큰 값과 읽을 수 없는 값은 훑지 않고 종류만 남긴다", () => {
+    const { log, sent } = harness();
+    const huge = Array.from({ length: 50_000 }, (_, index) => ({ index }));
+    const hostile = {
+      get boom(): never {
+        throw new Error("getter");
+      },
+    };
+    const bare = Object.create(null) as Record<string, unknown>;
+    bare.toString = undefined;
+
+    expect(() => log.record("warn", ["big", huge, hostile, bare, Symbol("s")])).not.toThrow();
+
+    expect(sent[0].message).toBe("big [object Array] [object Object] {} Symbol(s)");
   });
 
   it("전송이 거부되거나 던져도 호출자에게 전하지 않는다", async () => {
