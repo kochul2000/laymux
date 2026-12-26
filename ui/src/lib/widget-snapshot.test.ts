@@ -140,6 +140,41 @@ describe("buildRemoteWidgetSnapshot", () => {
     expect(item.title).toContain("50% elapsed");
   });
 
+  it("derives Claude weekly elapsed when the reset text names its year", async () => {
+    // Verbatim from `/usage` on 2026-12-26, when the weekly reset fell in 2027.
+    vi.mocked(getUsageSnapshot).mockResolvedValue(
+      claudeSnapshot({
+        session: { percent: 16, reset: "3:30pm (Asia/Seoul) · 3h 11m of 5h" },
+        weekAll: { percent: 22, reset: "Jan 1, 2027, 12pm (Asia/Seoul) · day 2 of 7" },
+        weekModel: { percent: 0, reset: "Jan 1, 2027, 12pm (Asia/Seoul)" },
+        weekModelLabel: "Fable",
+      }),
+    );
+    placeWidgets({
+      topBar: { left: [widget("u", "claudeUsage", { display: "both" })], right: [] },
+    });
+    useSettingsStore.setState({
+      usage: {
+        ...useSettingsStore.getState().usage,
+        claude: {
+          ...useSettingsStore.getState().usage.claude,
+          visibleRows: ["session", "weekAll", "weekModel"],
+        },
+      },
+    });
+
+    const [item] = (await buildRemoteWidgetSnapshot(new Date(2026, 11, 26, 13, 41))).items;
+
+    if (item.kind !== "usage") throw new Error("expected a usage item");
+    expect(item.rows.map((row) => [row.key, row.elapsed])).toEqual([
+      ["session", 64],
+      ["week-all", 15],
+      ["week-model", 15],
+    ]);
+    expect(item.title).toContain("Current week (all models): 22% · 15% elapsed");
+    expect(item.title).toContain("Current week (Fable): 0% · 15% elapsed");
+  });
+
   it("hands the remote finished row text and the account's own colours", async () => {
     placeWidgets({
       topBar: { left: [widget("u", "claudeUsage", { display: "both", barWidth: 30 })], right: [] },

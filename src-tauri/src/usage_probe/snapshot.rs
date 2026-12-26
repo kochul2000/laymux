@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct UsageLimit {
     /// Percentage used, 0-100. `None` when the row was absent from the screen.
     pub percent: Option<u8>,
-    /// Verbatim reset text, e.g. `7pm (Asia/Seoul)` or `Mar 6, 12pm (Asia/Seoul)`.
+    /// Verbatim reset text: everything after `Resets`, e.g. `7pm (Asia/Seoul)`,
+    /// `Mar 6, 12pm (Asia/Seoul)` or `Jan 1, 2027, 12pm (Asia/Seoul) · day 2 of 7`.
     /// Never parsed here.
     pub reset: Option<String>,
 }

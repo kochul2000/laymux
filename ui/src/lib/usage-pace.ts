@@ -3,10 +3,14 @@
  * has been used.
  *
  * The backend carries reset times verbatim (`7pm (Asia/Seoul)`,
- * `Mar 6, 12pm (Asia/Seoul)`, Grok's `August 20, 16:13` / `Mon 9am`) and never
- * interprets them. Turning one into an elapsed fraction needs local-calendar
- * reasoning, so that lives here — one implementation, on the side that already
- * has a calendar (ADR-0102).
+ * `Mar 6, 12pm (Asia/Seoul)`, `Jan 1, 2027, 12pm (Asia/Seoul) · day 2 of 7`,
+ * Grok's `August 20, 16:13` / `Mon 9am`) and never interprets them. Turning one
+ * into an elapsed fraction needs local-calendar reasoning, so that lives here —
+ * one implementation, on the side that already has a calendar (ADR-0102).
+ *
+ * Every shape is read from the start of the text and stops at the time. What
+ * follows — the zone, the progress Claude Code appends after a `·` — is not part
+ * of the instant and is left unread.
  */
 
 /** Length of a Claude session window. */
@@ -18,10 +22,18 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
 
 /** `7pm`, `11:59am` — hour, optional minute, meridiem. */
 const TIME_ONLY = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i;
-/** `Mar 6, 11:59am` — month name, day, then the same time shape. */
-const DATE_TIME = /^([A-Za-z]{3,})\s+(\d{1,2}),?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i;
-/** `August 20, 16:13` / `May 29, 00:00` — Grok's 24-hour dated reset. */
-const DATE_TIME_24 = /^([A-Za-z]{3,})\s+(\d{1,2}),?\s+(\d{1,2}):(\d{2})\b/;
+/**
+ * `Mar 6, 11:59am` — month name, day, then the same time shape. The date may
+ * name its year, as Claude Code did for a reset in the next calendar year:
+ * `Jan 1, 2027, 12pm`.
+ */
+const DATE_TIME =
+  /^([A-Za-z]{3,})\s+(\d{1,2}),?\s+(?:(\d{4}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i;
+/**
+ * `August 20, 16:13` / `May 29, 00:00` — Grok's 24-hour dated reset. The year
+ * is optional here too, so both dated shapes read a date the same way.
+ */
+const DATE_TIME_24 = /^([A-Za-z]{3,})\s+(\d{1,2}),?\s+(?:(\d{4}),?\s+)?(\d{1,2}):(\d{2})\b/;
 /** `Mon 9am` — Grok's weekday reset. Next occurrence of that weekday. */
 const WEEKDAY_TIME = /^(sun|mon|tue|wed|thu|fri|sat)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i;
 
@@ -36,9 +48,10 @@ function to24Hour(hour: number, meridiem: string): number {
 /**
  * Resolve a reset string to the next instant it names.
  *
- * Time-only strings roll forward to the next occurrence. Dated strings assume
- * the current year, rolling to next year only when the result would be more than
- * one window in the past — a Dec/Jan boundary otherwise reads as 11 months ago.
+ * Time-only strings roll forward to the next occurrence. A dated string that
+ * names its year is taken as written. One without assumes the current year,
+ * rolling to next year only when the result would be more than one window in the
+ * past — a Dec/Jan boundary otherwise reads as 11 months ago.
  */
 export function resolveResetInstant(
   reset: string,
@@ -52,19 +65,20 @@ export function resolveResetInstant(
     const monthIndex = MONTHS.indexOf(dated[1].slice(0, 3).toLowerCase());
     if (monthIndex < 0) return null;
     const day = Number(dated[2]);
-    const hour = to24Hour(Number(dated[3]), dated[5]);
-    const minute = dated[4] ? Number(dated[4]) : 0;
-    return datedCandidate(now, windowMs, monthIndex, day, hour, minute);
+    const hour = to24Hour(Number(dated[4]), dated[6]);
+    const minute = dated[5] ? Number(dated[5]) : 0;
+    return datedCandidate(now, windowMs, namedYear(dated[3]), monthIndex, day, hour, minute);
   }
 
   const dated24 = DATE_TIME_24.exec(trimmed);
   if (dated24) {
     const monthIndex = MONTHS.indexOf(dated24[1].slice(0, 3).toLowerCase());
     if (monthIndex < 0) return null;
-    const hour = Number(dated24[3]);
-    const minute = Number(dated24[4]);
+    const day = Number(dated24[2]);
+    const hour = Number(dated24[4]);
+    const minute = Number(dated24[5]);
     if (hour > 23 || minute > 59) return null;
-    return datedCandidate(now, windowMs, monthIndex, Number(dated24[2]), hour, minute);
+    return datedCandidate(now, windowMs, namedYear(dated24[3]), monthIndex, day, hour, minute);
   }
 
   const weekday = WEEKDAY_TIME.exec(trimmed);
@@ -101,14 +115,21 @@ export function resolveResetInstant(
   return candidate;
 }
 
+/** The year a dated reset names, or `null` when it leaves the year out. */
+function namedYear(digits: string | undefined): number | null {
+  return digits ? Number(digits) : null;
+}
+
 function datedCandidate(
   now: Date,
   windowMs: number,
+  year: number | null,
   monthIndex: number,
   day: number,
   hour: number,
   minute: number,
 ): Date {
+  if (year != null) return new Date(year, monthIndex, day, hour, minute, 0, 0);
   const candidate = new Date(now.getFullYear(), monthIndex, day, hour, minute, 0, 0);
   if (candidate.getTime() < now.getTime() - windowMs) {
     candidate.setFullYear(now.getFullYear() + 1);
