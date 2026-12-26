@@ -58,6 +58,7 @@ pub mod settings;
 pub mod state;
 pub mod terminal;
 mod terminal_env;
+mod terminal_input_echo;
 pub mod terminal_output;
 pub mod terminal_protocol;
 pub mod terminal_shutdown;
@@ -466,6 +467,7 @@ pub fn run() {
             commands::cancel_app_close,
             commands::record_close_diagnostic,
             commands::record_frontend_log,
+            commands::record_terminal_input_echo,
             commands::export_diagnostics,
             commands::report_app_update_preparation,
             commands::check_app_update,

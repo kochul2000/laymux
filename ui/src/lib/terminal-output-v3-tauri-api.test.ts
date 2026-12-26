@@ -97,6 +97,68 @@ describe("terminal output v3 Tauri API", () => {
     });
     expect(callback.mock.calls[0][0].data.buffer).toBe(packet.buffer);
   });
+  it("hands the input echo of a notice to its listener before the envelope is read", async () => {
+    mockListen.mockResolvedValue(vi.fn());
+    let read!: (packet: ArrayBuffer) => void;
+    mockInvoke.mockReturnValue(new Promise<ArrayBuffer>((resolve) => (read = resolve)));
+    const echoes = vi.fn();
+    await onTerminalOutputV3("term-7", vi.fn(), vi.fn(), echoes);
+    const handler = mockListen.mock.calls[0][1] as (event: { payload: unknown }) => void;
+    const notice = {
+      transport: "binary",
+      version: 3,
+      generation: 9,
+      leaseToken: "lease-9",
+      envelopeId: 12,
+      grantId: null,
+      seqStart: 100,
+      seqEnd: 102,
+    };
+    const echo = { probe: 4, startedAtMs: 10, writtenMs: 1, outputMs: 2, emittedMs: 3 };
+
+    handler({ payload: notice });
+    expect(echoes).not.toHaveBeenCalled();
+    handler({ payload: { ...notice, envelopeId: 13, seqStart: 102, seqEnd: 110, echo } });
+
+    expect(echoes).toHaveBeenCalledTimes(1);
+    expect(echoes).toHaveBeenCalledWith(echo, 102, 110);
+    read(new ArrayBuffer(0));
+  });
+  it("starts reading an envelope even when its input echo listener fails", async () => {
+    mockListen.mockResolvedValue(vi.fn());
+    mockInvoke.mockReturnValue(new Promise<ArrayBuffer>(() => {}));
+    const echoes = vi.fn(() => {
+      throw new Error("echo listener failed");
+    });
+    await onTerminalOutputV3("term-7", vi.fn(), vi.fn(), echoes);
+    const handler = mockListen.mock.calls[0][1] as (event: { payload: unknown }) => void;
+    const echo = { probe: 4, startedAtMs: 10, writtenMs: 1, outputMs: 2, emittedMs: 3 };
+
+    // 리스너의 오류가 어디로 가는지는 이 테스트가 정하지 않는다. 읽기가 시작됐는지만 본다.
+    try {
+      handler({
+        payload: {
+          transport: "binary",
+          version: 3,
+          generation: 9,
+          leaseToken: "lease-9",
+          envelopeId: 13,
+          grantId: null,
+          seqStart: 102,
+          seqEnd: 110,
+          echo,
+        },
+      });
+    } catch {
+      // 위와 같다.
+    }
+
+    expect(echoes).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).toHaveBeenCalledWith(
+      "read_terminal_output_envelope_binary",
+      expect.objectContaining({ id: "term-7", envelopeId: 13 }),
+    );
+  });
   it("requires the next envelope identity in attach flow control", () => {
     expectTypeOf<
       TerminalOutputAttachmentPayload["flowControl"]["nextEnvelopeId"]

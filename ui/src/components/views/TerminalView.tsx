@@ -305,6 +305,7 @@ import {
   beginTerminalInputDelivery,
   settleTerminalInputDelivery,
 } from "@/lib/terminal-input-delivery-metrics";
+import { terminalInputEcho } from "@/lib/terminal-input-echo";
 import {
   TERMINAL_WRITE_BATCH_MAX_BYTES,
   TERMINAL_WRITE_FAIR_QUANTUM_BYTES,
@@ -3793,6 +3794,20 @@ export function TerminalView({
     for (const eventName of humanDataEvents) {
       wrapperEl?.addEventListener(eventName, markHumanDataEmission, true);
     }
+    // 입력 지연은 이벤트가 생긴 때부터 잰다 (ADR-0413). 처리기가 늦게 돈 만큼이 첫 구간이다.
+    let inputEchoSourceEvent: Event | undefined;
+    const noteInputEchoSourceEvent = (event: Event) => {
+      inputEchoSourceEvent = event;
+    };
+    const inputEchoSourceEvents = ["keydown", "keypress", "input", "paste"] as const;
+    for (const eventName of inputEchoSourceEvents) {
+      wrapperEl?.addEventListener(eventName, noteInputEchoSourceEvent, true);
+    }
+    /** 지금 처리 중인 입력 이벤트가 생긴 때. IME 확정처럼 이벤트 밖에서 나온 입력에는 없다. */
+    const inputEchoEventTime = () =>
+      inputEchoSourceEvent && inputEchoSourceEvent.eventPhase !== Event.NONE
+        ? inputEchoSourceEvent.timeStamp
+        : undefined;
 
     const xtermUserInputOriginDisposable = subscribeXtermUserInputOrigin(terminal, () => {
       pendingXtermUserInputOrigins += 1;
@@ -3880,7 +3895,12 @@ export function TerminalView({
           rawInput && isClaude ? completeClaudeSlashInput(rawInput, terminal) : rawInput;
         const byteLength = textEncoder.encode(data).length;
         const attempt = beginTerminalInputDelivery(instanceId, byteLength);
-        void writeToTerminal(instanceId, data).then(
+        const echoProbe = terminalInputEcho.begin(instanceId, data, inputEchoEventTime());
+        const delivery =
+          echoProbe === undefined
+            ? writeToTerminal(instanceId, data)
+            : writeToTerminal(instanceId, data, echoProbe);
+        void delivery.then(
           () => {
             settleTerminalInputDelivery(attempt, "succeeded");
             if (cancelled) return;
@@ -3906,6 +3926,7 @@ export function TerminalView({
             }
           },
           (error: unknown) => {
+            if (echoProbe !== undefined) terminalInputEcho.cancel(instanceId, echoProbe);
             if (!settleTerminalInputDelivery(attempt, "failed") || cancelled) return;
             trace("terminal-human-input-write-failed", {
               bytes: byteLength,
@@ -4463,6 +4484,7 @@ export function TerminalView({
               "xtermParseMaxMs",
               Math.max(0, monotonicNow() - submittedAt),
             );
+            terminalInputEcho.wrote(instanceId, submittedAt);
           });
           if (batch.entries.some(({ metadata }) => metadata.needsSyncOutputMonitor === true)) {
             runCompletionStep("monitor", startSyncOutputMonitor);
@@ -5227,7 +5249,13 @@ export function TerminalView({
           recordTerminalOutputPipeline(instanceId, "checkpointApplies");
           processLiveTerminalOutput(
             delta.data,
-            onParsed,
+            terminalInputEcho.enqueued(
+              instanceId,
+              delta.seqStart,
+              delta.seqEnd,
+              terminalWriteQueue.bytes,
+              onParsed,
+            ),
             () => onDiscard("visible xterm discarded terminal output envelope"),
             delta.geometry.revision,
           );
@@ -6239,8 +6267,11 @@ export function TerminalView({
         unlistenOutput = unlisten;
       }
     });
-    const outputV3ListenerReady = onTerminalOutputV3(instanceId, receiveOutputV3, () =>
-      failStopOutputV3("malformed_binary_envelope"),
+    const outputV3ListenerReady = onTerminalOutputV3(
+      instanceId,
+      receiveOutputV3,
+      () => failStopOutputV3("malformed_binary_envelope"),
+      (echo, seqStart, seqEnd) => terminalInputEcho.noticed(instanceId, echo, seqStart, seqEnd),
     ).then((unlisten) => {
       if (cancelled) {
         unlisten();
@@ -6721,6 +6752,11 @@ export function TerminalView({
       for (const eventName of humanDataEvents) {
         wrapperEl?.removeEventListener(eventName, markHumanDataEmission, true);
       }
+      for (const eventName of inputEchoSourceEvents) {
+        wrapperEl?.removeEventListener(eventName, noteInputEchoSourceEvent, true);
+      }
+      inputEchoSourceEvent = undefined;
+      terminalInputEcho.forget(instanceId);
       xtermUserInputOriginDisposable?.dispose();
       retirePointerSelectionGesture();
       window.removeEventListener("blur", handleAppBlurForFocusOwnership);

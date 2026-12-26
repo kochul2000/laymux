@@ -193,6 +193,9 @@ impl TerminalOutputSession {
                 "terminal output PTY delta must not be empty",
             ));
         }
+        // 이 바이트가 아래에서 크레딧과 큐의 자리를 기다린 시간은 프로그램이 아니라 앱이
+        // 쓴 시간이다. 입력 지연 표본이 그 둘을 가르도록 읽은 때를 남긴다 (ADR-0413).
+        let read_at = std::time::Instant::now();
         let _ingress = self
             .desktop_ingress_gate
             .lock_or_err()
@@ -281,7 +284,7 @@ impl TerminalOutputSession {
 
         if self
             .desktop_delivery
-            .enqueue(delta.clone())
+            .enqueue_read_at(delta.clone(), read_at)
             .map_err(TerminalOutputRecordError::transport)?
             == TerminalOutputDeliveryAdmission::Closed
         {

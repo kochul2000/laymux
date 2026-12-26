@@ -30,7 +30,7 @@ describe("DiagnosticsGroup", () => {
     fireEvent.click(screen.getByTestId("diagnostics-export-btn"));
 
     // 경로를 고르지 않는다. 대상과 위치는 Rust가 정한다.
-    expect(invoke).toHaveBeenCalledWith("export_diagnostics");
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("export_diagnostics"));
     const button = screen.getByTestId("diagnostics-export-btn");
     expect(button).toBeDisabled();
     // 비활성 버튼은 이유를 포인터 자리에서 말한다.
