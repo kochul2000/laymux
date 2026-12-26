@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  FRONTEND_LOG_MESSAGE_MAX_CHARS,
   FRONTEND_LOG_PER_MESSAGE,
   FRONTEND_LOG_PER_WINDOW,
-  FRONTEND_LOG_STACK_MAX_CHARS,
   FRONTEND_LOG_WINDOW_MS,
   type FrontendLogEntry,
   createFrontendLog,
@@ -14,10 +12,12 @@ import {
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
+const START_MS = 1_000;
+
 function harness() {
   const sent: Omit<FrontendLogEntry, "atMs">[] = [];
   const times: number[] = [];
-  let wall = 1_000;
+  let wall = START_MS;
   let ticks = 0;
   const log = createFrontendLog(
     ({ atMs, ...entry }) => {
@@ -70,185 +70,72 @@ function fakeConsole() {
 }
 
 describe("createFrontendLog", () => {
-  it("문자열·오류·객체를 한 문구로 잇고 첫 오류의 스택을 싣는다", () => {
-    const { log, sent } = harness();
+  it("값들을 한 문구로 잇고 첫 오류의 스택과 잡은 시각을 싣는다", () => {
+    const { log, sent, times, advance } = harness();
     const error = new TypeError("x is not a function");
 
-    log.record("warn", ["[TerminalView] paste failed:", error, { pane: 3 }, undefined, 7]);
+    log.record("warn", ["[TerminalView] paste failed:", error, { pane: 3 }]);
+    advance(500);
+    log.record("error", ["second"]);
 
     expect(sent).toEqual([
       {
         level: "warn",
-        message:
-          '[TerminalView] paste failed: TypeError: x is not a function {"pane":3} undefined 7',
+        message: '[TerminalView] paste failed: TypeError: x is not a function {"pane":3}',
         stack: error.stack,
       },
+      { level: "error", message: "second" },
     ]);
+    expect(times).toEqual([START_MS, START_MS + 500]);
   });
 
-  it("사건을 잡은 시각을 싣는다", () => {
-    const { log, times, advance } = harness();
-
-    log.record("warn", ["first"]);
-    advance(500);
-    log.record("warn", ["second"]);
-
-    expect(times).toEqual([1_000, 1_500]);
-  });
-
-  it("바이트 묶음은 크기만 남기고 내용을 싣지 않는다", () => {
-    const { log, sent } = harness();
-    const output = new TextEncoder().encode("Password: hunter2\r\n");
-
-    log.record("warn", [
-      "[TerminalView] terminal output gap during attach",
-      { expectedSeq: 5, chunks: [output], segments: [{ data: new Uint8Array(4) }] },
-      output.buffer,
-      new DataView(new ArrayBuffer(2)),
-      output,
-    ]);
-
-    expect(sent[0].message).toBe(
-      "[TerminalView] terminal output gap during attach " +
-        '{"expectedSeq":5,"chunks":[[Uint8Array(19)]],"segments":[{"data":[Uint8Array(4)]}]} ' +
-        "[ArrayBuffer(19)] [DataView(2)] [Uint8Array(19)]",
-    );
-  });
-
-  it("값이 아무리 커도 정해진 만큼만 읽는다", () => {
-    const { log, sent } = harness();
-    let reads = 0;
-    const huge = new Proxy(
-      Array.from({ length: 50_000 }, (_, index) => index),
-      {
-        get(target, key, receiver) {
-          reads += 1;
-          return Reflect.get(target, key, receiver) as unknown;
-        },
-      },
-    );
-
-    log.record("warn", ["big", huge, { text: "t".repeat(10_000) }, new Uint8Array(8 << 20)]);
-
-    expect(reads).toBeLessThan(400);
-    const [entry] = sent;
-    expect(entry.message.startsWith("big [0,1,2,")).toBe(true);
-    // 다 읽지 못한 자리를 표시한다.
-    expect(entry.message).toContain(",…]");
-    expect(entry.message).toContain(`{"text":"${"t".repeat(200)}…"}`);
-    expect(entry.message.length).toBeLessThanOrEqual(FRONTEND_LOG_MESSAGE_MAX_CHARS);
-  });
-
-  it("깊은 값과 순환하는 값은 종류만 남긴다", () => {
-    const { log, sent } = harness();
-    const circular: Record<string, unknown> = { id: 1 };
-    circular.self = circular;
-
-    log.record("warn", ["deep", { a: { b: { c: { d: { e: 1 } } } } }, circular, new Map()]);
-
-    expect(sent[0].message).toBe(
-      'deep {"a":{"b":{"c":{"d":[object Object]}}}} {"id":1,"self":[object Object]} [object Map]',
-    );
-  });
-
-  it("읽을 수 없는 값에서도 던지지 않고 나머지를 남긴다", () => {
-    const { log, sent } = harness();
-    const hostile = {
-      get boom(): never {
-        throw new Error("getter");
-      },
-    };
-    const { proxy: revoked, revoke } = Proxy.revocable({}, {});
-    revoke();
-    const strange = new Error("strange");
-    Object.defineProperty(strange, "stack", { value: 42 });
-
-    expect(() =>
-      log.record("error", ["bad", hostile, revoked, Symbol("s"), 10n, strange]),
-    ).not.toThrow();
-    expect(() => log.record("error", [revoked])).not.toThrow();
-    expect(() => log.step("error", [revoked])).not.toThrow();
-
-    expect(sent.map((entry) => entry.message)).toEqual([
-      "bad [object Object] [unprintable] Symbol(s) 10 Error: strange",
-      "[unprintable]",
-      "[unprintable]",
-    ]);
-    expect(sent[0].stack).toBeUndefined();
-  });
-
-  it("긴 문구와 스택을 상한에 맞춰 자르고 쪼개진 문자를 남기지 않는다", () => {
-    const { log, sent } = harness();
-    const error = new Error("long");
-    error.stack = "s".repeat(FRONTEND_LOG_STACK_MAX_CHARS + 500);
-
-    log.record("error", ["m".repeat(FRONTEND_LOG_MESSAGE_MAX_CHARS - 2) + "😀😀", error]);
-
-    const [entry] = sent;
-    expect(entry.message.length).toBeLessThanOrEqual(FRONTEND_LOG_MESSAGE_MAX_CHARS);
-    expect(entry.message.endsWith("…")).toBe(true);
-    expect(/[\uD800-\uDBFF]…$/.test(entry.message)).toBe(false);
-    expect(entry.stack).toHaveLength(FRONTEND_LOG_STACK_MAX_CHARS);
-    expect(entry.stack?.endsWith("…")).toBe(true);
-  });
-
-  it("짝 없는 대리 문자를 바꿔서 보낸다", () => {
-    const { log, sent } = harness();
-    const error = new Error("cut");
-    error.stack = "at \uDE00 here";
-
-    // 이런 문자가 남으면 Rust가 요청 전체를 거절한다.
-    log.record("warn", ["preview \uD83D cut, whole 😀", error]);
-
-    expect(sent[0]).toEqual({
-      level: "warn",
-      message: "preview \uFFFD cut, whole 😀 Error: cut",
-      stack: "at \uFFFD here",
-    });
-  });
-
-  it("첫 문구가 같으면 한 구간에 정한 수만 보내고 건너뛴 수를 다음에 싣는다", () => {
+  it("문구가 같으면 한 구간에 정한 수만 보내고 건너뛴 수와 그 첫 시각을 다음에 싣는다", () => {
     const { log, sent, advance } = harness();
 
     for (let index = 0; index < FRONTEND_LOG_PER_MESSAGE + 7; index += 1) {
-      // 뒤따르는 값과 숫자만 다른 문구는 같은 문구로 센다.
-      log.record("warn", [`deadline exceeded by ${index}ms`, { attempt: index }]);
+      // 숫자만 다른 문구와 셋째 뒤의 값은 같은 문구로 센다.
+      log.record("warn", [`deadline exceeded by ${index}ms`, "pane", { attempt: index }]);
+      advance(10);
     }
     log.record("warn", ["other"]);
-    log.record("error", ["deadline exceeded by 1ms"]);
+    log.record("error", ["deadline exceeded by 1ms", "pane"]);
 
     expect(sent.filter((entry) => entry.level === "warn").map((entry) => entry.message)).toEqual([
       ...Array.from(
         { length: FRONTEND_LOG_PER_MESSAGE },
-        (_, index) => `deadline exceeded by ${index}ms {"attempt":${index}}`,
+        (_, index) => `deadline exceeded by ${index}ms pane {"attempt":${index}}`,
       ),
       "other",
     ]);
     // 다른 수준은 따로 센다.
-    expect(sent.at(-1)).toEqual({ level: "error", message: "deadline exceeded by 1ms" });
+    expect(sent.at(-1)).toEqual({ level: "error", message: "deadline exceeded by 1ms pane" });
 
     advance(FRONTEND_LOG_WINDOW_MS);
-    log.record("warn", ["deadline exceeded by 99ms"]);
-    log.record("warn", ["deadline exceeded by 100ms"]);
+    log.record("warn", ["deadline exceeded by 99ms", "pane"]);
+    log.record("warn", ["deadline exceeded by 100ms", "pane"]);
 
     expect(sent.at(-2)).toEqual({
       level: "warn",
-      message: "deadline exceeded by 99ms",
+      message: "deadline exceeded by 99ms pane",
       suppressed: 7,
+      // 여섯째 호출이 처음 건너뛴 것이다.
+      suppressedSinceMs: START_MS + FRONTEND_LOG_PER_MESSAGE * 10,
     });
-    expect(sent.at(-1)).toEqual({ level: "warn", message: "deadline exceeded by 100ms" });
+    expect(sent.at(-1)).toEqual({ level: "warn", message: "deadline exceeded by 100ms pane" });
   });
 
-  it("건너뛰는 호출은 값을 읽지 않는다", () => {
+  it("건너뛰는 호출은 인자의 속을 읽지 않는다", () => {
     const { log } = harness();
     const { value, reads } = probe();
 
     for (let index = 0; index < FRONTEND_LOG_PER_MESSAGE; index += 1) {
-      log.record("warn", ["storm"]);
+      log.record("warn", ["storm", value]);
     }
+    const before = reads.count;
     log.record("warn", ["storm", value]);
 
-    expect(reads.count).toBe(0);
+    expect(before).toBe(FRONTEND_LOG_PER_MESSAGE);
+    expect(reads.count).toBe(before);
   });
 
   it("문구가 모두 달라도 한 구간의 전체 수를 넘기지 않는다", () => {
@@ -267,7 +154,12 @@ describe("createFrontendLog", () => {
     log.record("warn", [distinct(FRONTEND_LOG_PER_WINDOW)]);
 
     // 버린 것은 문구를 모른다. 다음에 보내는 기록이 그 수를 싣는다.
-    expect(sent.at(-2)).toEqual({ level: "warn", message: distinct(0), suppressed: 25 });
+    expect(sent.at(-2)).toEqual({
+      level: "warn",
+      message: distinct(0),
+      suppressed: 25,
+      suppressedSinceMs: START_MS,
+    });
     expect(sent.at(-1)).toEqual({ level: "warn", message: distinct(FRONTEND_LOG_PER_WINDOW) });
   });
 
@@ -285,7 +177,12 @@ describe("createFrontendLog", () => {
     advance(FRONTEND_LOG_WINDOW_MS);
     log.record("warn", ["second"]);
 
-    expect(sent.at(-1)).toEqual({ level: "warn", message: "second", suppressed: 3 });
+    expect(sent.at(-1)).toEqual({
+      level: "warn",
+      message: "second",
+      suppressed: 3,
+      suppressedSinceMs: START_MS,
+    });
   });
 
   it("여러 구간에 걸쳐 문구가 쏟아져도 새 문구를 따로 센다", () => {
@@ -319,16 +216,47 @@ describe("createFrontendLog", () => {
     expect(sent.at(-1)?.message).toBe("after the clock went back");
   });
 
-  it("스택은 같은 문구의 구간 첫 건에만 싣는다", () => {
+  it("스택은 그 문구가 이 구간에 실은 직전 스택과 다를 때만 싣는다", () => {
+    const { log, sent, advance } = harness();
+    const first = new Error("again");
+    first.stack = "Error: again\n    at save (store.js:1:1)";
+    const second = new Error("again");
+    second.stack = "Error: again\n    at load (store.js:9:9)";
+
+    log.record("error", ["save failed:", first]);
+    log.record("error", ["save failed:", first]);
+    // 문구가 같아도 다른 자리에서 난 오류다.
+    log.record("error", ["save failed:", second]);
+    log.record("error", ["save failed:", second]);
+    advance(FRONTEND_LOG_WINDOW_MS);
+    log.record("error", ["save failed:", second]);
+
+    expect(sent.map((entry) => entry.stack)).toEqual([
+      first.stack,
+      undefined,
+      second.stack,
+      undefined,
+      second.stack,
+    ]);
+  });
+
+  it("건너뛴 수를 들고 구간을 넘긴 문구도 새 구간의 첫 건에 스택을 싣는다", () => {
     const { log, sent, advance } = harness();
     const error = new Error("again");
 
-    log.record("error", ["save failed:", error]);
-    log.record("error", ["save failed:", error]);
+    for (let index = 0; index < FRONTEND_LOG_PER_MESSAGE + 1; index += 1) {
+      log.record("error", ["save failed:", error]);
+    }
     advance(FRONTEND_LOG_WINDOW_MS);
     log.record("error", ["save failed:", error]);
 
-    expect(sent.map((entry) => entry.stack)).toEqual([error.stack, undefined, error.stack]);
+    expect(sent.at(-1)).toEqual({
+      level: "error",
+      message: "save failed: Error: again",
+      stack: error.stack,
+      suppressed: 1,
+      suppressedSinceMs: START_MS,
+    });
   });
 
   it("수명 주기 기록은 한도를 다 쓴 뒤에도 보내고 한도를 쓰지 않는다", () => {
@@ -339,28 +267,51 @@ describe("createFrontendLog", () => {
       log.step("info", ["app close: save failed:", error]);
     }
     expect(sent).toHaveLength(FRONTEND_LOG_PER_WINDOW + 10);
-    expect(sent.every((entry) => entry.stack === error.stack)).toBe(true);
+    expect(sent.every((entry) => entry.stack === error.stack && entry.lifecycle)).toBe(true);
     sent.length = 0;
 
-    for (let index = 0; index < FRONTEND_LOG_PER_WINDOW + 1; index += 1) {
+    for (let index = 0; index < FRONTEND_LOG_PER_WINDOW; index += 1) {
       log.record("warn", [distinct(index)]);
     }
     expect(sent).toHaveLength(FRONTEND_LOG_PER_WINDOW);
-    log.step("warn", ["app close: cancelled by the user"]);
+    // 콘솔의 기록은 수명 주기 표시를 싣지 않는다.
+    expect(sent.some((entry) => "lifecycle" in entry)).toBe(false);
+  });
 
-    // 수명 주기 파일에도 남기라는 표시를 싣는다. 콘솔의 기록은 싣지 않는다.
-    expect(sent.at(-1)).toEqual({
+  it("수명 주기 기록이 아직 싣지 못한 건너뛴 수를 모두 싣는다", () => {
+    const { log, sent, advance } = harness();
+
+    for (let index = 0; index < FRONTEND_LOG_PER_MESSAGE + 2; index += 1) {
+      log.record("warn", ["storm"]);
+    }
+    advance(300);
+    for (let index = 0; index < FRONTEND_LOG_PER_WINDOW + 4; index += 1) {
+      log.record("warn", [distinct(index)]);
+    }
+    // 종료 단계가 마지막 기록일 수 있다. 이 뒤에 콘솔 호출이 없어도 수가 남아야 한다.
+    log.step("warn", ["app close: cancelled by the user"]);
+    log.step("info", ["app close: again"]);
+
+    expect(sent.at(-2)).toEqual({
       level: "warn",
       message: "app close: cancelled by the user",
       lifecycle: true,
+      // 같은 문구 2건, 구간 한도로 버린 9건.
+      suppressed: 11,
+      suppressedSinceMs: START_MS,
     });
-    expect(sent.slice(0, -1).some((entry) => "lifecycle" in entry)).toBe(false);
+    expect(sent.at(-1)).toEqual({ level: "info", message: "app close: again", lifecycle: true });
+
+    advance(FRONTEND_LOG_WINDOW_MS);
+    log.record("warn", ["storm"]);
+    // 이미 실은 수를 다시 싣지 않는다.
+    expect(sent.at(-1)).toEqual({ level: "warn", message: "storm" });
   });
 
-  it("전송이 찍은 콘솔 출력은 다시 보내지 않는다", () => {
-    const sent: string[] = [];
+  it("전송이 찍은 콘솔 출력은 세기만 하고 다시 보내지 않는다", () => {
+    const sent: FrontendLogEntry[] = [];
     const log = createFrontendLog((entry) => {
-      sent.push(entry.message);
+      sent.push(entry);
       // 전송 계층이 실패를 콘솔에 찍는 경우.
       log.record("warn", ["transport complained about", entry.message]);
       log.step("warn", ["transport complained about", entry.message]);
@@ -371,7 +322,36 @@ describe("createFrontendLog", () => {
     log.step("error", ["step"]);
     log.record("error", ["after"]);
 
-    expect(sent).toEqual(["boom", "step", "after"]);
+    expect(sent.map((entry) => [entry.message, entry.suppressed])).toEqual([
+      ["boom", undefined],
+      ["step", 2],
+      ["after", 2],
+    ]);
+  });
+
+  it("값을 읽는 도중에 찍힌 콘솔 출력은 세기만 하고 한도를 다시 쓰지 못한다", () => {
+    const { log, sent } = harness();
+    let traps = 0;
+    const noisy: object = new Proxy(
+      { id: 1 },
+      {
+        get(target, key, receiver) {
+          traps += 1;
+          // 값을 읽을 때마다 경고를 찍는 값. 그 경고가 같은 값을 다시 읽는다.
+          if (traps <= 500) log.record("warn", ["trap fired for", noisy]);
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      },
+    );
+
+    log.record("error", ["outer", noisy]);
+    log.record("error", ["next"]);
+
+    expect(traps).toBeLessThan(50);
+    expect(sent).toEqual([
+      { level: "error", message: 'outer {"id":1}', suppressed: traps, suppressedSinceMs: START_MS },
+      { level: "error", message: "next" },
+    ]);
   });
 
   it("전송이 거부되거나 던져도 호출자에게 전하지 않는다", async () => {
@@ -379,10 +359,14 @@ describe("createFrontendLog", () => {
     const thrown = createFrontendLog(() => {
       throw new Error("no ipc at all");
     });
+    const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+    revoke();
 
     expect(() => rejected.record("error", ["boom"])).not.toThrow();
     expect(() => thrown.record("error", ["boom"])).not.toThrow();
     expect(() => thrown.step("error", ["boom"])).not.toThrow();
+    expect(() => rejected.record("error", [revoked, revoked], { thrown: revoked })).not.toThrow();
+    expect(() => rejected.step("error", [revoked])).not.toThrow();
     // 처리되지 않은 거부가 남으면 테스트 실행기가 실패로 센다.
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
@@ -409,6 +393,28 @@ describe("installFrontendLog", () => {
     expect(sent).toHaveLength(2);
     expect(sink.error).toBe(error);
     expect(sink.warn).toBe(warn);
+  });
+
+  it("겹쳐 설치한 뒤 먼저 것을 되돌려도 나중 것은 남는다", () => {
+    const first = harness();
+    const second = harness();
+    const { sink, error } = fakeConsole();
+    const target = new EventTarget();
+    const uninstallFirst = installFrontendLog(target, sink, first.log);
+    const uninstallSecond = installFrontendLog(target, sink, second.log);
+
+    uninstallFirst();
+    sink.error("still wired");
+    target.dispatchEvent(Object.assign(new Event("error"), { message: "Uncaught wired" }));
+
+    expect(first.sent).toHaveLength(0);
+    expect(second.sent.map((entry) => entry.message)).toEqual(["still wired", "Uncaught wired"]);
+    expect(error).toHaveBeenCalledTimes(1);
+
+    uninstallSecond();
+    sink.error("after");
+    expect(second.sent).toHaveLength(2);
+    expect(error).toHaveBeenLastCalledWith("after");
   });
 
   it("처리되지 않은 오류를 문구와 스택으로 남긴다", () => {
@@ -475,6 +481,45 @@ describe("installFrontendLog", () => {
     ]);
     // 사유가 다르면 다른 문구다. 같은 사유만 한도를 함께 쓴다.
     expect(sent.slice(2)).toHaveLength(FRONTEND_LOG_PER_MESSAGE);
+  });
+
+  it("건너뛰는 거부는 사유의 속을 읽지 않는다", () => {
+    const { log } = harness();
+    const target = new EventTarget();
+    installFrontendLog(target, fakeConsole().sink, log);
+    const { value, reads } = probe();
+    const reject = () =>
+      target.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: value }));
+
+    for (let index = 0; index < FRONTEND_LOG_PER_MESSAGE; index += 1) reject();
+    const before = reads.count;
+    reject();
+
+    expect(before).toBe(FRONTEND_LOG_PER_MESSAGE);
+    expect(reads.count).toBe(before);
+  });
+
+  it("읽을 수 없는 값이 던져져도 듣는 쪽이 던지지 않는다", () => {
+    const { log, sent } = harness();
+    const target = new EventTarget();
+    installFrontendLog(target, fakeConsole().sink, log);
+    const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const uncaught = vi.fn();
+    // 듣는 쪽이 던지면 jsdom이 그 예외를 창의 오류로 다시 알린다.
+    window.addEventListener("error", uncaught);
+    try {
+      target.dispatchEvent(Object.assign(new Event("error"), { message: "", error: revoked }));
+      target.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: revoked }));
+    } finally {
+      window.removeEventListener("error", uncaught);
+    }
+
+    expect(uncaught).not.toHaveBeenCalled();
+    expect(sent.map((entry) => entry.message)).toEqual([
+      "[unprintable]",
+      "Unhandled rejection: [unprintable]",
+    ]);
   });
 
   it("기록이 실패해도 console 호출자를 깨뜨리지 않는다", () => {

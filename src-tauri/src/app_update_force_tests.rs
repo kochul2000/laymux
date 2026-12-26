@@ -147,6 +147,32 @@ fn a_failure_records_the_stage_it_stopped_at() {
     );
 }
 
+/// The reason must not be lost with the state it could not be stored in.
+#[test]
+fn a_failure_is_recorded_even_when_the_status_cannot_be_changed() {
+    let manager = candidate();
+    let poisoned = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let _status = manager.status.lock().unwrap();
+                panic!("poison the update status");
+            })
+            .join()
+    });
+    assert!(poisoned.is_err());
+    let captured = crate::app_log::Captured::start();
+
+    assert!(manager.fail_operation("signature failed".into()).is_err());
+
+    let entries = captured.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["target"], "lifecycle");
+    assert_eq!(entries[0]["level"], "error");
+    assert_eq!(entries[0]["message"], "update failed");
+    assert_eq!(entries[0]["fields"]["error"], "signature failed");
+    assert!(entries[0]["fields"]["lock_error"].is_string());
+}
+
 /// A request from Remote or Automation leaves nothing on screen when it is refused.
 #[test]
 fn a_refused_install_request_records_why() {

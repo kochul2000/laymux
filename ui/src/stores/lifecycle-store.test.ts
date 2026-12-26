@@ -86,6 +86,17 @@ describe("close cancellation", () => {
     expect(log.mock.calls.at(-1)).toEqual(["info", "app close: the save finished late"]);
   });
 
+  it("does not record close steps for a preview of the dialog", () => {
+    useLifecycleStore.setState({ open: true, kind: "close", preview: true, error: "timeout" });
+    log.mockClear();
+
+    keepWaitingForClose();
+
+    expect(useLifecycleStore.getState().error).toBeNull();
+    expect(log).not.toHaveBeenCalled();
+    useLifecycleStore.setState({ open: false, preview: false, error: null });
+  });
+
   it("records that the user keeps waiting and that the question came back", async () => {
     vi.useFakeTimers();
     try {

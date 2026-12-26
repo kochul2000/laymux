@@ -1,5 +1,5 @@
 //! 기록을 파일에 쓰는 전용 스레드. 로그를 남기는 스레드에 디스크 I/O를 두지 않는다.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use super::scrub::Scrubber;
 use super::Entry;
 use crate::constants::{
-    APP_LOG_MAX_BYTES, APP_LOG_QUEUE, APP_PREVIOUS_LOG, LIFECYCLE_LOG_MAX_BYTES,
-    LIFECYCLE_PREVIOUS_LOG,
+    APP_LOG_FLUSH_RETRY, APP_LOG_MAX_BYTES, APP_LOG_QUEUE, APP_LOG_THREAD, APP_PREVIOUS_LOG,
+    LIFECYCLE_LOG_MAX_BYTES, LIFECYCLE_PREVIOUS_LOG,
 };
 use crate::diagnostic_log::append_unshared;
 use crate::error::AppError;
@@ -73,7 +73,7 @@ impl Queue {
                 Ok(()) => break,
                 Err(mpsc::TrySendError::Full(refused)) if Instant::now() < deadline => {
                     message = refused;
-                    std::thread::sleep(Duration::from_millis(5));
+                    std::thread::sleep(APP_LOG_FLUSH_RETRY);
                 }
                 Err(_) => return false,
             }
@@ -92,7 +92,7 @@ impl Queue {
 pub(super) fn spawn(files: Files, scrubber: Scrubber) -> std::io::Result<Queue> {
     let (queue, receiver, dropped) = Queue::bounded(APP_LOG_QUEUE);
     std::thread::Builder::new()
-        .name("app-log".into())
+        .name(APP_LOG_THREAD.into())
         .spawn(move || run(receiver, &files, &scrubber, &dropped))?;
     Ok(queue)
 }
@@ -104,10 +104,7 @@ pub(super) fn run(
     scrubber: &Scrubber,
     dropped: &AtomicU64,
 ) {
-    let mut sink = Sink {
-        files,
-        unwritten: 0,
-    };
+    let mut sink = Sinks::new(files);
     for message in receiver {
         match message {
             Message::Entry { mut entry, lost } => {
@@ -132,9 +129,43 @@ pub(super) fn run(
     }
 }
 
-/// 파일에 쓰고, 쓰지 못한 수를 다음에 쓴 줄 뒤에 남긴다.
+/// 기록이 가는 두 파일. 한 파일을 쓰지 못해도 다른 파일에는 남긴다.
+struct Sinks<'a> {
+    app: Sink<'a>,
+    lifecycle: Sink<'a>,
+}
+
+impl<'a> Sinks<'a> {
+    fn new(files: &'a Files) -> Self {
+        Self {
+            app: Sink {
+                path: &files.app,
+                previous: APP_PREVIOUS_LOG,
+                limit: APP_LOG_MAX_BYTES,
+                unwritten: 0,
+            },
+            lifecycle: Sink {
+                path: &files.lifecycle,
+                previous: LIFECYCLE_PREVIOUS_LOG,
+                limit: LIFECYCLE_LOG_MAX_BYTES,
+                unwritten: 0,
+            },
+        }
+    }
+
+    fn write(&mut self, entry: &Entry) {
+        self.app.write(entry);
+        if entry.lifecycle {
+            self.lifecycle.write(entry);
+        }
+    }
+}
+
+/// 파일 하나에 쓰고, 쓰지 못한 수를 다음에 쓴 줄 뒤에 남긴다.
 struct Sink<'a> {
-    files: &'a Files,
+    path: &'a Path,
+    previous: &'static str,
+    limit: u64,
     unwritten: u64,
 }
 
@@ -152,17 +183,8 @@ impl Sink<'_> {
 
     /// 실패는 알릴 곳이 없다. 여기서 `tracing`을 부르면 실패가 자기 자신을 다시 부른다.
     ///
-    /// 두 파일은 이 스레드만 쓴다. 다른 진단 파일의 쓰기를 기다리지 않는다.
+    /// 이 파일은 이 스레드만 쓴다. 다른 진단 파일의 쓰기를 기다리지 않는다.
     fn append(&self, entry: &Entry) -> Result<(), AppError> {
-        append_unshared(&self.files.app, APP_PREVIOUS_LOG, entry, APP_LOG_MAX_BYTES)?;
-        if entry.lifecycle {
-            append_unshared(
-                &self.files.lifecycle,
-                LIFECYCLE_PREVIOUS_LOG,
-                entry,
-                LIFECYCLE_LOG_MAX_BYTES,
-            )?;
-        }
-        Ok(())
+        append_unshared(self.path, self.previous, entry, self.limit)
     }
 }

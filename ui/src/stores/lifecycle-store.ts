@@ -140,9 +140,10 @@ export async function waitForCloseDecision(
 }
 
 export function keepWaitingForClose(): void {
-  const decision = useLifecycleStore.getState().forceClose;
+  const { forceClose: decision, preview } = useLifecycleStore.getState();
   useLifecycleStore.setState({ error: null });
-  logLifecycle("info", "app close: the user keeps waiting");
+  // A preview of the dialog is not a close; the diagnostic log records real ones only.
+  if (!preview) logLifecycle("info", "app close: the user keeps waiting");
   setTimeout(() => {
     const state = useLifecycleStore.getState();
     if (decision && state.forceClose === decision && state.error === null) {

@@ -413,16 +413,26 @@ pub const APP_LOG_FIELD_MAX_CHARS: usize = 2_000;
 pub const APP_LOG_MAX_FIELDS: usize = 16;
 /// 프로세스가 끝나기 직전에 큐가 비기를 기다리는 시간.
 pub const APP_LOG_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// 큐가 가득 차 있을 때 비우라는 신호를 다시 넣어 보는 간격.
+pub const APP_LOG_FLUSH_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
+/// 파일을 쓰는 스레드의 이름.
+pub const APP_LOG_THREAD: &str = "app-log";
+/// 앱 자신의 크레이트가 쓰는 `tracing` 대상의 머리. 이 대상만 정보 수준을 남긴다.
+pub const APP_LOG_OWN_TARGET_PREFIX: &str = "laymux";
 /// 프론트가 보낸 기록의 상한. 프론트의 자체 제한이 깨져도 파일을 지킨다.
 pub const FRONTEND_LOG_MESSAGE_MAX_CHARS: usize = 1_000;
 pub const FRONTEND_LOG_STACK_MAX_CHARS: usize = 2_000;
 /// 프론트의 기록 전체가 한 구간에 남길 수 있는 줄 수.
 pub const FRONTEND_LOG_PER_MINUTE: u32 = 120;
+/// 프론트가 보낸 수명 주기 단계가 한 구간에 남길 수 있는 줄 수. 콘솔 기록과 따로 센다.
+pub const FRONTEND_LIFECYCLE_PER_MINUTE: u32 = 60;
 /// 프론트가 잡은 시각보다 이만큼 늦게 닿은 기록에 늦은 시간을 싣는다. IPC가 막혀 있던 시간이다.
 pub const FRONTEND_LOG_LATE_MS: u64 = 1_000;
 /// 내보낸 진단 묶음 (ADR-0412). 상태 디렉터리 아래에 최근 몇 개만 둔다.
 pub const DIAGNOSTICS_EXPORT_DIR: &str = "diagnostics";
 pub const DIAGNOSTICS_EXPORT_PREFIX: &str = "laymux-diagnostics-";
+/// 묶음 요약에 적는 앱 이름.
+pub const DIAGNOSTICS_EXPORT_APP: &str = "laymux";
 pub const DIAGNOSTICS_EXPORT_KEEP: usize = 3;
 /// 만드는 중이던 묶음이 이보다 오래 남아 있으면 버려진 것이다.
 pub const DIAGNOSTICS_EXPORT_PARTIAL_MAX_AGE: std::time::Duration =

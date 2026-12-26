@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import entry from "../main.tsx?raw";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve()) }));
 
@@ -8,6 +9,11 @@ let uninstall: (() => void) | undefined;
 afterEach(() => {
   uninstall?.();
   vi.restoreAllMocks();
+});
+
+it("진입점이 가장 먼저 불러온다", () => {
+  // 다른 모듈이 평가되다 난 오류도 남기려면 그 모듈들보다 먼저 설치되어야 한다.
+  expect(/^import\b.*$/m.exec(entry)?.[0]).toBe('import "./lib/frontend-log-install";');
 });
 
 it("불러오면 전역 console과 window에 설치하고, 되돌리면 원래대로 돌아간다", async () => {

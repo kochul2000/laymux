@@ -42,6 +42,10 @@ export function DiagnosticsGroup() {
         desc={
           <>
             {t("diagnostics.exportDesc")}
+            {/* 늘 있는 자리여야 새로 생긴 결과를 화면 읽기 프로그램이 알린다. */}
+            <span role="status" className="sr-only">
+              {exported ? `${t("diagnostics.exported")}: ${exported}` : ""}
+            </span>
             {error && (
               <span
                 role="alert"
@@ -64,39 +68,36 @@ export function DiagnosticsGroup() {
           {busy ? t("diagnostics.exporting") : t("diagnostics.exportAction")}
         </Button>
       </SettingsField>
-      {/* 늘 있는 자리여야 새로 생긴 결과를 화면 읽기 프로그램이 알린다. */}
-      <div aria-live="polite" className="contents">
-        {exported && (
-          <SettingsField
-            label={t("diagnostics.exported")}
-            desc={
-              <>
-                <span data-testid="diagnostics-export-path" className="break-all select-text">
-                  {exported}
+      {exported && (
+        <SettingsField
+          label={t("diagnostics.exported")}
+          desc={
+            <>
+              <span data-testid="diagnostics-export-path" className="break-all select-text">
+                {exported}
+              </span>
+              {revealFailure && (
+                <span
+                  role="alert"
+                  data-testid="diagnostics-reveal-error"
+                  className="mt-1 block"
+                  style={{ color: "var(--red)" }}
+                >
+                  {revealFailure}
                 </span>
-                {revealFailure && (
-                  <span
-                    role="alert"
-                    data-testid="diagnostics-reveal-error"
-                    className="mt-1 block"
-                    style={{ color: "var(--red)" }}
-                  >
-                    {revealFailure}
-                  </span>
-                )}
-              </>
-            }
+              )}
+            </>
+          }
+        >
+          <Button
+            icon={<FolderOpenIcon />}
+            data-testid="diagnostics-reveal-btn"
+            onClick={() => request(exported, "reveal")}
           >
-            <Button
-              icon={<FolderOpenIcon />}
-              data-testid="diagnostics-reveal-btn"
-              onClick={() => request(exported, "reveal")}
-            >
-              {tCommon("osHandoff.reveal")}
-            </Button>
-          </SettingsField>
-        )}
-      </div>
+            {tCommon("osHandoff.reveal")}
+          </Button>
+        </SettingsField>
+      )}
     </SettingsGroup>
   );
 }

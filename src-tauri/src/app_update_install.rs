@@ -40,10 +40,9 @@ pub fn schedule_install(
         if let Err(error) =
             install_and_restart(&app, &manager, channel, &expected_version, force).await
         {
-            // 멈춘 단계와 사유는 `fail_operation`이 한 줄로 남긴다.
-            match manager.fail_operation(error) {
-                Ok(status) => publish(&app, &status),
-                Err(lock_error) => tracing::error!(%lock_error, "failed to publish update error"),
+            // 멈춘 단계와 사유는 `fail_operation`이 남긴다. 상태를 바꾸지 못한 때도 그렇다.
+            if let Ok(status) = manager.fail_operation(error) {
+                publish(&app, &status);
             }
         }
     });

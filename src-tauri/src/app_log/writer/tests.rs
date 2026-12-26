@@ -5,7 +5,7 @@ use std::time::Duration;
 use tracing_subscriber::layer::{Layer, SubscriberExt};
 
 use super::super::{policy, AppLogLayer, LIFECYCLE};
-use super::{run, spawn, Entry, Files, Message, Queue, Scrubber, Sink};
+use super::{run, spawn, Entry, Files, Message, Queue, Scrubber, Sinks};
 use crate::constants::{APP_LOG, LIFECYCLE_LOG};
 
 fn files_in(dir: &std::path::Path) -> Files {
@@ -137,10 +137,7 @@ fn entries_that_could_not_be_written_are_counted_after_the_next_one_that_could()
     let files = files_in(dir.path());
     // 파일 자리에 디렉터리가 있으면 쓰지 못한다.
     std::fs::create_dir(&files.app).expect("blocker");
-    let mut sink = Sink {
-        files: &files,
-        unwritten: 0,
-    };
+    let mut sink = Sinks::new(&files);
 
     sink.write(&entry("lost 1"));
     sink.write(&entry("lost 2"));
@@ -151,4 +148,49 @@ fn entries_that_could_not_be_written_are_counted_after_the_next_one_that_could()
     let lines = read_lines(&files.app);
     assert_eq!(messages(&lines), ["kept", "entries not written", "next"]);
     assert_eq!(lines[1]["fields"]["count"], "2");
+}
+
+#[test]
+fn a_lifecycle_step_reaches_its_own_file_when_the_main_file_cannot_be_written() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let files = files_in(dir.path());
+    std::fs::create_dir(&files.app).expect("blocker");
+    let mut sink = Sinks::new(&files);
+    let step = Entry {
+        lifecycle: true,
+        ..entry("update failed")
+    };
+
+    sink.write(&step);
+
+    assert_eq!(messages(&read_lines(&files.lifecycle)), ["update failed"]);
+    // 한 곳에라도 닿지 못한 기록은 센다.
+    assert_eq!(sink.app.unwritten, 1);
+}
+
+#[test]
+fn a_file_that_cannot_be_written_leaves_its_gap_only_in_that_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let files = files_in(dir.path());
+    std::fs::create_dir(&files.lifecycle).expect("blocker");
+    let mut sink = Sinks::new(&files);
+    let step = |message: &str| Entry {
+        lifecycle: true,
+        ..entry(message)
+    };
+
+    sink.write(&step("lost step"));
+    sink.write(&entry("one"));
+    sink.write(&entry("two"));
+    std::fs::remove_dir(&files.lifecycle).expect("unblock");
+    sink.write(&step("kept step"));
+
+    // 일반 파일은 한 줄도 잃지 않았다. 알릴 것이 없다.
+    assert_eq!(
+        messages(&read_lines(&files.app)),
+        ["lost step", "one", "two", "kept step"]
+    );
+    let lifecycle = read_lines(&files.lifecycle);
+    assert_eq!(messages(&lifecycle), ["kept step", "entries not written"]);
+    assert_eq!(lifecycle[1]["fields"]["count"], "1");
 }

@@ -8,7 +8,10 @@ use tracing::{Event, Level, Metadata};
 
 use super::limiter::Skipped;
 use super::{FRONTEND, LIFECYCLE};
-use crate::constants::{APP_LOG_FIELD_MAX_CHARS, APP_LOG_MAX_FIELDS, APP_LOG_MESSAGE_MAX_CHARS};
+use crate::constants::{
+    APP_LOG_CALLSITE_BURST, APP_LOG_FIELD_MAX_CHARS, APP_LOG_MAX_FIELDS, APP_LOG_MESSAGE_MAX_CHARS,
+    APP_LOG_OWN_TARGET_PREFIX, FRONTEND_LIFECYCLE_PER_MINUTE, FRONTEND_LOG_PER_MINUTE,
+};
 
 /// 기록 체계가 스스로 남기는 줄의 대상.
 const OWN_TARGET: &str = "app_log";
@@ -17,6 +20,11 @@ const UNWRITTEN: &str = "entries not written";
 const SKIPPED: &str = "records skipped";
 /// `tracing-log`가 `log` 크레이트의 기록을 옮길 때 쓰는 대상과 이름.
 const LOG_BRIDGE: (&str, &str) = ("log", "log event");
+/// 사건의 문구가 실리는 필드.
+const MESSAGE_FIELD: &str = "message";
+/// 프론트의 전달 지점이 기록에 붙여 보내는 필드. 다른 대상에서는 평범한 필드다.
+const SUPPRESSED_FIELD: &str = "suppressed";
+const LIFECYCLE_FIELD: &str = "lifecycle";
 
 /// 파일의 한 줄.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,7 +41,7 @@ pub(crate) struct Entry {
     pub(super) message: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) fields: BTreeMap<String, String>,
-    /// 프론트가 같은 문구라서 보내지 않은 수.
+    /// 프론트가 직전에 보낸 기록 뒤로 한도 때문에 보내지 않은 수.
     #[serde(skip_serializing_if = "is_zero")]
     pub(super) suppressed: u32,
     /// 수명 주기 파일에도 남긴다.
@@ -47,16 +55,16 @@ fn is_zero(count: &u32) -> bool {
 
 impl Entry {
     pub(super) fn from_event(event: &Event<'_>, site: Site, at_ms: u64) -> Self {
-        let mut read = Fields::default();
+        let mut read = Fields::of(&site);
         event.record(&mut read);
         Self {
             at_ms,
             pid: std::process::id(),
             level: level_name(event.metadata().level()),
-            lifecycle: read.lifecycle || site.target == LIFECYCLE,
+            lifecycle: site.lifecycle || site.target == LIFECYCLE,
             target: site.target,
             src: site.src,
-            message: read.message,
+            message: read.message.unwrap_or_default(),
             fields: read.fields,
             suppressed: read.suppressed,
         }
@@ -67,15 +75,19 @@ impl Entry {
         Self::counted(OWN_TARGET.into(), None, DROPPED, count, at_ms, true)
     }
 
-    /// 디스크에 쓰지 못한 기록을 대신하는 줄.
+    /// 한 파일에 쓰지 못한 기록을 대신하는 줄. 그 파일에만 남긴다.
     pub(super) fn unwritten(count: u64, at_ms: u64) -> Self {
-        Self::counted(OWN_TARGET.into(), None, UNWRITTEN, count, at_ms, true)
+        Self::counted(OWN_TARGET.into(), None, UNWRITTEN, count, at_ms, false)
     }
 
     /// 한도를 넘어 남기지 않은 기록을 대신하는 줄. 그 지점의 대상과 위치를 쓴다.
     pub(super) fn skipped(skipped: Skipped<Site>, at_ms: u64) -> Self {
-        let Site { target, src } = skipped.site;
-        let lifecycle = target == LIFECYCLE;
+        let Site {
+            target,
+            src,
+            lifecycle,
+        } = skipped.site;
+        let lifecycle = lifecycle || target == LIFECYCLE;
         let count = u64::from(skipped.count);
         let mut entry = Self::counted(target, src, SKIPPED, count, at_ms, lifecycle);
         entry
@@ -111,6 +123,8 @@ impl Entry {
 pub(super) struct Site {
     pub(super) target: String,
     pub(super) src: Option<String>,
+    /// 프론트가 보낸 수명 주기 단계. 콘솔 기록이 한도를 다 써도 남는다.
+    pub(super) lifecycle: bool,
 }
 
 impl Site {
@@ -126,13 +140,47 @@ impl Site {
         let target = origin
             .target
             .unwrap_or_else(|| metadata.target().to_owned());
+        let frontend = target == FRONTEND;
         // 프론트의 기록은 모두 같은 전달 지점을 지난다. 위치가 뜻이 없다.
-        let src = file.filter(|_| target != FRONTEND).map(|file| match line {
+        let src = file.filter(|_| !frontend).map(|file| match line {
             Some(line) => format!("{}:{line}", source_file(file)),
             None => source_file(file),
         });
-        Self { target, src }
+        let mut step = FrontendStep::default();
+        if frontend {
+            event.record(&mut step);
+        }
+        Self {
+            target,
+            src,
+            lifecycle: step.0,
+        }
     }
+
+    /// 이 지점이 한 구간에 남길 수 있는 줄 수.
+    pub(super) fn burst(&self) -> u32 {
+        if self.target != FRONTEND {
+            APP_LOG_CALLSITE_BURST
+        } else if self.lifecycle {
+            FRONTEND_LIFECYCLE_PER_MINUTE
+        } else {
+            FRONTEND_LOG_PER_MINUTE
+        }
+    }
+}
+
+/// 프론트가 보낸 기록이 수명 주기 단계인지. 문구는 여기서 만들지 않는다.
+#[derive(Default)]
+struct FrontendStep(bool);
+
+impl Visit for FrontendStep {
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        if field.name() == LIFECYCLE_FIELD {
+            self.0 = value;
+        }
+    }
+
+    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
 }
 
 /// `log` 크레이트의 기록이 싣고 온 원래 위치. 문구는 여기서 만들지 않는다.
@@ -192,20 +240,33 @@ pub(crate) fn clip(mut text: String, max_chars: usize) -> String {
     text
 }
 
-#[derive(Default)]
 struct Fields {
-    message: String,
+    /// 프론트가 보낸 기록. 전달 지점이 붙인 필드가 함께 온다.
+    frontend: bool,
+    message: Option<String>,
     fields: BTreeMap<String, String>,
     suppressed: u32,
-    lifecycle: bool,
 }
 
 impl Fields {
+    fn of(site: &Site) -> Self {
+        Self {
+            frontend: site.target == FRONTEND,
+            message: None,
+            fields: BTreeMap::new(),
+            suppressed: 0,
+        }
+    }
+
     fn put(&mut self, name: &str, value: String) {
         match name {
-            "message" => self.message = clip(value, APP_LOG_MESSAGE_MAX_CHARS),
-            "suppressed" => self.suppressed = value.parse().unwrap_or(0),
-            "lifecycle" => self.lifecycle = value == "true",
+            // 문구가 가장 먼저 온다. 뒤에 오는 같은 이름은 호출 지점이 붙인 필드다.
+            MESSAGE_FIELD if self.message.is_none() => {
+                self.message = Some(clip(value, APP_LOG_MESSAGE_MAX_CHARS));
+            }
+            SUPPRESSED_FIELD if self.frontend => self.suppressed = value.parse().unwrap_or(0),
+            // `Site`가 읽는다.
+            LIFECYCLE_FIELD if self.frontend => {}
             // `log` 크레이트가 싣는 원래 위치. `Site`가 읽는다.
             _ if name.starts_with("log.") => {}
             _ if self.fields.len() < APP_LOG_MAX_FIELDS => {
@@ -227,7 +288,7 @@ impl Visit for Fields {
     }
 }
 
-/// 파일에 남길 사건인지. 수준과 대상만 보므로 호출 지점마다 한 번만 판정된다.
+/// 파일에 남길 사건인지. 사건마다 불릴 수 있으므로 수준과 대상만 본다.
 ///
 /// 정보 수준은 앱 자신의 모듈만 받는다. 서드파티의 정보 로그는 진단 가치에 비해
 /// 세션 식별자 같은 값이 많다.
@@ -241,5 +302,7 @@ pub(crate) fn records(metadata: &Metadata<'_>) -> bool {
     }
     let target = metadata.target();
     level == Level::INFO
-        && (target == LIFECYCLE || target == FRONTEND || target.starts_with("laymux"))
+        && (target == LIFECYCLE
+            || target == FRONTEND
+            || target.starts_with(APP_LOG_OWN_TARGET_PREFIX))
 }

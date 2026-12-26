@@ -20,16 +20,13 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
-use crate::constants::{
-    APP_LOG, APP_LOG_CALLSITE_BURST, APP_LOG_FLUSH_TIMEOUT, BUILD_KIND, FRONTEND_LOG_PER_MINUTE,
-    LIFECYCLE_LOG,
-};
+use crate::constants::{APP_LOG, APP_LOG_FLUSH_TIMEOUT, BUILD_KIND, LIFECYCLE_LOG};
 use crate::frontend_health::epoch_millis;
 use crate::lock_ext::MutexExt;
 use entry::{records, Site};
 use limiter::Limiter;
 
-/// WebView가 보낸 기록. 호출 지점이 하나라 한도를 따로 둔다.
+/// WebView가 보낸 기록. 호출 지점이 하나라 한도를 따로 둔다. 수명 주기 단계는 그 안에서 또 따로 센다.
 pub(crate) use crate::constants::APP_LOG_FRONTEND_TARGET as FRONTEND;
 /// 시작·업데이트·종료 단계. 정보 수준도 남기고 수명 주기 파일에도 쓴다.
 pub use crate::constants::APP_LOG_LIFECYCLE_TARGET as LIFECYCLE;
@@ -46,11 +43,7 @@ struct Shared {
 impl Shared {
     fn record(&self, event: &Event<'_>) {
         let site = Site::of(event);
-        let burst = if site.target == FRONTEND {
-            FRONTEND_LOG_PER_MINUTE
-        } else {
-            APP_LOG_CALLSITE_BURST
-        };
+        let burst = site.burst();
         let now_ms = epoch_millis();
         let mut ended = Vec::new();
         // 잠금 실패가 기록을 막지는 않는다.
@@ -125,6 +118,8 @@ fn subscriber(stdout: EnvFilter, file: Option<AppLogLayer>) -> impl Subscriber +
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(false)
+                // 콘솔이 없는 빌드에서 쓰기 실패를 표준 오류로 알리려다 패닉하지 않는다.
+                .log_internal_errors(false)
                 .with_filter(stdout),
         )
         .with(file.map(|layer| layer.with_filter(policy())))

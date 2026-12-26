@@ -256,7 +256,10 @@ impl UpdateManager {
 
     fn fail_operation(&self, message: String) -> Result<UpdateStatus, String> {
         let (stage, failed) = {
-            let mut status = self.status.lock_or_err()?;
+            // 상태를 바꾸지 못해도 사유는 남긴다 (ADR-0412).
+            let mut status = self.status.lock_or_err().inspect_err(|lock_error| {
+                tracing::error!(target: LIFECYCLE, error = %message, %lock_error, "update failed");
+            })?;
             let stage = status.operation;
             status.can_force_install = stage == UpdateOperation::Preparing;
             status.operation = UpdateOperation::Idle;

@@ -23,6 +23,9 @@ describe("DiagnosticsGroup", () => {
     );
     render(<DiagnosticsGroup />);
     expect(screen.queryByTestId("diagnostics-export-path")).toBeNull();
+    // 결과를 알릴 자리는 결과보다 먼저 있어야 한다. 함께 생긴 자리는 알리지 않는다.
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
 
     fireEvent.click(screen.getByTestId("diagnostics-export-btn"));
 
@@ -43,10 +46,8 @@ describe("DiagnosticsGroup", () => {
     expect(screen.getByTestId("diagnostics-export-btn")).not.toHaveAttribute("title");
     expect(screen.queryByTestId("diagnostics-error")).toBeNull();
     // 결과는 화면 읽기 프로그램에도 알린다.
-    expect(screen.getByTestId("diagnostics-export-path").closest("[aria-live]")).toHaveAttribute(
-      "aria-live",
-      "polite",
-    );
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status).toHaveTextContent(BUNDLE);
   });
 
   it("만든 파일을 파일 관리자에서 보여 준다", async () => {
@@ -94,6 +95,7 @@ describe("DiagnosticsGroup", () => {
     expect(failure).toHaveTextContent("IO: disk is full");
     expect(failure).toHaveAttribute("role", "alert");
     expect(screen.queryByTestId("diagnostics-export-path")).toBeNull();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
   });
 
   it("실패 사유를 보여 주고 다시 시도하면 지운다", async () => {

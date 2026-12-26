@@ -1,4 +1,5 @@
-use super::{is_secret_name, Scrubber};
+use super::secrets::{hides, is_secret_name};
+use super::Scrubber;
 
 fn text(home: Option<&str>, input: &str) -> String {
     let scrubber = Scrubber::new(home);
@@ -220,15 +221,25 @@ fn a_field_is_secret_by_its_name_only_when_the_word_stands_alone() {
     ] {
         assert!(is_secret_name(secret), "{secret}");
     }
-    for plain in [
-        "input_tokens",
-        "tokens_used",
-        "error",
-        "cookies",
-        "secretary",
-        "stack",
-    ] {
+    for plain in ["input_tokens", "tokens_used", "error", "secretary", "stack"] {
         assert!(!is_secret_name(plain), "{plain}");
+    }
+}
+
+#[test]
+fn a_number_under_a_name_that_also_counts_is_not_a_secret() {
+    for (name, value) in [("token_count", "42"), ("cookies", "3"), ("secrets", "10")] {
+        assert!(!hides(name, value), "{name}={value}");
+    }
+    for (name, value) in [
+        ("token", "abc"),
+        ("token", "123456"),
+        ("access_token", "123456"),
+        ("cookies", "a=b"),
+        ("password", "1234"),
+        ("bearer", "12345678"),
+    ] {
+        assert!(hides(name, value), "{name}={value}");
     }
 }
 
@@ -250,6 +261,173 @@ fn json_strings_are_scrubbed_without_touching_the_structure() {
             "error": "open ~/x?y failed: token=***",
             "nested": [{"token": "***", "tokens": 3, "note": "https://h/p?***"}],
             "ok": true,
+        })
+    );
+}
+
+#[test]
+fn the_home_directory_is_hidden_when_another_environment_spells_it() {
+    let home = Some(r"C:\Users\Some One");
+    // 공백이 든 이름은 자리만으로는 첫 낱말에서 끊긴다.
+    assert_eq!(
+        text(home, "/mnt/c/Users/Some One/Documents/a.txt"),
+        "~/Documents/a.txt"
+    );
+    assert_eq!(
+        text(home, r"\\wsl.localhost\Ubuntu\mnt\c\Users\Some One\x"),
+        r"\\wsl.localhost\Ubuntu\~\x"
+    );
+    assert_eq!(masked("bash /c/Users/someone/x"), "bash ~/x");
+    assert_eq!(masked("cyg /cygdrive/d/Users/someone/x"), "cyg ~/x");
+    // 셸과 PowerShell이 붙이는 머리 뒤에서도 알아본다.
+    assert_eq!(
+        masked(
+            r"Microsoft.PowerShell.Core\FileSystem::\\wsl.localhost\Ubuntu-22.04\home\someone\proj"
+        ),
+        r"Microsoft.PowerShell.Core\FileSystem::\\wsl.localhost\Ubuntu-22.04\~\proj"
+    );
+    assert_eq!(
+        masked(r"cwd:\\wsl.localhost\Ubuntu\home\someone"),
+        r"cwd:\\wsl.localhost\Ubuntu\~"
+    );
+    assert_eq!(
+        masked(r"\\?\UNC\wsl.localhost\Ubuntu\home\someone\a"),
+        r"\\?\UNC\wsl.localhost\Ubuntu\~\a"
+    );
+    assert_eq!(
+        masked(r"\\wsl.localhost\Ubuntu\mnt\c\Users\someone"),
+        r"\\wsl.localhost\Ubuntu\~"
+    );
+    assert_eq!(
+        masked("osc file://DESKTOP-ABC/home/someone/proj"),
+        "osc file://DESKTOP-ABC/~/proj"
+    );
+    // UNC 경로를 주소로 적은 꼴. 호스트 자리에 WSL 호스트가 온다.
+    assert_eq!(
+        masked("open file://wsl.localhost/Ubuntu/home/someone/proj"),
+        "open file://wsl.localhost/Ubuntu/~/proj"
+    );
+    assert_eq!(masked("https://home/someone/x"), "https://home/someone/x");
+}
+
+#[test]
+fn a_hidden_home_directory_stays_hidden_on_the_second_pass() {
+    assert_eq!(masked("/home/me/users/list.txt"), "~/users/list.txt");
+    assert_eq!(
+        masked("open /home/me/home/x.txt failed"),
+        "open ~/home/x.txt failed"
+    );
+    assert_eq!(masked("~/Users/shared/x"), "~/Users/shared/x");
+}
+
+#[test]
+fn a_query_is_masked_to_its_end_whatever_it_contains() {
+    assert_eq!(
+        masked("GET https://h/search?q=it's&code=SECRET tail"),
+        "GET https://h/search?*** tail"
+    );
+    assert_eq!(
+        masked(r"open http://127.0.0.1:19281/api/v1/open?path=C:\work\x&key=abc"),
+        "open http://127.0.0.1:19281/api/v1/open?***"
+    );
+    assert_eq!(masked("see <https://h/a'b?x=1>"), "see <https://h/a'b?***");
+    // 디버그 출력의 닫는 따옴표는 주소가 아니다.
+    assert_eq!(
+        masked(r#"{\"url\":\"http://h/p?key=v\"}"#),
+        r#"{\"url\":\"http://h/p?***\"}"#
+    );
+}
+
+#[test]
+fn a_password_is_masked_to_the_next_space() {
+    assert_eq!(masked("password=p@ss,word next"), "password=*** next");
+    assert_eq!(masked("password=abc)def"), "password=***");
+    assert_eq!(masked(r"password=D:\vault\pw.txt"), "password=***");
+    assert_eq!(masked("password:\thunter2"), "password:\t***");
+    // 값을 감싼 괄호와 뒤따르는 쉼표는 남긴다.
+    assert_eq!(
+        masked("call(password=abc) and {secret: x1, user: bob}"),
+        "call(password=***) and {secret: ***, user: bob}"
+    );
+    assert_eq!(
+        masked("pwsh -Password hunter2 -Token abc123 -Name x"),
+        "pwsh -Password *** -Token *** -Name x"
+    );
+}
+
+#[test]
+fn plural_names_hold_secrets_too() {
+    assert_eq!(masked("credentials=abc next"), "credentials=*** next");
+    assert_eq!(
+        masked(r#"{"credentials":"user:pass","secrets":"a b"}"#),
+        r#"{"credentials":"***","secrets":"***"}"#
+    );
+    assert_eq!(masked("Cookies: a=b; c=d"), "Cookies: ***");
+}
+
+#[test]
+fn sentences_and_counts_after_secret_names_keep_their_text() {
+    for kept in [
+        "invalid token: expired at 12:00",
+        "Failed to refresh token: network down",
+        "api_key: missing or invalid",
+        "tokenCount: 42 token_count=5 token-ttl: 3600",
+        "secrets=3 passwords: 2 credentials=10 cookies=4",
+        "Bearer authentication required",
+    ] {
+        assert_eq!(masked(kept), kept);
+    }
+    // 숫자만인 값도 이름이 값의 이름이면 비밀이다.
+    assert_eq!(
+        masked("token=123456 access_token: 987654 next"),
+        "token=*** access_token: *** next"
+    );
+    // 대소문자가 섞인 낱말은 문장이 아니다.
+    assert_eq!(masked("token: AbCdEfGh more"), "token: *** more");
+    assert_eq!(masked("token: QWERTYUI more"), "token: *** more");
+}
+
+#[test]
+fn long_unbroken_input_is_scrubbed_in_linear_time() {
+    let started = std::time::Instant::now();
+    for (unit, tail) in [
+        ("a://", ""),
+        ("token=", ":"),
+        ("x://h/?a://", ""),
+        ("bearer:", ""),
+        ("/home/", ""),
+    ] {
+        let input = unit.repeat(512 * 1024 / unit.len()) + tail;
+        let _ = Scrubber::new(Some("/home/someone")).text(&input);
+    }
+    // 제곱 시간이면 분 단위가 걸린다.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn everything_under_a_secret_name_is_masked_in_json() {
+    let mut value = serde_json::json!({
+        "credential": {"user": "a", "pass": "b"},
+        "token": ["a", "b"],
+        "token_count": 12,
+        "cookies": "3",
+        "passwords": "hunter2",
+    });
+
+    Scrubber::new(None).json(&mut value);
+
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "credential": "***",
+            "token": "***",
+            "token_count": 12,
+            "cookies": "3",
+            "passwords": "***",
         })
     );
 }
