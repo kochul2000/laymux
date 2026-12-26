@@ -67,6 +67,9 @@ pub const UPDATE_CHECK_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// soon as the files are actually free, so the common case never approaches it.
 pub const UPDATE_INSTALL_LOCK_RELEASE_TIMEOUT_MS: u64 = 10_000;
 pub const UPDATE_INSTALL_LOCK_RELEASE_POLL_MS: u64 = 100;
+/// How often the module list of this process is requested before the wait gives
+/// up on it. The request fails while the loader is changing the list.
+pub const UPDATE_INSTALL_MODULE_SNAPSHOT_ATTEMPTS: u32 = 5;
 /// Fired when the OS remote-desktop (RDP / Terminal Services) session state of
 /// the laymux process flips. Payload is a bool: `true` while the window is being
 /// viewed over a remote session. The UI uses it to auto-open the Remote Access

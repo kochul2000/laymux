@@ -8,6 +8,9 @@
 //! this app owns. The install path therefore terminates its own children and
 //! waits for those files to become writable before handing over. PTY daemon
 //! sessions are the exception: they are handed to the updated GUI (ADR-0308).
+//!
+//! Images this process maps itself are not waited on. They stay mapped until
+//! it exits, which is after the installer has been started.
 
 #[cfg(any(windows, test))]
 use std::path::{Path, PathBuf};
@@ -74,7 +77,10 @@ fn wait_for_install_directory(timeout: Duration, poll: Duration) {
         tracing::warn!("the running executable has no parent directory");
         return;
     };
-    let candidates = lockable_images_in(install_dir, &current_exe);
+    let mut mapped_here = images_mapped_here();
+    // Left out even when the module list could not be read.
+    mapped_here.push(current_exe.clone());
+    let candidates = lockable_images_in(install_dir, &mapped_here);
     if candidates.is_empty() {
         return;
     }
@@ -100,15 +106,17 @@ fn wait_for_install_directory(timeout: Duration, poll: Duration) {
 
 /// Files in `dir` a surviving child could still be holding.
 ///
-/// The running executable is excluded. This process maps it and is about to
-/// exit, so waiting on it would only burn the entire timeout — and replacing it
-/// after the app is gone is the one case that already works.
+/// Images this process maps are excluded: the running executable, and the
+/// bundled `conpty.dll` once this process has created a PTY itself. The probe
+/// cannot tell its own mapping from a child's, and the mapping lasts until the
+/// process exits, so waiting on them would only burn the entire timeout —
+/// and replacing them after the app is gone is the one case that already works.
 #[cfg(any(windows, test))]
-fn lockable_images_in(dir: &Path, current_exe: &Path) -> Vec<PathBuf> {
+fn lockable_images_in(dir: &Path, mapped_here: &[PathBuf]) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let current_name = current_exe.file_name();
+    let mapped_here: Vec<PathBuf> = mapped_here.iter().map(|path| resolved(path)).collect();
     entries
         .flatten()
         .map(|entry| entry.path())
@@ -119,8 +127,81 @@ fn lockable_images_in(dir: &Path, current_exe: &Path) -> Vec<PathBuf> {
                     .any(|known| extension.eq_ignore_ascii_case(known))
             })
         })
-        .filter(|path| path.file_name() != current_name)
+        .filter(|path| !mapped_here.contains(&resolved(path)))
         .collect()
+}
+
+/// The images mapped into this process, as the loader names them.
+///
+/// Empty when the list cannot be read; the caller then waits as if nothing
+/// were mapped, which costs time but never skips a file a child holds.
+#[cfg(windows)]
+fn images_mapped_here() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_BAD_LENGTH, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE,
+    };
+
+    /// Closes the snapshot on every way out.
+    struct Snapshot(HANDLE);
+    impl Drop for Snapshot {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from `CreateToolhelp32Snapshot` and is closed once.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    let mut snapshot = None;
+    for _ in 0..crate::constants::UPDATE_INSTALL_MODULE_SNAPSHOT_ATTEMPTS {
+        // SAFETY: no pointers are passed; process id 0 names the calling process.
+        let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0) };
+        if handle != INVALID_HANDLE_VALUE {
+            snapshot = Some(Snapshot(handle));
+            break;
+        }
+        // The loader was changing the list while it was being copied.
+        // SAFETY: reads the calling thread's last error value.
+        if unsafe { GetLastError() } != ERROR_BAD_LENGTH {
+            break;
+        }
+    }
+    let Some(snapshot) = snapshot else {
+        tracing::warn!("cannot list the images this process maps");
+        return Vec::new();
+    };
+
+    let mut images = Vec::new();
+    // SAFETY: `MODULEENTRY32W` is plain data for which all-zero is a valid value.
+    let mut entry: MODULEENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
+    // SAFETY: the snapshot is open and `entry` is writable with `dwSize` set.
+    let mut more = unsafe { Module32FirstW(snapshot.0, &mut entry) } != 0;
+    while more {
+        let length = entry
+            .szExePath
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(entry.szExePath.len());
+        images.push(PathBuf::from(std::ffi::OsString::from_wide(
+            &entry.szExePath[..length],
+        )));
+        // SAFETY: as above.
+        more = unsafe { Module32NextW(snapshot.0, &mut entry) } != 0;
+    }
+    images
+}
+
+/// The name the file system gives `path`, so that letter case and short names
+/// do not make one file look like two. A path that cannot be resolved stands
+/// for itself.
+#[cfg(any(windows, test))]
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Whether the installer could open `path` for writing right now.
@@ -225,8 +306,8 @@ mod tests {
         assert_eq!(calls.get(), 1);
     }
 
-    #[test]
-    fn only_images_other_than_the_running_executable_are_waited_on() {
+    /// An install directory as the bundle lays it out.
+    fn install_dir() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("temp dir");
         for name in [
             "Laymux.exe",
@@ -237,12 +318,63 @@ mod tests {
         ] {
             std::fs::write(dir.path().join(name), b"x").expect("fixture file");
         }
+        dir
+    }
 
-        let mut names: Vec<String> = lockable_images_in(dir.path(), &dir.path().join("Laymux.exe"))
+    fn waited_names(dir: &Path, mapped_here: &[PathBuf]) -> Vec<String> {
+        let mut names: Vec<String> = lockable_images_in(dir, mapped_here)
             .iter()
             .filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into()))
             .collect();
         names.sort();
+        names
+    }
+
+    #[test]
+    fn only_images_other_than_the_running_executable_are_waited_on() {
+        let dir = install_dir();
+
+        let names = waited_names(dir.path(), &[dir.path().join("Laymux.exe")]);
+
+        assert_eq!(names, vec!["OpenConsole.exe", "conpty.dll"]);
+    }
+
+    /// The GUI loads the bundled `conpty.dll` the first time it creates a PTY
+    /// itself and keeps it until it exits, so the probe on it can never succeed.
+    #[test]
+    fn a_library_this_process_maps_is_not_waited_on() {
+        let dir = install_dir();
+        let mapped_here = [dir.path().join("Laymux.exe"), dir.path().join("conpty.dll")];
+
+        assert_eq!(
+            waited_names(dir.path(), &mapped_here),
+            vec!["OpenConsole.exe"]
+        );
+    }
+
+    /// The loader reports a module by the spelling it was loaded with.
+    #[cfg(windows)]
+    #[test]
+    fn a_mapped_image_is_recognised_whatever_its_spelling() {
+        let dir = install_dir();
+        let mapped_here = [dir.path().join("LAYMUX.EXE"), dir.path().join("CONPTY.DLL")];
+
+        assert_eq!(
+            waited_names(dir.path(), &mapped_here),
+            vec!["OpenConsole.exe"]
+        );
+    }
+
+    /// A library of the same name loaded from another directory is a different
+    /// file; the one in the install directory can still be held by a child.
+    #[test]
+    fn a_library_of_the_same_name_mapped_from_elsewhere_is_still_waited_on() {
+        let dir = install_dir();
+        let elsewhere = tempfile::tempdir().expect("temp dir");
+        let other = elsewhere.path().join("conpty.dll");
+        std::fs::write(&other, b"x").expect("fixture file");
+
+        let names = waited_names(dir.path(), &[dir.path().join("Laymux.exe"), other]);
 
         assert_eq!(names, vec!["OpenConsole.exe", "conpty.dll"]);
     }
@@ -251,7 +383,33 @@ mod tests {
     fn a_directory_that_cannot_be_read_yields_no_candidates() {
         let dir = tempfile::tempdir().expect("temp dir");
         let missing = dir.path().join("does-not-exist");
-        assert!(lockable_images_in(&missing, &missing.join("Laymux.exe")).is_empty());
+        assert!(lockable_images_in(&missing, &[missing.join("Laymux.exe")]).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_process_reports_the_images_it_maps() {
+        let mapped = images_mapped_here();
+        let exe = std::env::current_exe().expect("current exe");
+
+        assert!(mapped.iter().any(|path| resolved(path) == resolved(&exe)));
+        assert!(mapped.iter().any(|path| path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("ntdll.dll"))));
+    }
+
+    /// The reason mapped images are left out: the probe cannot tell this
+    /// process's own mapping from a child's, and it lasts until the process ends.
+    #[cfg(windows)]
+    #[test]
+    fn an_image_this_process_maps_is_not_writable_and_is_left_out() {
+        let exe = std::env::current_exe().expect("current exe");
+        assert!(!is_writable(&exe));
+
+        let dir = exe.parent().expect("exe directory");
+        let waited = lockable_images_in(dir, &images_mapped_here());
+
+        assert!(!waited.iter().any(|path| resolved(path) == resolved(&exe)));
     }
 
     #[test]
