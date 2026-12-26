@@ -362,6 +362,50 @@ mod tests {
         assert_eq!(parsed.week_model_label.as_deref(), Some("Fable"));
     }
 
+    /// Limit rows of a real capture from 2026-12-26, taken while a usage
+    /// multiplier was running and the weekly reset fell in the next calendar
+    /// year. Four things differ from the panel above: two headers end in
+    /// `· 2x`, the reset dates carry their year, two reset lines append the
+    /// row's own progress after a `·`, and the multiplier's terms line sits
+    /// inside the weekly block.
+    #[test]
+    fn parses_the_panel_with_a_multiplier_and_a_next_year_reset() {
+        let screen = "\
+  Current session · 2x
+  ████████                ▌      ┃                   16% used
+  Resets 3:30pm (Asia/Seoul) · 3h 11m of 5h
+
+  Current week (all models) · 2x
+  ███████┃███             ▌                          22% used
+  Resets Jan 1, 2027, 12pm (Asia/Seoul) · day 2 of 7
+  Up to 2x usage until Jan 3, 4pm PT · Terms apply: clau.de/2x-terms
+
+  Current week (Fable)
+         ┃                                           0% used
+  Resets Jan 1, 2027, 12pm (Asia/Seoul)
+";
+        let parsed = parse_usage(screen);
+        assert_eq!(parsed.session.percent, Some(16));
+        assert_eq!(
+            parsed.session.reset.as_deref(),
+            Some("3:30pm (Asia/Seoul) · 3h 11m of 5h")
+        );
+        assert_eq!(parsed.week_all.percent, Some(22));
+        assert_eq!(
+            parsed.week_all.reset.as_deref(),
+            Some("Jan 1, 2027, 12pm (Asia/Seoul) · day 2 of 7")
+        );
+        assert_eq!(parsed.week_model.percent, Some(0));
+        assert_eq!(
+            parsed.week_model.reset.as_deref(),
+            Some("Jan 1, 2027, 12pm (Asia/Seoul)")
+        );
+        assert_eq!(parsed.week_model_label.as_deref(), Some("Fable"));
+        assert_eq!(parsed.status(), ProbeStatus::Ready);
+        // None of the `·` lines is the `<Model> · Claude <Plan>` banner.
+        assert_eq!(parse_account_info(screen), AccountInfo::default());
+    }
+
     #[test]
     fn promo_percentage_is_not_mistaken_for_usage() {
         // The promo line has no "used", which is what keeps it out of the row.

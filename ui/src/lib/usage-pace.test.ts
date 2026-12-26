@@ -97,6 +97,76 @@ describe("resolveResetInstant", () => {
   });
 });
 
+/**
+ * Reset text exactly as Claude Code's `/usage` printed it on 2026-12-26, when
+ * the weekly reset fell in the next calendar year. Two things differ from the
+ * older shape: the dates carry their year, and two rows append their own
+ * progress after a `·`.
+ */
+describe("reset text that names its year or appends progress", () => {
+  const SESSION_RESET = "3:30pm (Asia/Seoul) · 3h 11m of 5h";
+  const WEEK_ALL_RESET = "Jan 1, 2027, 12pm (Asia/Seoul) · day 2 of 7";
+  const WEEK_MODEL_RESET = "Jan 1, 2027, 12pm (Asia/Seoul)";
+  // The capture time: 3h 11m into a session that ends at 3:30pm.
+  const now = at(2026, 12, 26, 13, 41);
+
+  it("reads the year the date names", () => {
+    expect(resolveResetInstant(WEEK_ALL_RESET, WEEK_WINDOW_MS, now)).toEqual(at(2027, 1, 1, 12));
+    expect(resolveResetInstant(WEEK_MODEL_RESET, WEEK_WINDOW_MS, now)).toEqual(at(2027, 1, 1, 12));
+  });
+
+  it("measures both weekly rows from that instant", () => {
+    // Window began Dec 25 12pm, so 25h 41m of 168h has passed — the `day 2 of 7`
+    // the panel prints.
+    expect(weekElapsedPercent(WEEK_ALL_RESET, now)).toBe(15);
+    expect(weekElapsedPercent(WEEK_MODEL_RESET, now)).toBe(15);
+  });
+
+  it("counts down to it", () => {
+    expect(formatTimeUntil(WEEK_ALL_RESET, WEEK_WINDOW_MS, now)).toBe("5d 22h");
+  });
+
+  it("reads the session row past its progress", () => {
+    expect(resolveResetInstant(SESSION_RESET, SESSION_WINDOW_MS, now)).toEqual(
+      at(2026, 12, 26, 15, 30),
+    );
+    // 3h 11m of 5h.
+    expect(sessionElapsedPercent(SESSION_RESET, now)).toBe(64);
+  });
+
+  it("reads a dated row past its progress when the year is left out", () => {
+    // Not an observed capture: the same panel in a week that stays inside one
+    // year, where the older yearless date meets the newer progress note.
+    expect(
+      resolveResetInstant(
+        "Jan 15, 12pm (Asia/Seoul) · day 2 of 7",
+        WEEK_WINDOW_MS,
+        at(2027, 1, 9, 13, 41),
+      ),
+    ).toEqual(at(2027, 1, 15, 12));
+  });
+
+  it("takes a named year as written instead of rolling it forward", () => {
+    // A capture still on screen long after its reset. Without the year this date
+    // would be more than a window old and roll to 2028; with it the window is
+    // simply over.
+    const later = at(2027, 1, 20, 9, 0);
+    expect(resolveResetInstant(WEEK_MODEL_RESET, WEEK_WINDOW_MS, later)).toEqual(
+      at(2027, 1, 1, 12),
+    );
+    expect(weekElapsedPercent(WEEK_MODEL_RESET, later)).toBe(100);
+    expect(formatTimeUntil(WEEK_MODEL_RESET, WEEK_WINDOW_MS, later)).toBeNull();
+  });
+
+  it("reads the year in the 24-hour dated shape the same way", () => {
+    // Not an observed capture: both dated shapes read a date identically, so a
+    // year cannot blank one of them.
+    expect(resolveResetInstant("January 1, 2027, 16:13", WEEK_WINDOW_MS, now)).toEqual(
+      at(2027, 1, 1, 16, 13),
+    );
+  });
+});
+
 describe("elapsedPercent", () => {
   it("is zero at the start of the window and near full just before reset", () => {
     // Session window ends at 7pm, so it began at 2pm.

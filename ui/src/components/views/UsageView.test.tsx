@@ -369,4 +369,58 @@ describe("UsageView", () => {
     await renderView({ paneId: "pane-1" });
     expect(screen.getByTestId("usage-status")).toHaveTextContent("does not exist");
   });
+
+  describe("when the weekly reset falls in the next calendar year", () => {
+    // Verbatim from `/usage` on 2026-12-26: the dates carry their year and two
+    // rows append their own progress after a `·`.
+    const captured = {
+      session: { percent: 16, reset: "3:30pm (Asia/Seoul) · 3h 11m of 5h" },
+      weekAll: { percent: 22, reset: "Jan 1, 2027, 12pm (Asia/Seoul) · day 2 of 7" },
+      weekModel: { percent: 0, reset: "Jan 1, 2027, 12pm (Asia/Seoul)" },
+    };
+
+    beforeEach(() => {
+      // Only the clock is faked: the view's tick and React's scheduler keep
+      // their real timers.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(2026, 11, 26, 13, 41));
+      vi.mocked(subscribeUsageProbe).mockResolvedValue(snapshot(captured));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("draws the elapsed meter and percentage on every row", async () => {
+      await renderView({ paneId: "pane-1" });
+
+      for (const [key, elapsed] of [
+        ["session", 64],
+        ["week-all", 15],
+        ["week-model", 15],
+      ] as const) {
+        expect(screen.getByTestId(`usage-meter-pace-${key}`).firstElementChild).toHaveStyle({
+          width: `${elapsed}%`,
+        });
+        expect(screen.getByTestId(`usage-detail-${key}`).lastElementChild).toHaveTextContent(
+          new RegExp(`^${elapsed}% elapsed$`),
+        );
+      }
+      expect(screen.getByTestId("usage-detail-week-all").firstElementChild).toHaveTextContent(
+        "Resets Jan 1, 2027, 12pm (Asia/Seoul) · day 2 of 7",
+      );
+    });
+
+    it("fills the weekly elapsed meters in the compact strip", async () => {
+      mockBox(1200, 40);
+      await renderView({ paneId: "pane-1" });
+
+      expect(screen.getByTestId("usage-body")).toHaveAttribute("data-layout", "compact");
+      for (const key of ["week-all", "week-model"]) {
+        expect(screen.getByTestId(`usage-meter-pace-${key}`).firstElementChild).toHaveStyle({
+          width: "15%",
+        });
+      }
+    });
+  });
 });

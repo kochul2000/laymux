@@ -1580,6 +1580,8 @@ Claude Code 잔여 사용량의 유일한 정확한 원천은 `claude` 의 `/usa
 - **표시 행은 전역 설정이다**: `visibleRows`는 현재 세션·전체 주간·모델별 주간 중 하나 이상을 선택하며 모든 Claude UsageView에 적용된다. 좁은 행에서는 의미를 유지하는 짧은 제목과 리셋/경과 퍼센트 원문만 표시한다([ADR-0103](../adr/0103-usage-view-visible-rows.md)).
 - **세로 밀도는 높이에서 도출한다**: 높이가 줄면 `Ready`/`Last capture` 푸터를 먼저 감추고, 사용량 막대와 제목을 시간선/elapsed 텍스트 크기까지 줄인 뒤 상세 텍스트를 감춘다. `compact` 높이에서는 라벨·퍼센트까지 감춰 각 한도의 사용량·시간선 두 막대만 남긴다.
 - **모델명에 의존하지 않는다**: 준비 판정은 배너의 `Claude Code` 문자열, 세 번째 행은 `Current week (<라벨>)` 의 괄호 라벨을 그대로 읽는 모델 무관 행(`weekModel` + `weekModelLabel`)이다. 퍼센트는 `used` 가 있는 줄에서만 읽어 `+50% ... promo` 같은 무관한 숫자를 배제한다. 실제 관측된 라벨: `Sonnet only`, `Fable`.
+- **행 제목·블록 안의 부가 문구에 의존하지 않는다**: 사용량 배수가 걸린 기간에는 제목이 `Current session · 2x` 처럼 끝나고 주간 블록 안에 `Up to 2x usage until …` 안내 줄이 들어온다. 행은 제목에 든 문구(`Current session`, `Current week (…)`)로, 리셋은 `Resets` 가 든 줄로만 찾으므로 이 문구들은 결과에 섞이지 않는다.
+- **pace 는 reset 원문 맨 앞의 시각만 읽는다**: reset 원문은 `Resets` 뒤의 줄 전체라서 타임존과 `· 3h 11m of 5h`·`· day 2 of 7` 같은 진행 표기까지 담기고, 화면에도 그대로 보인다. `lib/usage-pace.ts` 는 그중 맨 앞의 시각(`3:30pm`, `Mar 6, 12pm`, 초기화가 다음 해로 넘어간 캡처에서 관측된 연도 포함 `Jan 1, 2027, 12pm`)까지만 읽는다. 연도가 적혀 있으면 그 해를 그대로 쓰고, 없을 때만 현재 연도에서 추정한다. 읽지 못한 원문은 pace 를 추정하지 않고 비운다(시간선 막대는 비거나 사라지고 elapsed 퍼센트는 표시되지 않는다) — 사용량 퍼센트는 나오는데 시간선만 비면 그 행에 `Resets` 줄이 없거나 문구 형식이 바뀐 것이다.
 - **실기 확인**: `cargo test --test usage_probe_live -- --ignored --nocapture` 가 실제 `claude` 를 띄워 1회 조회한다. `LAYMUX_PROBE_SCREEN_OUT=<path>` 를 주면 캡처를 파일로 남겨 재조회 없이 분석할 수 있다.
 
 ### 10.5.1 CodexUsageView
