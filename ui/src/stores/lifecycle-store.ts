@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { checkAppUpdate, type AppUpdateStatus } from "@/lib/tauri-api";
+import { logLifecycle } from "@/lib/frontend-log";
 import type { ExitProgress } from "@/lib/lifecycle-progress";
 
 interface LifecycleState {
@@ -97,37 +98,56 @@ function checkOnOpen(get: () => LifecycleState) {
     });
 }
 
+/** How a close that could not save was settled; the text goes to the diagnostic log (ADR-0412). */
+const CLOSE_OUTCOMES = {
+  forced: "app close: forced by the user",
+  cancelled: "app close: cancelled by the user",
+  saved: "app close: the save finished late",
+} as const;
+type CloseOutcome = keyof typeof CLOSE_OUTCOMES;
+
 export async function waitForCloseDecision(
   error: string,
   pending: Promise<void>,
 ): Promise<boolean> {
-  let release!: (proceed: boolean) => void;
-  const forced = new Promise<boolean>((resolve) => {
+  let release!: (outcome: CloseOutcome) => void;
+  const decided = new Promise<CloseOutcome>((resolve) => {
     release = resolve;
   });
-  useLifecycleStore.setState({ error, forceClose: () => release(true), cancelClose: null });
+  // 화면에만 보이던 사유와 그 뒤의 선택을 진단 파일에 남긴다.
+  logLifecycle("warn", `app close: save did not finish: ${error}`);
+  useLifecycleStore.setState({ error, forceClose: () => release("forced"), cancelClose: null });
   // A late successful save may still close normally; a failure waits for the user.
-  const proceed = await Promise.race([
-    forced,
+  const outcome = await Promise.race([
+    decided,
     pending
-      .then(() => true)
+      .then((): CloseOutcome => "saved")
       .catch((cause: unknown) => {
+        // 화면의 사유는 문자열뿐이다. 스택은 이 원인 객체에만 있다.
+        logLifecycle("warn", "app close: save failed:", cause);
         // Cancellation is offered only after the preparation has settled. A
         // timed-out but still-running probe cannot later submit into a resumed UI.
-        useLifecycleStore.setState({ error: String(cause), cancelClose: () => release(false) });
-        return forced;
+        useLifecycleStore.setState({
+          error: String(cause),
+          cancelClose: () => release("cancelled"),
+        });
+        return decided;
       }),
   ]);
   useLifecycleStore.setState({ forceClose: null, cancelClose: null });
-  return proceed;
+  logLifecycle("info", CLOSE_OUTCOMES[outcome]);
+  return outcome !== "cancelled";
 }
 
 export function keepWaitingForClose(): void {
-  const decision = useLifecycleStore.getState().forceClose;
+  const { forceClose: decision, preview } = useLifecycleStore.getState();
   useLifecycleStore.setState({ error: null });
+  // A preview of the dialog is not a close; the diagnostic log records real ones only.
+  if (!preview) logLifecycle("info", "app close: the user keeps waiting");
   setTimeout(() => {
     const state = useLifecycleStore.getState();
     if (decision && state.forceClose === decision && state.error === null) {
+      logLifecycle("warn", "app close: still not saved; asking again");
       useLifecycleStore.setState({ error: "timeout" });
     }
   }, 5000);

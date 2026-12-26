@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::app_log::LIFECYCLE;
 use crate::state::AppState;
 
 /// Extensions a running child can hold open in the install directory. Data
@@ -31,9 +32,12 @@ pub fn release_installer_file_locks(state: &AppState) {
     // daemon runs from a staged copy under its own image name, so it holds
     // nothing in the install directory and the installer leaves it alone
     // (ADR-0308).
+    let started = Instant::now();
+    tracing::info!(target: LIFECYCLE, "installer teardown started");
     state.begin_update_handoff();
     let titles = crate::update_title_handoff::begin(state);
     state.terminate_child_processes();
+    let children_ms = started.elapsed().as_millis();
     wait_for_install_directory(
         Duration::from_millis(crate::constants::UPDATE_INSTALL_LOCK_RELEASE_TIMEOUT_MS),
         Duration::from_millis(crate::constants::UPDATE_INSTALL_LOCK_RELEASE_POLL_MS),
@@ -41,6 +45,14 @@ pub fn release_installer_file_locks(state: &AppState) {
     // The detached sessions report to this GUI until the installer starts,
     // so the titles are written last (ADR-0319).
     titles.save(state);
+    tracing::info!(
+        target: LIFECYCLE,
+        children_ms,
+        total_ms = started.elapsed().as_millis(),
+        "installer teardown finished; the installer starts next"
+    );
+    // The process ends right after this returns; nothing else writes the queue out.
+    crate::app_log::flush();
 }
 
 /// Only Windows refuses to overwrite a mapped image; elsewhere the installer

@@ -1559,6 +1559,17 @@ export async function openInOs(path: string, mode: "open" | "reveal"): Promise<v
   return invoke("open_in_os", { path, wslDistro: null, mode });
 }
 
+export interface ExportedDiagnostics {
+  /** 만든 묶음의 절대 경로. */
+  path: string;
+  files: number;
+}
+
+/** 진단 파일들을 한 묶음으로 만든다 (ADR-0412). 대상과 위치는 Rust가 정한다. */
+export async function exportDiagnostics(): Promise<ExportedDiagnostics> {
+  return invoke("export_diagnostics");
+}
+
 /** Resolve the user's home directory (fallback CWD for File Explorer). */
 export async function getHomeDirectory(): Promise<string> {
   return invoke("get_home_directory");

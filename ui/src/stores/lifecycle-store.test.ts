@@ -3,7 +3,9 @@ import type { AppUpdateStatus } from "@/lib/tauri-api";
 
 const api = vi.hoisted(() => ({ check: vi.fn() }));
 vi.mock("@/lib/tauri-api", () => ({ checkAppUpdate: api.check }));
-import { useLifecycleStore, waitForCloseDecision } from "./lifecycle-store";
+const log = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/frontend-log", () => ({ logLifecycle: log }));
+import { keepWaitingForClose, useLifecycleStore, waitForCloseDecision } from "./lifecycle-store";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -37,6 +39,83 @@ describe("close cancellation", () => {
   it("allows a successful pending save to finish closing", async () => {
     await expect(waitForCloseDecision("timeout", Promise.resolve())).resolves.toBe(true);
     expect(useLifecycleStore.getState().cancelClose).toBeNull();
+  });
+
+  it("records why the save stopped, how it later failed and what the user chose", async () => {
+    let reject!: (error: Error) => void;
+    const pending = new Promise<void>((_, fail) => {
+      reject = fail;
+    });
+    const decision = waitForCloseDecision("timeout", pending);
+    expect(log.mock.calls).toEqual([["warn", "app close: save did not finish: timeout"]]);
+
+    const cause = new Error("status could not be verified");
+    reject(cause);
+    await vi.waitFor(() => expect(useLifecycleStore.getState().cancelClose).not.toBeNull());
+    useLifecycleStore.getState().cancelClose?.();
+    await decision;
+
+    expect(log.mock.calls.slice(1)).toEqual([
+      ["warn", "app close: save failed:", cause],
+      ["info", "app close: cancelled by the user"],
+    ]);
+  });
+
+  it("records the failure with its cause even when the reason was already shown", async () => {
+    // 화면의 사유는 문자열뿐이다. 스택은 원인 객체에만 있다.
+    const cause = new Error("disk full");
+    const decision = waitForCloseDecision(String(cause), Promise.reject(cause));
+    await vi.waitFor(() => expect(useLifecycleStore.getState().cancelClose).not.toBeNull());
+    useLifecycleStore.getState().forceClose?.();
+    await decision;
+
+    expect(log.mock.calls).toEqual([
+      ["warn", "app close: save did not finish: Error: disk full"],
+      ["warn", "app close: save failed:", cause],
+      ["info", "app close: forced by the user"],
+    ]);
+  });
+
+  it("tells a forced close from a save that finished late", async () => {
+    const forced = waitForCloseDecision("timeout", new Promise<void>(() => {}));
+    useLifecycleStore.getState().forceClose?.();
+    await forced;
+    expect(log.mock.calls.at(-1)).toEqual(["info", "app close: forced by the user"]);
+
+    await waitForCloseDecision("timeout", Promise.resolve());
+    expect(log.mock.calls.at(-1)).toEqual(["info", "app close: the save finished late"]);
+  });
+
+  it("does not record close steps for a preview of the dialog", () => {
+    useLifecycleStore.setState({ open: true, kind: "close", preview: true, error: "timeout" });
+    log.mockClear();
+
+    keepWaitingForClose();
+
+    expect(useLifecycleStore.getState().error).toBeNull();
+    expect(log).not.toHaveBeenCalled();
+    useLifecycleStore.setState({ open: false, preview: false, error: null });
+  });
+
+  it("records that the user keeps waiting and that the question came back", async () => {
+    vi.useFakeTimers();
+    try {
+      const decision = waitForCloseDecision("timeout", new Promise<void>(() => {}));
+      log.mockClear();
+
+      keepWaitingForClose();
+      expect(log.mock.calls).toEqual([["info", "app close: the user keeps waiting"]]);
+      expect(useLifecycleStore.getState().error).toBeNull();
+
+      vi.advanceTimersByTime(5000);
+      expect(useLifecycleStore.getState().error).toBe("timeout");
+      expect(log.mock.calls.at(-1)).toEqual(["warn", "app close: still not saved; asking again"]);
+
+      useLifecycleStore.getState().forceClose?.();
+      await decision;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

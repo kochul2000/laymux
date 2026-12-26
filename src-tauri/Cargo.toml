@@ -79,6 +79,8 @@ libc = "0.2"
 [dev-dependencies]
 cargo_metadata = "0.19"
 tempfile = "3"
+log = "0.4"
+tracing-log = "0.2"
 serial_test = "3"
 tokio = { version = "1", features = ["test-util"] }
 

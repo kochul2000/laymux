@@ -648,6 +648,7 @@ pub(crate) async fn create_terminal_session_inner(
         if pty_trace::is_pty_trace_enabled() {
             let signals = pty_trace::detect_terminal_signals(&data);
             tracing::info!(
+                target: pty_trace::TARGET,
                 terminal_id = %terminal_id,
                 direction = "pty->ui",
                 bytes = data.len(),
@@ -1282,6 +1283,7 @@ pub fn write_terminal_protocol_reply_inner(
 
     if pty_trace::is_pty_trace_enabled() {
         tracing::info!(
+            target: pty_trace::TARGET,
             terminal_id = %id,
             direction = "ui-protocol->pty",
             bytes = data.len(),
@@ -1335,6 +1337,7 @@ pub fn write_terminal_bootstrap_protocol_reply_inner(
 
     if pty_trace::is_pty_trace_enabled() {
         tracing::info!(
+            target: pty_trace::TARGET,
             terminal_id = %id,
             direction = "ui-bootstrap-protocol->pty",
             bytes = data.len(),
@@ -1399,6 +1402,7 @@ fn write_raw_terminal_inner(
 ) -> Result<(), String> {
     if pty_trace::is_pty_trace_enabled() {
         tracing::info!(
+            target: pty_trace::TARGET,
             terminal_id = %id,
             direction = "ui->pty",
             bytes = data.len(),
@@ -1422,6 +1426,7 @@ pub fn write_terminal_binary_input_inner(
 
     if pty_trace::is_pty_trace_enabled() {
         tracing::info!(
+            target: pty_trace::TARGET,
             terminal_id = %id,
             direction = "ui-binary->pty",
             generation,
@@ -1845,6 +1850,7 @@ pub fn log_terminal_trace_batch(
     }
     for ev in events {
         tracing::info!(
+            target: pty_trace::TARGET,
             terminal_id = %terminal_id,
             ts = %ev.timestamp,
             event = %ev.event,

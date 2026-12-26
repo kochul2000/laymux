@@ -1,4 +1,6 @@
 //! Signed installation with an explicit, one-attempt preparation override.
+use std::time::Instant;
+
 use super::*;
 
 /// Accept an install request and return before the HTTP/IPC caller is severed
@@ -13,6 +15,7 @@ pub fn schedule_install(
     // install format made it unreachable must not start a download that can only
     // end in a format error.
     if let Some(reason) = unsupported_channel_install(channel) {
+        install_refused(&reason, force);
         return Err(reason);
     }
     let accepted = if force {
@@ -24,16 +27,22 @@ pub fn schedule_install(
         .available_version
         .clone()
         .ok_or_else(|| "there is no pending update".to_string())?;
+    tracing::info!(
+        target: LIFECYCLE,
+        version = %expected_version,
+        channel = channel.as_str(),
+        force,
+        "update install requested"
+    );
     publish(&app, &accepted);
 
     tauri::async_runtime::spawn(async move {
         if let Err(error) =
             install_and_restart(&app, &manager, channel, &expected_version, force).await
         {
-            tracing::error!(%error, "application update failed");
-            match manager.fail_operation(error) {
-                Ok(status) => publish(&app, &status),
-                Err(lock_error) => tracing::error!(%lock_error, "failed to publish update error"),
+            // 멈춘 단계와 사유는 `fail_operation`이 남긴다. 상태를 바꾸지 못한 때도 그렇다.
+            if let Ok(status) = manager.fail_operation(error) {
+                publish(&app, &status);
             }
         }
     });
@@ -74,6 +83,8 @@ async fn install_and_restart(
         .ok_or_else(|| "the pending update is no longer available".to_string())?;
     validate_release_candidate(channel, &update.version, &update.download_url)?;
     validate_install_candidate(channel, expected_version, &update.version)?;
+    tracing::info!(target: LIFECYCLE, version = %update.version, "update download started");
+    let download_started = Instant::now();
 
     let progress_manager = Arc::clone(manager);
     let progress_app = app.clone();
@@ -89,6 +100,13 @@ async fn install_and_restart(
         )
         .await
         .map_err(|error| error.to_string())?;
+    tracing::info!(
+        target: LIFECYCLE,
+        bytes = bytes.len(),
+        elapsed_ms = download_started.elapsed().as_millis(),
+        "update downloaded; preparing terminals"
+    );
+    let prepare_started = Instant::now();
 
     // The verified package is now local, but no terminal has been torn down and
     // no installer has started. Establish the final durable restore point while
@@ -103,6 +121,11 @@ async fn install_and_restart(
         crate::session_checkpoint::request_frontend_checkpoint(app, &state, "update", true)
     })
     .await?;
+    tracing::info!(
+        target: LIFECYCLE,
+        elapsed_ms = prepare_started.elapsed().as_millis(),
+        "update prepared; starting the installer"
+    );
 
     match manager.mark_installing() {
         Ok(status) => publish(app, &status),
@@ -121,7 +144,15 @@ async fn install_and_restart(
     // sessions; the updated GUI adopts them instead (ADR-0308).
     state.begin_update_handoff();
     crate::update_title_handoff::begin(&state).save(&state);
+    tracing::info!(target: LIFECYCLE, "update installed; restarting");
+    crate::app_log::flush();
     app.restart();
+}
+
+/// A refused request is recorded too: one from Remote or Automation leaves
+/// nothing on screen (ADR-0412).
+pub(super) fn install_refused(error: &str, force: bool) {
+    tracing::warn!(target: LIFECYCLE, error, force, "update install refused");
 }
 
 /// Even a loss override must fence and drain input before installer teardown.
@@ -139,11 +170,13 @@ where
         .session_checkpoint
         .begin_finalization_and_drain(state)
         .await?;
+    tracing::info!(target: LIFECYCLE, checkpoint = !force, "terminal input drained");
     if !force {
         if let Err(error) = checkpoint().await {
             state.session_checkpoint.cancel_finalization();
             return Err(error);
         }
+        tracing::info!(target: LIFECYCLE, "session checkpoint saved");
     }
     Ok(())
 }

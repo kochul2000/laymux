@@ -253,7 +253,14 @@ export const TAURI_MOCK_SCRIPT = `
         case 'set_terminal_cwd_send':
         case 'set_terminal_cwd_receive':
         case 'update_terminal_sync_group':
+        case 'record_frontend_log':
           return Promise.resolve(null);
+
+        case 'export_diagnostics':
+          return Promise.resolve({
+            path: 'C:/mock/diagnostics/laymux-diagnostics-20261225-000000.zip',
+            files: 4,
+          });
 
         default:
           console.warn('[tauri-mock] Unknown command:', cmd, args);
