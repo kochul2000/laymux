@@ -23,6 +23,12 @@ vi.mock("./terminal-input-delivery-metrics", () => ({
   })),
 }));
 
+vi.mock("./terminal-input-echo", () => ({
+  terminalInputEcho: {
+    summary: vi.fn(() => ({ samples: 3, slow: 1, abandoned: 0, pending: 1, p95Ms: 180 })),
+  },
+}));
+
 vi.mock("./terminal-output-v3-diagnostics", () => ({
   allTerminalOutputV3Diagnostics: vi.fn(() => ({
     "terminal-1": {
@@ -79,6 +85,7 @@ describe("startFrontendHealthReporter", () => {
       bridge: frontendBridgeCounters(),
       pipeline: { "terminal-1": { deltaEvents: 2 } },
       inputDelivery: { "terminal-1": { attempts: 2, failed: 1 } },
+      inputEcho: { samples: 3, slow: 1, abandoned: 0, pending: 1, p95Ms: 180 },
       terminalOutputV3: {
         "terminal-1": {
           state: "active",

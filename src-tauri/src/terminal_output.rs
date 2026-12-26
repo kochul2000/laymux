@@ -37,6 +37,11 @@ mod delivery_continuation;
 mod delivery_deadline;
 mod delivery_support;
 mod delivery_worker;
+mod input_echo;
+pub use input_echo::{
+    arm_terminal_input_echo, desktop_notice_emitter, ArmedTerminalInputEcho, TerminalInputEchoMark,
+    TerminalInputEchoStart,
+};
 mod session;
 mod subscription;
 mod surface_fail_stop;
@@ -170,5 +175,7 @@ mod delivery_tests;
 mod desktop_integration_tests;
 #[cfg(test)]
 mod idle_probe_tests;
+#[cfg(test)]
+mod input_echo_tests;
 #[cfg(test)]
 mod tests;

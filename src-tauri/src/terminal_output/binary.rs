@@ -14,6 +14,8 @@ pub struct TerminalOutputBinaryNotice<'a> {
     grant_id: &'a Option<String>,
     seq_start: u64,
     seq_end: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    echo: Option<super::TerminalInputEchoMark>,
 }
 impl<'a> From<&'a TerminalOutputDeltaEnvelopeV3> for TerminalOutputBinaryNotice<'a> {
     fn from(v: &'a TerminalOutputDeltaEnvelopeV3) -> Self {
@@ -26,7 +28,14 @@ impl<'a> From<&'a TerminalOutputDeltaEnvelopeV3> for TerminalOutputBinaryNotice<
             grant_id: &v.grant_id,
             seq_start: v.seq_start,
             seq_end: v.seq_end,
+            echo: None,
         }
+    }
+}
+impl TerminalOutputBinaryNotice<'_> {
+    /// 이 봉투가 사람 입력 뒤의 첫 출력을 실었을 때 그 구간을 함께 알린다 (ADR-0413).
+    pub fn with_input_echo(self, echo: Option<super::TerminalInputEchoMark>) -> Self {
+        Self { echo, ..self }
     }
 }
 #[derive(Serialize)]
@@ -96,5 +105,43 @@ mod tests {
         let notice = serde_json::to_value(TerminalOutputBinaryNotice::from(&envelope)).unwrap();
         assert_eq!(notice["transport"], "binary");
         assert!(notice.get("data").is_none());
+    }
+
+    #[test]
+    fn a_notice_carries_the_input_echo_only_for_the_envelope_that_has_one() {
+        let envelope = TerminalOutputDeltaEnvelopeV3 {
+            version: 3,
+            generation: 7,
+            lease_token: "lease".into(),
+            envelope_id: 4,
+            grant_id: None,
+            seq_start: 0,
+            seq_end: 1,
+            data: vec![b'a'],
+            delta_ends: vec![1],
+            geometry_runs: Vec::new(),
+        };
+        let plain = serde_json::to_value(TerminalOutputBinaryNotice::from(&envelope)).unwrap();
+        assert!(plain.get("echo").is_none());
+
+        let marked = TerminalOutputBinaryNotice::from(&envelope).with_input_echo(Some(
+            crate::terminal_output::TerminalInputEchoMark {
+                probe: 9,
+                started_at_ms: 1_000.25,
+                written_ms: 0.5,
+                output_ms: 3.0,
+                emitted_ms: 7.5,
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(marked).unwrap()["echo"],
+            serde_json::json!({
+                "probe": 9,
+                "startedAtMs": 1_000.25,
+                "writtenMs": 0.5,
+                "outputMs": 3.0,
+                "emittedMs": 7.5,
+            })
+        );
     }
 }

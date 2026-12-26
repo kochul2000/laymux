@@ -48,7 +48,9 @@ import {
   onTerminalOutput,
   onTerminalOutputV2,
   onOpenFile,
+  exportDiagnostics,
 } from "./tauri-api";
+import { terminalInputEcho } from "./terminal-input-echo";
 import {
   recordTerminalOutputRecovery,
   terminalOutputRecoveryCounters,
@@ -241,6 +243,45 @@ describe("tauri-api", () => {
       expect(mockInvoke).toHaveBeenCalledWith("write_to_terminal", {
         id: "t1",
         data: "ls\n",
+      });
+    });
+
+    it("drops the echo sample of a terminal that is being closed", async () => {
+      mockInvoke.mockResolvedValue(undefined);
+      const sample = terminalInputEcho.begin("closing", "a", undefined);
+      expect(terminalInputEcho.begin("closing", "b", undefined)).toBeUndefined();
+
+      await closeTerminalSession("closing");
+
+      const next = terminalInputEcho.begin("closing", "c", undefined);
+      expect(next).toBeTypeOf("number");
+      expect(next).not.toBe(sample);
+      terminalInputEcho.forget("closing");
+    });
+
+    it("writes the echo summary before the bundle that should contain it", async () => {
+      const order: string[] = [];
+      const flush = vi.spyOn(terminalInputEcho, "flush").mockImplementation(async () => {
+        order.push("flush");
+      });
+      mockInvoke.mockImplementation(async (command) => {
+        order.push(String(command));
+        return { path: "bundle.zip", files: 1 };
+      });
+
+      await expect(exportDiagnostics()).resolves.toEqual({ path: "bundle.zip", files: 1 });
+
+      expect(order).toEqual(["flush", "export_diagnostics"]);
+      flush.mockRestore();
+    });
+
+    it("names the echo sample only for an input that is being timed", async () => {
+      mockInvoke.mockResolvedValue(undefined);
+      await writeToTerminal("t1", "a", 7);
+      expect(mockInvoke).toHaveBeenCalledWith("write_to_terminal", {
+        id: "t1",
+        data: "a",
+        echoProbe: 7,
       });
     });
   });

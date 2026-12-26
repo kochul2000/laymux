@@ -540,12 +540,9 @@ pub(crate) async fn create_terminal_session_inner(
     start_production_terminal_output_delivery(
         &output_session,
         state.render_incidents.clone(),
-        Arc::new(move |event, envelope| {
+        terminal_output::desktop_notice_emitter(&output_session, move |event, notice| {
             delivery_app
-                .emit(
-                    event,
-                    terminal_output::TerminalOutputBinaryNotice::from(envelope),
-                )
+                .emit(event, notice)
                 .map_err(|error| format!("failed to emit terminal output v3 envelope: {error}"))
         }),
         Arc::new(move |notice| {
@@ -1195,9 +1192,19 @@ pub(super) fn finish_human_control_io<T>(
 pub fn write_to_terminal(
     id: String,
     data: String,
+    echo_probe: Option<u32>,
     state: State<Arc<AppState>>,
 ) -> Result<(), String> {
-    write_to_terminal_inner(&state, &id, data.as_bytes(), HumanControlOrigin::Local)
+    // 표본은 이 명령이 실행을 시작한 때부터 잰다 (ADR-0413).
+    let echo = echo_probe.map(terminal_output::TerminalInputEchoStart::now);
+    write_raw_terminal_inner(
+        &state,
+        &id,
+        data.as_bytes(),
+        HumanControlOrigin::Local,
+        None,
+        echo,
+    )
 }
 
 /// Write an xterm `onBinary` human-input report without passing through a Rust
@@ -1374,7 +1381,7 @@ pub fn write_to_terminal_inner(
     data: &[u8],
     origin: HumanControlOrigin,
 ) -> Result<(), String> {
-    write_raw_terminal_inner(state, id, data, origin, None)
+    write_raw_terminal_inner(state, id, data, origin, None, None)
 }
 
 pub(crate) fn write_remote_terminal_raw(
@@ -1390,6 +1397,7 @@ pub(crate) fn write_remote_terminal_raw(
         data,
         HumanControlOrigin::Remote { lease_id },
         Some(app_handle),
+        None,
     )
 }
 
@@ -1399,6 +1407,7 @@ fn write_raw_terminal_inner(
     data: &[u8],
     origin: HumanControlOrigin,
     display_observer: Option<&AppHandle>,
+    echo: Option<terminal_output::TerminalInputEchoStart>,
 ) -> Result<(), String> {
     if pty_trace::is_pty_trace_enabled() {
         tracing::info!(
@@ -1412,7 +1421,7 @@ fn write_raw_terminal_inner(
         );
     }
 
-    write_human_terminal_bytes_inner(state, id, data, origin, None, display_observer)
+    write_human_terminal_bytes_inner(state, id, data, origin, None, display_observer, echo)
 }
 
 pub fn write_terminal_binary_input_inner(
@@ -1437,7 +1446,7 @@ pub fn write_terminal_binary_input_inner(
         );
     }
 
-    write_human_terminal_bytes_inner(state, id, data, origin, Some(generation), None)
+    write_human_terminal_bytes_inner(state, id, data, origin, Some(generation), None, None)
 }
 
 fn validate_xterm_default_mouse_binary_input(data: &[u8]) -> Result<(), String> {
@@ -1468,6 +1477,7 @@ fn write_human_terminal_bytes_inner(
     origin: HumanControlOrigin,
     expected_generation: Option<u64>,
     display_observer: Option<&AppHandle>,
+    echo: Option<terminal_output::TerminalInputEchoStart>,
 ) -> Result<(), String> {
     let permit = begin_human_control_operation(state, origin, id)?;
     let handle = state
@@ -1485,6 +1495,15 @@ fn write_human_terminal_bytes_inner(
         }
     }
 
+    // 입력을 넘기기 전에 건다. 그래야 그 입력의 출력이 표본보다 먼저 읽히지 않는다.
+    let echo = echo.and_then(|start| {
+        terminal_output::arm_terminal_input_echo(
+            &state.terminal_protocol_states,
+            id,
+            handle.terminal_generation(),
+            start,
+        )
+    });
     let deadline = permit.deadline();
     let (pending, submitted_at) = permit.enqueue_pty_job(|| {
         let submitted_at = display_observer.map(|_| {
@@ -1496,7 +1515,11 @@ fn write_human_terminal_bytes_inner(
         Ok((handle.enqueue_write(data, false, deadline)?, submitted_at))
     })?;
     let result = handle.await_write_display_clear(pending, deadline, || permit.is_current());
+    let written_at = std::time::Instant::now();
     let clear = finish_human_control_io(permit, &handle, result)?;
+    if let Some(echo) = echo {
+        echo.written(written_at);
+    }
     if let (Some(app_handle), Some(submitted_at), Some(clear)) =
         (display_observer, submitted_at, clear)
     {
@@ -2873,6 +2896,10 @@ fn dispatch_osc_action(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "terminal_input_echo_tests.rs"]
+mod input_echo_tests;
 
 #[cfg(test)]
 mod tests {
