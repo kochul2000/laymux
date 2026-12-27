@@ -137,6 +137,95 @@ describe("useHiddenTerminalAutoClose", () => {
     warning.mockRestore();
   });
 
+  it("records a repeating eviction failure once, and again when its reason changes", async () => {
+    // 실패한 회수는 5초마다 다시 시도된다. 같은 사유를 시도마다 남기면 진단 기록이 그 줄로 찬다.
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let reason = "Session attribution is not conclusive for terminal-p2: unknown";
+    vi.mocked(checkpointAndCloseHiddenTerminals).mockImplementation(() =>
+      Promise.reject(new Error(reason)),
+    );
+    useSettingsStore.getState().setWorkspaceSelector({ hiddenAutoCloseSeconds: 600 });
+    useUiStore.getState().toggleWorkspaceHidden("wsB");
+    const { unmount } = renderHook(() => useHiddenTerminalAutoClose());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(630_000);
+    });
+    expect(vi.mocked(checkpointAndCloseHiddenTerminals).mock.calls.length).toBeGreaterThan(3);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenLastCalledWith(
+      "[hidden-auto-close] Session checkpoint failed; eviction deferred:",
+      expect.objectContaining({ message: reason }),
+    );
+
+    reason = "frontend session checkpoint timed out";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(warning).toHaveBeenCalledTimes(2);
+    expect(warning).toHaveBeenLastCalledWith(
+      "[hidden-auto-close] Session checkpoint failed; eviction deferred:",
+      expect.objectContaining({ message: reason }),
+    );
+    unmount();
+    warning.mockRestore();
+  });
+
+  it("records kept terminals once while the backend keeps the same ones", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(checkpointAndCloseHiddenTerminals).mockImplementation(async (terminalIds) => ({
+      closedTerminalIds: [],
+      failedTerminalIds: [...terminalIds],
+    }));
+    useSettingsStore.getState().setWorkspaceSelector({ hiddenAutoCloseSeconds: 600 });
+    useUiStore.getState().toggleWorkspaceHidden("wsB");
+    const { unmount } = renderHook(() => useHiddenTerminalAutoClose());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(630_000);
+    });
+    expect(vi.mocked(checkpointAndCloseHiddenTerminals).mock.calls.length).toBeGreaterThan(3);
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenLastCalledWith(
+      "[hidden-auto-close] Backend kept terminals whose eviction could not complete:",
+      ["terminal-p2"],
+    );
+    unmount();
+    warning.mockRestore();
+  });
+
+  it("records the same eviction failure again after an eviction that completed", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = "frontend session checkpoint timed out";
+    let failing = true;
+    vi.mocked(checkpointAndCloseHiddenTerminals).mockImplementation(async (terminalIds) => {
+      if (failing) throw new Error(reason);
+      return { closedTerminalIds: [...terminalIds], failedTerminalIds: [] };
+    });
+    useSettingsStore.getState().setWorkspaceSelector({ hiddenAutoCloseSeconds: 600 });
+    useUiStore.getState().toggleWorkspaceHidden("wsB");
+    const { unmount } = renderHook(() => useHiddenTerminalAutoClose());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(620_000);
+    });
+    expect(warning).toHaveBeenCalledTimes(1);
+
+    failing = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(useUiStore.getState().evictedPaneIds.has("p2")).toBe(true);
+
+    // 다시 보였다가 숨겨진 pane의 회수가 같은 사유로 실패하면 새 실패다.
+    failing = true;
+    act(() => useUiStore.getState().toggleWorkspaceHidden("wsB"));
+    act(() => useUiStore.getState().toggleWorkspaceHidden("wsB"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(620_000);
+    });
+    expect(warning).toHaveBeenCalledTimes(2);
+    unmount();
+    warning.mockRestore();
+  });
+
   it("does not request eviction for a never-started hidden pane", async () => {
     useTerminalStore.getState().updateInstanceInfo("terminal-p2", { sessionReady: false });
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});

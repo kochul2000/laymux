@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tauri::Emitter;
 
-use crate::automation_server::helpers::bridge_request;
+use crate::automation_server::helpers::{bridge_request_from, BridgeOrigin};
 use crate::automation_server::ServerState;
 use crate::constants::EVENT_WORKSPACE_STATE_CHANGED;
 
@@ -541,7 +541,16 @@ pub(super) async fn frontend_bridge_json(
     method: &str,
     params: Value,
 ) -> Result<Value, Response> {
-    match bridge_request(server, category, target, method, params).await {
+    match bridge_request_from(
+        server,
+        BridgeOrigin::Remote,
+        category,
+        target,
+        method,
+        params,
+    )
+    .await
+    {
         Ok(data) => {
             if data.get("success").and_then(Value::as_bool) == Some(false) {
                 let message = data

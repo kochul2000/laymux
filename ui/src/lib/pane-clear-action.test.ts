@@ -93,7 +93,11 @@ describe("runPaneClearFromUi", () => {
     const result = await runPaneClearFromUi("pane-a");
 
     expect(result?.skipped).toEqual([{ terminalId: "terminal-pane-a", reason: "busy" }]);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("nothing cleared"));
+    // 사유와 판정이 읽은 상태가 함께 남는다 (ADR-0414).
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "[pane clear] skipped: busy",
+      expect.stringContaining("pane-a (local, policy skip): ready true, activity running"),
+    );
     warn.mockRestore();
   });
 

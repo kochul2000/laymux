@@ -3,6 +3,24 @@ use super::*;
 use crate::remote_server::HumanControlOrigin;
 use std::future::pending;
 
+impl SessionCheckpointRuntime {
+    /// 회수를 시작하고 대상의 입력이 끝나기를 기다린다. 실제 회수의 앞 두 단계다.
+    pub(super) async fn begin_eviction_and_drain<'a>(
+        &'a self,
+        state: &AppState,
+        targets: &[String],
+    ) -> Result<eviction::EvictionGuard<'a>, String> {
+        let guard = self.begin_eviction(targets, "eviction")?;
+        guard.drain(state, targets).await?;
+        Ok(guard)
+    }
+
+    /// 다른 모듈의 테스트가 회수 중인 상태를 만든다. 돌려준 값을 버리면 회수가 끝난다.
+    pub(crate) fn evict_for_test<'a>(&'a self, targets: &[String]) -> impl Drop + 'a {
+        self.begin_eviction(targets, "eviction").unwrap()
+    }
+}
+
 #[tokio::test]
 async fn hidden_eviction_does_not_reject_remote_navigation() {
     let state = AppState::new();
@@ -333,4 +351,110 @@ async fn dropping_an_eviction_during_drain_releases_its_targets() {
         .begin_terminal_mutation("hidden")
         .is_ok());
     assert!(state.session_checkpoint.begin_mutation().is_ok());
+}
+
+#[test]
+fn an_eviction_in_progress_says_why_it_runs_and_where_it_is() {
+    let state = AppState::new();
+    assert_eq!(state.session_checkpoint.eviction_in_progress(), None);
+
+    let targets = ["hidden-1".to_string(), "hidden-2".to_string()];
+    let eviction = state
+        .session_checkpoint
+        .begin_eviction(&targets, "restart")
+        .unwrap();
+    let running = state.session_checkpoint.eviction_in_progress().unwrap();
+    assert_eq!(running.reason, "restart");
+    assert_eq!(running.phase, eviction::EvictionPhase::Drain);
+    assert_eq!(running.targets, 2);
+    assert_eq!(running.failures, 0);
+
+    eviction.enter(eviction::EvictionPhase::Checkpoint);
+    let running = state.session_checkpoint.eviction_in_progress().unwrap();
+    assert_eq!(running.phase, eviction::EvictionPhase::Checkpoint);
+    assert_eq!(running.phase.name(), "checkpoint");
+
+    drop(eviction);
+    assert_eq!(state.session_checkpoint.eviction_in_progress(), None);
+}
+
+#[test]
+fn an_eviction_counts_every_admission_it_turned_away() {
+    let state = AppState::new();
+    let eviction = state
+        .session_checkpoint
+        .begin_eviction(&["hidden".to_string()], "eviction")
+        .unwrap();
+    assert_eq!(eviction.refused(), 0);
+
+    // 대상이 아닌 터미널의 입력은 거절되지 않는다.
+    drop(
+        state
+            .session_checkpoint
+            .begin_terminal_mutation("visible")
+            .unwrap(),
+    );
+    assert_eq!(eviction.refused(), 0);
+
+    // 구조를 바꾸는 동작과 대상 터미널의 입력은 거절된다.
+    assert!(state
+        .session_checkpoint
+        .begin_detached_mutation("close-pane")
+        .is_err());
+    assert!(state.session_checkpoint.begin_mutation().is_err());
+    assert!(state
+        .session_checkpoint
+        .begin_terminal_mutation("hidden")
+        .is_err());
+    assert_eq!(eviction.refused(), 3);
+
+    // 탐색은 회수 중에도 승인된다.
+    state
+        .session_checkpoint
+        .begin_detached_navigation("focus")
+        .unwrap();
+    assert_eq!(eviction.refused(), 3);
+}
+
+#[test]
+fn a_second_eviction_is_turned_away_without_disturbing_the_first() {
+    let state = AppState::new();
+    let first = state
+        .session_checkpoint
+        .begin_eviction(&["hidden".to_string()], "eviction")
+        .unwrap();
+    first.enter(eviction::EvictionPhase::Close);
+
+    let error = state
+        .session_checkpoint
+        .begin_eviction(&["other".to_string()], "restart")
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "session finalization or hidden eviction is already in progress"
+    );
+
+    let running = state.session_checkpoint.eviction_in_progress().unwrap();
+    assert_eq!(running.reason, "eviction");
+    assert_eq!(running.phase, eviction::EvictionPhase::Close);
+    assert_eq!(running.targets, 1);
+}
+
+#[tokio::test]
+async fn a_terminal_start_that_waits_for_its_eviction_is_counted_once() {
+    let state = AppState::new();
+    let eviction = state
+        .session_checkpoint
+        .begin_eviction(&["hidden".to_string()], "eviction")
+        .unwrap();
+
+    // PTY 시작은 회수가 끝날 때까지 되묻는다. 되물은 횟수가 아니라 요청 하나로 센다.
+    let waiting = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        state.session_checkpoint.begin_terminal_creation("hidden"),
+    )
+    .await;
+    assert!(waiting.is_err(), "the start should still be waiting");
+    assert_eq!(eviction.refused(), 1);
 }

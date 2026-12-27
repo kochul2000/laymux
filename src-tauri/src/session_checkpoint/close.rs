@@ -1,7 +1,15 @@
+use super::eviction::{EvictionGuard, EvictionPhase};
+use super::eviction_record::{
+    self, EvictionTimeline, STAGE_CHECKPOINT, STAGE_CLOSE, STAGE_DRAIN, STAGE_TARGET,
+};
 use super::{request_frontend_checkpoint_for_terminals, HiddenTerminalEvictionResult};
 use crate::lock_ext::MutexExt;
 use crate::state::AppState;
+use std::time::Instant;
 use tauri::{AppHandle, State};
+
+/// 대상 하나를 닫은 결과.
+type CloseResults = Vec<(String, Result<(), String>)>;
 
 /// Protect hidden-terminal eviction with target-scoped input admission.
 /// Unrelated terminals remain writable. The backend owns the
@@ -13,7 +21,14 @@ pub async fn checkpoint_and_close_hidden_terminals(
     app: AppHandle,
     state: State<'_, std::sync::Arc<AppState>>,
 ) -> Result<HiddenTerminalEvictionResult, String> {
-    checkpoint_and_close_terminals(terminal_ids, "eviction", None, &app, state.inner()).await
+    checkpoint_and_close_terminals(
+        terminal_ids,
+        eviction_record::REASON_HIDDEN,
+        None,
+        &app,
+        state.inner(),
+    )
+    .await
 }
 
 /// Explicit Restart View uses the same target fence, checkpoint and teardown.
@@ -72,12 +87,53 @@ async fn checkpoint_and_close_terminals(
         });
     }
 
-    let _eviction = state
+    // 여기서부터 guard가 사라질 때까지 다른 동작의 승인이 거절된다. 그 시간과 결과를 남긴다.
+    let mut timeline = EvictionTimeline::start(reason, &live_targets);
+    let result = match state
         .session_checkpoint
-        .begin_eviction_and_drain(state, &live_targets)
-        .await?;
+        .begin_eviction(&live_targets, reason)
+    {
+        Ok(eviction) => {
+            let closes = drain_checkpoint_and_close(
+                &eviction,
+                live_targets,
+                reason,
+                expected_generation,
+                app,
+                state,
+                &mut timeline,
+            )
+            .await;
+            timeline.refused = eviction.refused();
+            closes.map(|closes| settle_closes(requested, closes, state))
+        }
+        Err(error) => Err(error),
+    };
+    eviction_record::record(
+        &state.session_checkpoint.eviction_log,
+        timeline.finish(&result),
+    );
+    result
+}
+
+/// 회수의 세 단계. 지난 단계와 걸린 시간을 `timeline`에 남긴다.
+async fn drain_checkpoint_and_close(
+    eviction: &EvictionGuard<'_>,
+    live_targets: Vec<String>,
+    reason: &'static str,
+    expected_generation: Option<u64>,
+    app: &AppHandle,
+    state: &std::sync::Arc<AppState>,
+    timeline: &mut EvictionTimeline,
+) -> Result<CloseResults, String> {
+    timeline.stage = STAGE_DRAIN;
+    let started = Instant::now();
+    let drained = eviction.drain(state, &live_targets).await;
+    timeline.drain = Some(started.elapsed());
+    drained?;
 
     if let Some(expected) = expected_generation {
+        timeline.stage = STAGE_TARGET;
         let handles = state.pty_handles.lock_or_err()?;
         if live_targets.iter().any(|id| {
             handles
@@ -90,7 +146,10 @@ async fn checkpoint_and_close_terminals(
         }
     }
 
-    request_frontend_checkpoint_for_terminals(
+    timeline.stage = STAGE_CHECKPOINT;
+    eviction.enter(EvictionPhase::Checkpoint);
+    let started = Instant::now();
+    let checkpoint = request_frontend_checkpoint_for_terminals(
         app,
         state,
         reason,
@@ -98,18 +157,32 @@ async fn checkpoint_and_close_terminals(
         Some(live_targets.clone()),
         false,
     )
-    .await?;
+    .await;
+    timeline.checkpoint = Some(started.elapsed());
+    checkpoint?;
 
+    timeline.stage = STAGE_CLOSE;
+    eviction.enter(EvictionPhase::Close);
+    let started = Instant::now();
     let close_state = std::sync::Arc::clone(state);
     let close_app = app.clone();
-    let close_results = tauri::async_runtime::spawn_blocking(move || {
+    let closes = tauri::async_runtime::spawn_blocking(move || {
         run_hidden_close_batch(live_targets, |terminal_id| {
             crate::commands::close_terminal_session_inner(terminal_id, &close_state, &close_app)
         })
     })
     .await
-    .map_err(|error| format!("hidden terminal close worker failed: {error}"))?;
+    .map_err(|error| format!("hidden terminal close worker failed: {error}"));
+    timeline.close = Some(started.elapsed());
+    closes
+}
 
+/// 닫힌 터미널과 남은 터미널을 가른다.
+fn settle_closes(
+    requested: Vec<String>,
+    close_results: CloseResults,
+    state: &AppState,
+) -> HiddenTerminalEvictionResult {
     let mut closed_terminal_ids = Vec::new();
     let mut failed_terminal_ids: Vec<_> = requested
         .into_iter()
@@ -134,16 +207,16 @@ async fn checkpoint_and_close_terminals(
         }
     }
 
-    Ok(HiddenTerminalEvictionResult {
+    HiddenTerminalEvictionResult {
         closed_terminal_ids,
         failed_terminal_ids,
-    })
+    }
 }
 
 pub(super) fn run_hidden_close_batch(
     terminal_ids: Vec<String>,
     close: impl Fn(&str) -> Result<(), String> + Sync,
-) -> Vec<(String, Result<(), String>)> {
+) -> CloseResults {
     std::thread::scope(|scope| {
         let close = &close;
         terminal_ids

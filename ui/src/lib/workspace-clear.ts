@@ -121,5 +121,24 @@ export async function clearWorkspace(
     if (outcome.skipped) result.skipped.push(outcome.skipped);
     if (outcome.failed) result.failed.push(outcome.failed);
   }
+  recordWorkspaceClearOutcome(workspaceId, result);
   return result;
+}
+
+/**
+ * A run that touched nothing, or only part of the workspace, is recorded
+ * whichever surface asked for it (ADR-0414): the desktop shortcut has no
+ * response to inspect, and a Remote or Automation caller's response is gone
+ * once it is shown.
+ */
+function recordWorkspaceClearOutcome(workspaceId: string, result: WorkspaceClearResult): void {
+  const summary = summarizeClearResult(result);
+  if (isNoOpClearResult(result)) {
+    console.warn(`[workspace clear] ${workspaceId}: nothing cleared — ${summary}`);
+  } else if (result.skipped.length > 0 || result.failed.length > 0) {
+    console.warn(`[workspace clear] ${workspaceId}: ${summary}`);
+  }
+  for (const failure of result.failed) {
+    console.warn(`[workspace clear] ${failure.terminalId}: ${failure.error}`);
+  }
 }

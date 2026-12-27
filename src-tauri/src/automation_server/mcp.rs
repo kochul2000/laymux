@@ -28,7 +28,9 @@ use crate::settings::contract::{
     settings_revision,
 };
 
-use super::helpers::{bridge_request, bridge_request_with_cancel};
+use super::helpers::{
+    bridge_request, bridge_request_from, bridge_request_with_cancel, BridgeOrigin,
+};
 use super::mcp_resources::{
     self, bridge_read_failed, new_peer_id, read_result_json, read_result_text, resource_not_found,
     resource_templates, static_resources, PeerId, ResourceUri, SharedSubscriptionRegistry,
@@ -1222,7 +1224,15 @@ impl McpHandler {
         params: Value,
     ) -> Result<Value, CallToolResult> {
         Self::decode_bridge_response(
-            bridge_request(&self.state, category, target, method, params).await,
+            bridge_request_from(
+                &self.state,
+                BridgeOrigin::Mcp,
+                category,
+                target,
+                method,
+                params,
+            )
+            .await,
         )
     }
 
@@ -1247,6 +1257,7 @@ impl McpHandler {
     ) -> Result<CallToolResult, ErrorData> {
         let response = bridge_request_with_cancel(
             &self.state,
+            BridgeOrigin::Mcp,
             "action",
             "panes",
             method,

@@ -17,6 +17,7 @@ mod frontend;
 /// 이 스레드의 사건만 받는 프로덕션 계층으로 실행하고 큐에 들어간 기록을 돌려준다.
 /// `flush`가 하듯 끝에서 남기지 않은 수를 거둔다.
 fn capture(run: impl FnOnce()) -> Vec<Entry> {
+    super::keep_callsites_undecided();
     let (queue, receiver, _dropped) = Queue::for_test(1024);
     let layer = AppLogLayer::new(queue);
     let shared = Arc::clone(&layer.0);
@@ -380,4 +381,20 @@ fn names_the_frontend_reserves_are_ordinary_fields_elsewhere() {
     assert!(!entries[0].lifecycle);
     assert_eq!(entries[0].fields["suppressed"], "3");
     assert_eq!(entries[0].fields["lifecycle"], "true");
+}
+
+/// 구독자가 없는 스레드와 캡처하는 스레드가 함께 지나는 지점.
+fn shared_callsite() {
+    tracing::info!(target: LIFECYCLE, "shared callsite");
+}
+
+#[test]
+fn a_callsite_first_reached_by_a_thread_without_a_subscriber_is_still_captured() {
+    let captured = Captured::start();
+
+    // 병렬로 도는 다른 테스트가 구독자 없이 같은 지점을 먼저 지난다.
+    std::thread::spawn(shared_callsite).join().unwrap();
+    shared_callsite();
+
+    assert_eq!(captured.entries().len(), 1);
 }

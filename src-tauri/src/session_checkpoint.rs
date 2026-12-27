@@ -17,6 +17,7 @@ pub use close::*;
 pub(crate) mod codex_status;
 pub(crate) mod diagnostic;
 mod eviction;
+mod eviction_record;
 mod hints;
 mod mutation;
 pub(crate) use hints::CheckpointHints;
@@ -85,6 +86,8 @@ pub struct SessionCheckpointRuntime {
     finalizing: AtomicBool,
     close_checkpoint_committed: AtomicBool,
     eviction: Mutex<eviction::EvictionAdmission>,
+    /// 회수 시도의 연속 실패. 진단 기록이 되풀이를 한 줄로 줄이는 데 쓴다 (ADR-0414).
+    eviction_log: Mutex<eviction_record::EvictionLog>,
     admission_changed: tokio::sync::Notify,
     pub(crate) pane_creation_stopped: tokio::sync::Notify,
     active_mutations: AtomicUsize,
@@ -110,6 +113,7 @@ impl Default for SessionCheckpointRuntime {
             finalizing: AtomicBool::new(false),
             close_checkpoint_committed: AtomicBool::new(false),
             eviction: Mutex::new(eviction::EvictionAdmission::default()),
+            eviction_log: Mutex::new(eviction_record::EvictionLog::default()),
             admission_changed: tokio::sync::Notify::new(),
             pane_creation_stopped: tokio::sync::Notify::new(),
             active_mutations: AtomicUsize::new(0),
@@ -154,11 +158,13 @@ impl SessionCheckpointRuntime {
 
     fn check_mutation_admission(&self) -> Result<(), AppError> {
         if self.is_finalizing() {
-            Err(AppError::SessionFinalizing)
-        } else if !self.eviction.lock_or_err()?.targets.is_empty() {
-            Err(AppError::HiddenTerminalEviction)
-        } else {
+            return Err(AppError::SessionFinalizing);
+        }
+        let mut admission = self.eviction.lock_or_err()?;
+        if admission.targets.is_empty() {
             Ok(())
+        } else {
+            Err(admission.refuse())
         }
     }
 

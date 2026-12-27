@@ -150,6 +150,7 @@ pub(crate) struct Captured {
 #[cfg(test)]
 impl Captured {
     pub(crate) fn start() -> Self {
+        keep_callsites_undecided();
         let (queue, receiver, _dropped) = writer::Queue::for_test(256);
         let layer = AppLogLayer::new(queue).with_filter(policy());
         let subscriber = tracing_subscriber::registry().with(layer);
@@ -168,6 +169,45 @@ impl Captured {
             })
             .collect()
     }
+}
+
+/// 병렬로 도는 테스트에서 스레드의 구독자가 사건을 놓치지 않게 한다.
+///
+/// tracing은 호출 지점마다 받는 구독자가 있는지를 프로세스에 하나만 기억한다. 살아 있는
+/// 구독자가 하나뿐이면 그 지점을 처음 지난 스레드의 구독자만 보고 정한다. 구독자 없이 도는
+/// 다른 테스트가 같은 지점을 먼저 지나면 "없다"가 남고, 캡처하는 테스트는 그 지점의 사건을
+/// 받지 못한다. 답을 미루는 구독자를 살려 두면 사건마다 그 스레드의 구독자에게 묻는다.
+/// 하나뿐일 때의 지름길을 타지 않도록 둘을 둔다.
+#[cfg(test)]
+pub(crate) fn keep_callsites_undecided() {
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::subscriber::Interest;
+
+    struct Undecided;
+    impl Subscriber for Undecided {
+        fn register_callsite(&self, _: &'static Metadata<'static>) -> Interest {
+            Interest::sometimes()
+        }
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            false
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, _: &Event<'_>) {}
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    static KEPT: OnceLock<[tracing::Dispatch; 2]> = OnceLock::new();
+    KEPT.get_or_init(|| {
+        [
+            tracing::Dispatch::new(Undecided),
+            tracing::Dispatch::new(Undecided),
+        ]
+    });
 }
 
 /// 프로세스 종료 경로의 시작.

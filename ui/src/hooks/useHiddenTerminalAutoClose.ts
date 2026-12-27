@@ -33,10 +33,19 @@ export function useHiddenTerminalAutoClose() {
   // so it survives re-renders without itself triggering renders.
   const hiddenSinceRef = useRef<Map<string, number>>(new Map());
   const pendingEvictionsRef = useRef<Set<string>>(new Set());
+  // 마지막으로 남긴 실패. 실패한 회수는 틱마다 다시 시도되고, 호스트가 시도마다 단계와
+  // 걸린 시간을 남긴다(ADR-0414). 여기서는 같은 실패의 되풀이를 한 번만 남긴다.
+  const recordedFailureRef = useRef<string | null>(null);
 
   useEffect(() => {
     const eligibility = claimHiddenEvictionEligibility();
     const pendingEvictions = pendingEvictionsRef.current;
+    const recordFailure = (message: string, detail: unknown) => {
+      const failure = `${message} ${String(detail)}`;
+      if (recordedFailureRef.current === failure) return;
+      recordedFailureRef.current = failure;
+      console.warn(message, detail);
+    };
     let cancelled = false;
     const evaluate = () => {
       if (cancelled) return;
@@ -106,10 +115,12 @@ export function useHiddenTerminalAutoClose() {
       void checkpointAndCloseHiddenTerminals(candidates.map(toTerminalId))
         .then(({ closedTerminalIds, failedTerminalIds }) => {
           if (failedTerminalIds.length > 0) {
-            console.warn(
+            recordFailure(
               "[hidden-auto-close] Backend kept terminals whose eviction could not complete:",
               failedTerminalIds,
             );
+          } else {
+            recordedFailureRef.current = null;
           }
           const latestUi = useUiStore.getState();
           const closedPaneIds = new Set(closedTerminalIds.map(toPaneId));
@@ -127,7 +138,7 @@ export function useHiddenTerminalAutoClose() {
           latestUi.setEvictedPaneIds(next);
         })
         .catch((error) => {
-          console.warn("[hidden-auto-close] Session checkpoint failed; eviction deferred:", error);
+          recordFailure("[hidden-auto-close] Session checkpoint failed; eviction deferred:", error);
         })
         .finally(() => {
           candidates.forEach((paneId) => pendingEvictions.delete(paneId));

@@ -3,6 +3,7 @@ import { getHandler, isRegisteredInteractiveApp } from "./activity-handler";
 import { prepareAgentClear } from "./agent-clear-composer";
 import { agentClearInput, beginAgentClear } from "./agent-clear-input-api";
 import { isTaskObservedAgent, terminalTaskPolicy } from "./terminal-task";
+import { recordPaneClearOutcome } from "./pane-clear-record";
 import { resolvePaneCwd, type CwdBearingPane } from "./pane-cwd";
 import { toPaneId, toTerminalId } from "./pane-ids";
 import { captureInputHistoryScope, clearTerminalInputHistory } from "./terminal-input-history";
@@ -171,24 +172,6 @@ export interface PaneClearResult {
   failed: { terminalId: string; error: string }[];
 }
 
-export function isNoOpPaneClearResult(result: PaneClearResult): boolean {
-  return (
-    result.cleared.length === 0 && result.interrupted.length === 0 && result.restarted.length === 0
-  );
-}
-
-export function summarizePaneClearResult(result: PaneClearResult): string {
-  const parts = [`cleared ${result.cleared.length}`];
-  if (result.interrupted.length > 0) parts.push(`interrupted ${result.interrupted.length}`);
-  if (result.restarted.length > 0) parts.push(`restarted ${result.restarted.length}`);
-  if (result.skipped.length > 0) {
-    const reasons = new Set(result.skipped.map((entry) => entry.reason));
-    parts.push(`skipped ${result.skipped.length} (${[...reasons].join(", ")})`);
-  }
-  if (result.failed.length > 0) parts.push(`failed ${result.failed.length}`);
-  return parts.join(", ");
-}
-
 export interface RunPaneClearActionDeps {
   action: PaneClearAction;
   config: ResolvedPaneClear;
@@ -280,6 +263,19 @@ export async function clearPane(
   const terminalId = toTerminalId(paneId);
   const deadlineAt =
     options.hardDeadlineMs === undefined ? undefined : Date.now() + options.hardDeadlineMs;
+  // 건너뛰거나 실패한 클리어는 판정이 읽은 상태와 함께 남긴다 (ADR-0414).
+  const recorded = (result: PaneClearResult, judged: TerminalInstance | undefined) => {
+    recordPaneClearOutcome({
+      paneId,
+      skipped: result.skipped,
+      failed: result.failed,
+      judged,
+      current: useTerminalStore.getState().instances.find((i) => i.id === terminalId),
+      busyPolicy: config.busyPolicy,
+      remote: remoteLeaseId !== undefined,
+    });
+    return result;
+  };
   let instance = useTerminalStore
     .getState()
     .instances.find((candidate) => candidate.id === terminalId);
@@ -348,20 +344,24 @@ export async function clearPane(
         .getState()
         .instances.find((candidate) => candidate.id === terminalId);
     } else {
-      return {
-        cleared: [],
-        interrupted: [],
-        restarted: [],
-        skipped: [{ terminalId, reason: "notReady" }],
-        failed: [],
-      };
+      return recorded(
+        {
+          cleared: [],
+          interrupted: [],
+          restarted: [],
+          skipped: [{ terminalId, reason: "notReady" }],
+          failed: [],
+        },
+        instance,
+      );
     }
   }
   const action: PaneClearAction = instance
     ? planTerminalClear(instance, config)
     : { paneId, terminalId, kind: "skip", reason: "notReady" };
+  const judged = instance;
 
-  return runPaneClearAction({
+  const result = await runPaneClearAction({
     action,
     config,
     submit: async (id, text) => {
@@ -439,4 +439,5 @@ export async function clearPane(
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     deadlineAt,
   });
+  return recorded(result, judged);
 }

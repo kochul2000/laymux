@@ -403,6 +403,20 @@ pub const APP_LOG_INPUT_ECHO_TARGET: &str = "laymux::input_echo";
 /// 지연 기록의 한 값이 가질 수 있는 상한. 프론트가 잘못된 값을 보내도 줄이 커지지 않는다.
 pub const INPUT_ECHO_MAX_MS: f64 = 3_600_000.0;
 pub const INPUT_ECHO_TERMINAL_ID_MAX_CHARS: usize = 64;
+/// `tracing` 대상. 숨김 회수와 다시 시작의 시도 (ADR-0414).
+pub const APP_LOG_EVICTION_TARGET: &str = "laymux::eviction";
+/// `tracing` 대상. 실행되지 못한 브리지 동작 (ADR-0414). 요청을 보낸 표면마다 대상이 달라
+/// 한 표면의 되풀이되는 실패가 다른 표면의 줄을 호출 지점 한도로 밀어내지 못한다.
+pub const APP_LOG_ACTION_TARGET_AUTOMATION: &str = "laymux::action::automation";
+pub const APP_LOG_ACTION_TARGET_MCP: &str = "laymux::action::mcp";
+pub const APP_LOG_ACTION_TARGET_REMOTE: &str = "laymux::action::remote";
+/// 같은 단계에서 되풀이되는 숨김 회수 실패를 한 줄로 줄이는 구간. 실패한 회수는 몇 초마다 다시 온다.
+pub const EVICTION_LOG_REPEAT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+/// 동작·회수 기록에 싣는 사유 문구와 식별자의 상한.
+pub const DIAGNOSTIC_REASON_MAX_CHARS: usize = 300;
+pub const DIAGNOSTIC_ID_MAX_CHARS: usize = 64;
+/// 회수 기록 한 줄에 싣는 대상 터미널 수. 넘는 수는 개수로 남긴다.
+pub const EVICTION_LOG_MAX_TERMINALS: usize = 8;
 /// `tracing` 대상. 터미널 바이트 미리보기를 싣는 추적은 파일에 남기지 않는다.
 pub const PTY_TRACE_TARGET: &str = "pty_trace";
 /// 기록과 묶음 요약에 쓰는 빌드 종류.
