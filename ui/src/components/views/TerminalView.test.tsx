@@ -619,6 +619,39 @@ const mockCreateTerminalSession = vi.fn().mockResolvedValue({
   },
 });
 const mockWriteToTerminal = vi.fn().mockResolvedValue(undefined);
+const mockInputEchoBegin = vi.fn<(...args: unknown[]) => number | undefined>();
+const mockInputEchoCancel = vi.fn();
+const mockInputEchoNoticed = vi.fn();
+const mockInputEchoEnqueued = vi.fn();
+const mockInputEchoParsed = vi.fn();
+const mockInputEchoWrote = vi.fn();
+const mockInputEchoForget = vi.fn();
+const inputEchoListeners = new Map<string, (...args: unknown[]) => void>();
+// 측정기는 제 테스트가 따로 있다. 여기서는 터미널이 어느 지점에서 무엇을 알리는지만 본다.
+vi.mock("@/lib/terminal-input-echo", () => ({
+  terminalInputEcho: {
+    begin: (...args: unknown[]) => mockInputEchoBegin(...args),
+    cancel: (...args: unknown[]) => mockInputEchoCancel(...args),
+    noticed: (...args: unknown[]) => mockInputEchoNoticed(...args),
+    enqueued: (
+      terminalId: string,
+      seqStart: number,
+      seqEnd: number,
+      queuedBytes: number,
+      onParsed: (() => void) | undefined,
+    ) => {
+      mockInputEchoEnqueued(terminalId, seqStart, seqEnd, queuedBytes, onParsed !== undefined);
+      if (!onParsed) return onParsed;
+      // 표본은 돌려준 콜백이 불릴 때 끝난다. 뷰가 원래 콜백 대신 이것을 써야 한다.
+      return () => {
+        mockInputEchoParsed(terminalId);
+        onParsed();
+      };
+    },
+    wrote: (...args: unknown[]) => mockInputEchoWrote(...args),
+    forget: (...args: unknown[]) => mockInputEchoForget(...args),
+  },
+}));
 const mockWriteTerminalBinaryInput = vi.fn().mockResolvedValue(undefined);
 const mockWriteTerminalBootstrapProtocolReply = vi.fn().mockResolvedValue(false);
 const mockWriteTerminalProtocolReply = vi.fn().mockResolvedValue(undefined);
@@ -747,8 +780,14 @@ vi.mock("@/lib/tauri-api", () => ({
     queueMicrotask(exposeRegisteredListenerAfterAttach);
     return Promise.resolve(vi.fn());
   },
-  onTerminalOutputV3: (terminalId: string, callback: (payload: unknown) => void) => {
+  onTerminalOutputV3: (
+    terminalId: string,
+    callback: (payload: unknown) => void,
+    _onInvalid?: unknown,
+    onInputEcho?: (...args: unknown[]) => void,
+  ) => {
     void mockOnTerminalOutputV3(terminalId, callback);
+    if (onInputEcho) inputEchoListeners.set(terminalId, onInputEcho);
     return Promise.resolve(vi.fn());
   },
   onTerminalOutputFailStopped: (...args: unknown[]) => mockOnTerminalOutputFailStopped(...args),
@@ -4968,6 +5007,64 @@ describe("TerminalView", () => {
     expect(
       useTerminalStore.getState().instances.find((i) => i.id === terminalId)?.task,
     ).toBeUndefined();
+  });
+
+  it("sends the echo sample of a human input with its write", async () => {
+    const terminalId = "t-input-echo-probe";
+    mockInputEchoBegin.mockReturnValueOnce(7);
+    render(<TerminalView instanceId={terminalId} profile="PowerShell" syncGroup="" />);
+    await waitForLocalTerminalControl();
+
+    act(() => createdTerminals.at(-1)!.emitCoreData("a", true));
+    act(() => createdTerminals.at(-1)!.emitCoreData("b", true));
+
+    expect(mockInputEchoBegin).toHaveBeenNthCalledWith(1, terminalId, "a", undefined);
+    expect(mockWriteToTerminal).toHaveBeenNthCalledWith(1, terminalId, "a", 7);
+    expect(mockWriteToTerminal).toHaveBeenNthCalledWith(2, terminalId, "b");
+    expect(mockInputEchoCancel).not.toHaveBeenCalled();
+  });
+
+  it("times a human input from the key event that is being handled", async () => {
+    const terminalId = "t-input-echo-key-time";
+    render(<TerminalView instanceId={terminalId} profile="PowerShell" syncGroup="" />);
+    await waitForLocalTerminalControl();
+    const terminal = createdTerminals.at(-1)!;
+    const helper = document.createElement("textarea");
+    screen.getByTestId(`terminal-view-${terminalId}`).appendChild(helper);
+    helper.addEventListener("keypress", () => terminal.emitCoreData("a", true));
+    const pressed = new KeyboardEvent("keypress", { key: "a", bubbles: true });
+
+    act(() => void helper.dispatchEvent(pressed));
+    // IME 확정처럼 이벤트의 처리가 끝난 뒤에 나온 입력이다.
+    act(() => terminal.emitCoreData("한", true));
+
+    expect(mockInputEchoBegin).toHaveBeenNthCalledWith(1, terminalId, "a", pressed.timeStamp);
+    expect(mockInputEchoBegin).toHaveBeenNthCalledWith(2, terminalId, "한", undefined);
+  });
+
+  it("drops the echo sample of a human input that could not be written", async () => {
+    const terminalId = "t-input-echo-write-failed";
+    mockInputEchoBegin.mockReturnValueOnce(9);
+    mockWriteToTerminal.mockRejectedValueOnce(new Error("IPC response lost"));
+    render(<TerminalView instanceId={terminalId} profile="PowerShell" syncGroup="" />);
+    await waitForLocalTerminalControl();
+
+    act(() => createdTerminals.at(-1)!.emitCoreData("x", true));
+
+    await vi.waitFor(() => expect(mockInputEchoCancel).toHaveBeenCalledWith(terminalId, 9));
+  });
+
+  it("drops the echo sample of a terminal view that is torn down", async () => {
+    const terminalId = "t-input-echo-unmount";
+    const { unmount } = render(
+      <TerminalView instanceId={terminalId} profile="PowerShell" syncGroup="" />,
+    );
+    await waitForLocalTerminalControl();
+    expect(mockInputEchoForget).not.toHaveBeenCalledWith(terminalId);
+
+    unmount();
+
+    expect(mockInputEchoForget).toHaveBeenCalledWith(terminalId);
   });
 
   it("coalesces rejected human onData alerts while counting every exactly-once attempt", async () => {
@@ -12689,6 +12786,44 @@ describe("TerminalView desktop input composer", () => {
       expect(readGeneration).not.toHaveBeenCalled();
     },
   );
+
+  it("reports where the envelope that carried an input's echo waited", async () => {
+    const terminalId = "t-output-v3-input-echo";
+    mockAttachTerminalOutput.mockResolvedValueOnce(v3Attachment());
+    render(<TerminalView instanceId={terminalId} profile="PowerShell" syncGroup="" />);
+    await waitForTerminalInputReady();
+    const emitV3 = mockOnTerminalOutputV3.mock.calls.find(([id]) => id === terminalId)?.[1] as (
+      payload: unknown,
+    ) => void;
+    const mark = { probe: 3, startedAtMs: 10, writtenMs: 1, outputMs: 2, emittedMs: 3 };
+
+    act(() => inputEchoListeners.get(terminalId)?.(mark, 0, 2));
+    expect(mockInputEchoNoticed).toHaveBeenCalledWith(terminalId, mark, 0, 2);
+    expect(mockInputEchoEnqueued).not.toHaveBeenCalled();
+
+    act(() => emitV3(v3Envelope(1, 0, "ab")));
+
+    await vi.waitFor(() =>
+      expect(mockInputEchoWrote).toHaveBeenCalledWith(terminalId, expect.any(Number)),
+    );
+    expect(mockInputEchoEnqueued).toHaveBeenCalledWith(terminalId, 0, 2, expect.any(Number), true);
+    expect(mockInputEchoEnqueued.mock.invocationCallOrder[0]).toBeLessThan(
+      mockInputEchoWrote.mock.invocationCallOrder.at(-1)!,
+    );
+    // 파싱이 끝나면 측정기가 돌려준 콜백이 불리고, 그 안의 원래 콜백이 ACK를 보낸다.
+    await vi.waitFor(() => expect(mockInputEchoParsed).toHaveBeenCalledWith(terminalId));
+    expect(mockInputEchoWrote.mock.invocationCallOrder[0]).toBeLessThan(
+      mockInputEchoParsed.mock.invocationCallOrder[0],
+    );
+    await vi.waitFor(() =>
+      expect(mockAcknowledgeTerminalOutput).toHaveBeenCalledWith(
+        terminalId,
+        7,
+        expect.any(String),
+        2,
+      ),
+    );
+  });
 
   it("pulls one exact missing v3 envelope before admitting its observed successor", async () => {
     const terminalId = "t-output-v3-exact-repair";

@@ -37,6 +37,8 @@ pub(super) struct DeliveryState {
     pub(super) last_receipt: Option<ReceiptRecord>,
     pub(super) last_hold: Option<HoldRecord>,
     pub(super) last_close: Option<CloseRecord>,
+    /// 사람 입력 뒤의 첫 출력을 기다리는 표본 (ADR-0413).
+    pub(super) input_echo: Option<super::input_echo::InputEchoProbe>,
 }
 
 pub(super) struct DeliveryInner {
@@ -167,6 +169,8 @@ impl DesktopOutputDelivery {
         state.last_receipt = None;
         state.last_hold = None;
         state.last_close = None;
+        // 새 화면은 스냅샷에서 시작한다. 앞선 화면이 건 표본의 출력은 봉투로 가지 않는다.
+        state.input_echo = None;
         let next = state
             .next_envelope_id
             .checked_add(1)
@@ -219,9 +223,22 @@ impl DesktopOutputDelivery {
         }
     }
 
+    /// Enqueue bytes the producer has just read.
+    #[cfg(test)]
     pub fn enqueue(
         &self,
         delta: TerminalOutputDelta,
+    ) -> Result<TerminalOutputDeliveryAdmission, String> {
+        self.enqueue_read_at(delta, Instant::now())
+    }
+
+    /// `read_at` is when the producer took these bytes from the PTY, before it
+    /// waited for credit and admission. Only the input echo probe reads it
+    /// (ADR-0413).
+    pub fn enqueue_read_at(
+        &self,
+        delta: TerminalOutputDelta,
+        read_at: Instant,
     ) -> Result<TerminalOutputDeliveryAdmission, String> {
         if delta.generation != self.inner.generation {
             return Err("invalid terminal output delivery generation".into());
@@ -256,7 +273,11 @@ impl DesktopOutputDelivery {
                             Some(Instant::now() + self.inner.continuation_timeout);
                     }
                 }
+                let seq_end = delta.seq_end;
                 state.pending.push_back((delta, Instant::now()));
+                if let Some(probe) = state.input_echo.as_mut() {
+                    probe.read(seq_end, read_at);
+                }
                 self.inner.changed.notify_all();
             }
         }

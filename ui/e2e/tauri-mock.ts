@@ -254,6 +254,7 @@ export const TAURI_MOCK_SCRIPT = `
         case 'set_terminal_cwd_receive':
         case 'update_terminal_sync_group':
         case 'record_frontend_log':
+        case 'record_terminal_input_echo':
           return Promise.resolve(null);
 
         case 'export_diagnostics':

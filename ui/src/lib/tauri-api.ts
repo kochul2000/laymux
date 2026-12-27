@@ -8,8 +8,10 @@ import { forgetTerminalInputDeliveryCounters } from "./terminal-input-delivery-m
 import type { TerminalOutputEnvelopePayload } from "./terminal-output-envelope";
 import {
   TerminalOutputBinaryReceiver,
+  inputEchoOf,
   type TerminalOutputBinaryNotice,
 } from "./terminal-output-binary";
+import { terminalInputEcho, type TerminalInputEchoMark } from "./terminal-input-echo";
 import type { SyncCwdConfig, SyncCwdDefaults } from "./sync-cwd-config";
 import type { TerminalActivityInfo } from "@/stores/terminal-store";
 import type { InitialExecutionHost } from "./terminal-execution-host";
@@ -103,8 +105,15 @@ export async function createTerminalSession(
   );
 }
 
-export async function writeToTerminal(id: string, data: string): Promise<void> {
-  return invoke("write_to_terminal", { id, data });
+/**
+ * `echoProbe`는 이 입력 뒤의 첫 출력까지를 재려는 표본의 번호다 (ADR-0413).
+ * 호스트가 그 출력을 실은 봉투의 알림에 같은 번호를 붙여 돌려준다.
+ */
+export async function writeToTerminal(id: string, data: string, echoProbe?: number): Promise<void> {
+  return invoke(
+    "write_to_terminal",
+    echoProbe === undefined ? { id, data } : { id, data, echoProbe },
+  );
 }
 
 /** Rebuild output only; never starts or resumes a child process. */
@@ -418,6 +427,7 @@ export async function closeTerminalSession(id: string): Promise<void> {
   // perspective. Fence its diagnostics before the serialized backend close
   // starts so a prior IPC completion cannot settle into a retired/reused id.
   forgetTerminalInputDeliveryCounters(id);
+  terminalInputEcho.forget(id);
   return enqueueTerminalLifecycle(id, async () => {
     try {
       await invoke<void>("close_terminal_session", { id });
@@ -1565,8 +1575,13 @@ export interface ExportedDiagnostics {
   files: number;
 }
 
-/** 진단 파일들을 한 묶음으로 만든다 (ADR-0412). 대상과 위치는 Rust가 정한다. */
+/**
+ * 진단 파일들을 한 묶음으로 만든다 (ADR-0412). 대상과 위치는 Rust가 정한다.
+ *
+ * 아직 남기지 않은 입력 지연의 분포를 먼저 남겨 묶음에 들게 한다 (ADR-0413).
+ */
 export async function exportDiagnostics(): Promise<ExportedDiagnostics> {
+  await terminalInputEcho.flush();
   return invoke("export_diagnostics");
 }
 
@@ -1711,11 +1726,16 @@ export function onTerminalOutputV2(
   });
 }
 
-/** Listen for bounded v3 terminal output envelopes without copying their payload. */
+/**
+ * Listen for bounded v3 terminal output envelopes without copying their payload.
+ *
+ * `onInputEcho`는 알림이 닿은 그 자리에서 불린다. 봉투를 읽어 오기 전이다 (ADR-0413).
+ */
 export async function onTerminalOutputV3(
   terminalId: string,
   callback: (envelope: TerminalOutputEnvelopePayload) => void,
   onInvalid: (error: Error) => void = (error) => console.error(error),
+  onInputEcho?: (echo: TerminalInputEchoMark, seqStart: number, seqEnd: number) => void,
 ): Promise<UnlistenFn> {
   const receiver = new TerminalOutputBinaryReceiver(
     (notice) =>
@@ -1734,7 +1754,12 @@ export async function onTerminalOutputV3(
   try {
     const unlisten = await listen<TerminalOutputEnvelopePayload | TerminalOutputBinaryNotice>(
       `terminal-output-v3-${terminalId}`,
-      (event) => receiver.accept(event.payload),
+      (event) => {
+        // 읽기를 먼저 건다. 재는 일이 출력의 전달을 막지 않는다.
+        receiver.accept(event.payload);
+        const echo = inputEchoOf(event.payload);
+        if (echo && onInputEcho) onInputEcho(echo, event.payload.seqStart, event.payload.seqEnd);
+      },
     );
     return () => {
       receiver.dispose();

@@ -6,6 +6,7 @@ import {
   allTerminalOutputV3Diagnostics,
 } from "./terminal-output-v3-diagnostics";
 import { allTerminalInputDeliveryCounters } from "./terminal-input-delivery-metrics";
+import { terminalInputEcho } from "./terminal-input-echo";
 
 /**
  * Out-of-band frontend responsiveness probe (issue #606).
@@ -94,6 +95,8 @@ export interface FrontendHealthReport {
   bridge: FrontendBridgeCounters;
   pipeline: Record<string, unknown>;
   inputDelivery: Record<string, unknown>;
+  /** 사람 입력 뒤 첫 출력이 그려지기까지의 지연 (ADR-0413). */
+  inputEcho: ReturnType<typeof terminalInputEcho.summary>;
   terminalOutputV3: ReturnType<typeof allTerminalOutputV3Diagnostics>;
   /** Recent hold/close controls per terminal; identity and sequence only. */
   terminalOutputV3ControlTrace: ReturnType<typeof allTerminalOutputV3ControlTrace>;
@@ -143,6 +146,7 @@ export function startFrontendHealthReporter(): () => void {
         bridge: frontendBridgeCounters(),
         pipeline: allTerminalOutputPipelineCounters(),
         inputDelivery: allTerminalInputDeliveryCounters(),
+        inputEcho: terminalInputEcho.summary(),
         terminalOutputV3: allTerminalOutputV3Diagnostics(),
         terminalOutputV3ControlTrace: allTerminalOutputV3ControlTrace(),
       }).catch(() => {

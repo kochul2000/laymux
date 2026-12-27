@@ -346,6 +346,9 @@ fn build_next(
             .ok_or_else(|| "terminal output pending queue changed during build".to_string())?;
         bytes += queued.0.data.len();
         state.pending_bytes -= queued.0.data.len();
+        if let Some(probe) = state.input_echo.as_mut() {
+            probe.queued(queued.0.seq_end);
+        }
         deltas.push(queued.0);
     }
     let envelope_id = state
@@ -363,6 +366,9 @@ fn build_next(
     }
     state.next_envelope_id = envelope_id;
     let created_at = Instant::now();
+    if let Some(probe) = state.input_echo.as_mut() {
+        probe.built(envelope_id, created_at);
+    }
     let direct_event_grace =
         Duration::from_millis(crate::constants::TERMINAL_OUTPUT_ENVELOPE_DIRECT_EVENT_GRACE_MAX_MS)
             .min(receipt_timeout / 2);

@@ -398,6 +398,11 @@ pub const LIFECYCLE_LOG_MAX_BYTES: u64 = 256 * 1024;
 pub const APP_LOG_LIFECYCLE_TARGET: &str = "lifecycle";
 /// `tracing` 대상. WebView가 보낸 기록.
 pub const APP_LOG_FRONTEND_TARGET: &str = "frontend";
+/// `tracing` 대상. 사람 입력 뒤 첫 출력까지의 지연 (ADR-0413).
+pub const APP_LOG_INPUT_ECHO_TARGET: &str = "laymux::input_echo";
+/// 지연 기록의 한 값이 가질 수 있는 상한. 프론트가 잘못된 값을 보내도 줄이 커지지 않는다.
+pub const INPUT_ECHO_MAX_MS: f64 = 3_600_000.0;
+pub const INPUT_ECHO_TERMINAL_ID_MAX_CHARS: usize = 64;
 /// `tracing` 대상. 터미널 바이트 미리보기를 싣는 추적은 파일에 남기지 않는다.
 pub const PTY_TRACE_TARGET: &str = "pty_trace";
 /// 기록과 묶음 요약에 쓰는 빌드 종류.

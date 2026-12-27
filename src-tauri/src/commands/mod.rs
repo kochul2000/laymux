@@ -222,7 +222,11 @@ mod main_thread_io {
         ),
         (
             include_str!("diagnostics.rs"),
-            &["record_frontend_log", "export_diagnostics"],
+            &[
+                "record_frontend_log",
+                "record_terminal_input_echo",
+                "export_diagnostics",
+            ],
         ),
         (include_str!("wsl_client.rs"), &["get_legacy_wsl_notice"]),
         (

@@ -1,4 +1,5 @@
 import type { TerminalOutputEnvelopePayload } from "./terminal-output-envelope";
+import type { TerminalInputEchoMark } from "./terminal-input-echo";
 
 export interface TerminalOutputBinaryNotice {
   transport: "binary";
@@ -9,6 +10,8 @@ export interface TerminalOutputBinaryNotice {
   grantId: string | null;
   seqStart: number;
   seqEnd: number;
+  /** 이 봉투가 사람 입력 뒤의 첫 출력을 실었을 때 호스트가 붙인다 (ADR-0413). */
+  echo?: TerminalInputEchoMark;
 }
 
 const MAX_PACKET_BYTES = 1024 * 1024;
@@ -42,6 +45,13 @@ function isNotice(value: unknown): value is TerminalOutputBinaryNotice {
   return (
     !!value && typeof value === "object" && "transport" in value && value.transport === "binary"
   );
+}
+
+/** 알림에 붙어 온 입력 표본. 봉투를 통째로 실은 이벤트에는 없다. */
+export function inputEchoOf(
+  payload: TerminalOutputEnvelopePayload | TerminalOutputBinaryNotice,
+): TerminalInputEchoMark | undefined {
+  return isNotice(payload) ? payload.echo : undefined;
 }
 
 /** Notifications are hints; immutable bytes remain in the bounded Rust slot. */
