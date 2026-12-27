@@ -51,9 +51,10 @@ pub(crate) struct EvictionInProgress {
 }
 
 impl EvictionAdmission {
-    /// 회수 때문에 승인을 거절하고 그 수를 센다.
-    pub(super) fn refuse(&mut self) -> AppError {
-        if let Some(run) = self.run.as_mut() {
+    /// 회수 때문에 승인을 거절한다. 통과할 때까지 되묻는 요청은 처음 거절될 때만 세도록
+    /// 그 뒤로는 `count`를 거짓으로 넘긴다.
+    pub(super) fn refuse(&mut self, count: bool) -> AppError {
+        if let Some(run) = self.run.as_mut().filter(|_| count) {
             run.refused = run.refused.saturating_add(1);
         }
         AppError::HiddenTerminalEviction
@@ -90,25 +91,23 @@ impl Drop for EvictionGuard<'_> {
 }
 
 impl EvictionGuard<'_> {
-    /// 회수가 다음 단계로 넘어갔다.
+    /// 회수가 다음 단계로 넘어갔다. 단계는 진단 기록만 읽는다.
     pub(super) fn enter(&self, phase: EvictionPhase) {
-        let mut admission = self
-            .runtime
-            .eviction
-            .lock_or_recover_for_discard("advancing hidden eviction");
-        if let Some(run) = admission.run.as_mut() {
-            run.phase = phase;
+        if let Ok(mut admission) = self.runtime.eviction.lock_or_err() {
+            if let Some(run) = admission.run.as_mut() {
+                run.phase = phase;
+            }
         }
     }
 
-    /// 이 회수가 지금까지 거절한 승인 수.
+    /// 이 회수가 지금까지 거절한 승인 수. 읽지 못하면 0이고 기록에 실리지 않는다.
     pub(super) fn refused(&self) -> u32 {
         self.runtime
             .eviction
-            .lock_or_recover_for_discard("reading hidden eviction refusals")
-            .run
-            .as_ref()
-            .map_or(0, |run| run.refused)
+            .lock_or_err()
+            .ok()
+            .and_then(|admission| admission.run.as_ref().map(|run| run.refused))
+            .unwrap_or(0)
     }
 
     /// 대상의 입력과 이미 승인된 변경이 끝나기를 기다린다.
@@ -167,7 +166,6 @@ impl SessionCheckpointRuntime {
         self.admit_terminal_mutations(ids, true)
     }
 
-    /// `count`가 거짓이면 이미 거절로 센 요청이 되묻는 것이다.
     fn admit_terminal_mutations<'a>(
         &self,
         ids: impl Iterator<Item = &'a str> + Clone,
@@ -178,11 +176,7 @@ impl SessionCheckpointRuntime {
             return Err(AppError::SessionFinalizing);
         }
         if ids.clone().any(|id| admission.targets.contains(id)) {
-            return Err(if count {
-                admission.refuse()
-            } else {
-                AppError::HiddenTerminalEviction
-            });
+            return Err(admission.refuse(count));
         }
         for id in ids {
             *admission.active.entry(id.to_owned()).or_default() += 1;
@@ -212,16 +206,16 @@ impl SessionCheckpointRuntime {
         // 통과할 때까지 되묻는다. 회수가 돌려보낸 요청으로는 한 번만 센다.
         let mut count = true;
         loop {
-            if self
-                .admit_terminal_mutations(std::iter::once(terminal_id), count)
-                .is_ok()
-            {
-                return TerminalMutationPermit {
-                    runtime: self,
-                    terminal_id: terminal_id.to_owned(),
-                };
+            match self.admit_terminal_mutations(std::iter::once(terminal_id), count) {
+                Ok(()) => {
+                    return TerminalMutationPermit {
+                        runtime: self,
+                        terminal_id: terminal_id.to_owned(),
+                    };
+                }
+                Err(AppError::HiddenTerminalEviction) => count = false,
+                Err(_) => {}
             }
-            count = false;
             tokio::time::sleep(FINALIZATION_DRAIN_POLL).await;
         }
     }
@@ -265,7 +259,11 @@ impl SessionCheckpointRuntime {
             }
         };
         // 두 락을 함께 잡지 않는다.
-        in_progress.failures = self.eviction_log.lock_or_err().ok()?.failures();
+        in_progress.failures = self
+            .eviction_log
+            .lock_or_err()
+            .ok()?
+            .failures(Instant::now());
         Some(in_progress)
     }
 }

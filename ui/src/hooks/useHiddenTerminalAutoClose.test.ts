@@ -170,6 +170,95 @@ describe("useHiddenTerminalAutoClose", () => {
     warning.mockRestore();
   });
 
+  it("treats eviction failures that differ only in their numbers as one failure", async () => {
+    // 시간 초과의 사유는 시도마다 걸린 초가 다르다.
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let attempt = 0;
+    vi.mocked(checkpointAndCloseHiddenTerminals).mockImplementation(() => {
+      attempt += 1;
+      return Promise.reject(
+        new Error(
+          `frontend session checkpoint timed out after 15s (unanswered: attribution ${attempt}s)`,
+        ),
+      );
+    });
+    useSettingsStore.getState().setWorkspaceSelector({ hiddenAutoCloseSeconds: 600 });
+    useUiStore.getState().toggleWorkspaceHidden("wsB");
+    const { unmount } = renderHook(() => useHiddenTerminalAutoClose());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(630_000);
+    });
+    expect(attempt).toBeGreaterThan(3);
+    expect(warning).toHaveBeenCalledTimes(1);
+    unmount();
+    warning.mockRestore();
+  });
+
+  it("folds eviction failures that take turns", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let attempt = 0;
+    vi.mocked(checkpointAndCloseHiddenTerminals).mockImplementation(() => {
+      attempt += 1;
+      return Promise.reject(
+        new Error(attempt % 2 ? "frontend session checkpoint timed out" : "not conclusive"),
+      );
+    });
+    useSettingsStore.getState().setWorkspaceSelector({ hiddenAutoCloseSeconds: 600 });
+    useUiStore.getState().toggleWorkspaceHidden("wsB");
+    const { unmount } = renderHook(() => useHiddenTerminalAutoClose());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(630_000);
+    });
+    expect(attempt).toBeGreaterThan(4);
+    expect(warning).toHaveBeenCalledTimes(2);
+    unmount();
+    warning.mockRestore();
+  });
+
+  it("records a failure that keeps repeating once per five minutes", async () => {
+    // 호스트가 줄을 남기지 않는 실패도 있다. 몇 시간 뒤에도 이어지는지는 이 줄로 안다.
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(checkpointAndCloseHiddenTerminals).mockImplementation(() =>
+      Promise.reject(new Error("not conclusive")),
+    );
+    useSettingsStore.getState().setWorkspaceSelector({ hiddenAutoCloseSeconds: 600 });
+    useUiStore.getState().toggleWorkspaceHidden("wsB");
+    const { unmount } = renderHook(() => useHiddenTerminalAutoClose());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(630_000);
+    });
+    expect(warning).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600_000);
+    });
+    expect(warning).toHaveBeenCalledTimes(3);
+    unmount();
+    warning.mockRestore();
+  });
+
+  it("keeps kept terminals apart even when their names differ only in a number", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let attempt = 0;
+    vi.mocked(checkpointAndCloseHiddenTerminals).mockImplementation(async () => {
+      attempt += 1;
+      return {
+        closedTerminalIds: [],
+        failedTerminalIds: [attempt % 2 ? "terminal-p2" : "terminal-p3"],
+      };
+    });
+    useSettingsStore.getState().setWorkspaceSelector({ hiddenAutoCloseSeconds: 600 });
+    useUiStore.getState().toggleWorkspaceHidden("wsB");
+    const { unmount } = renderHook(() => useHiddenTerminalAutoClose());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(630_000);
+    });
+    expect(attempt).toBeGreaterThan(4);
+    expect(warning).toHaveBeenCalledTimes(2);
+    unmount();
+    warning.mockRestore();
+  });
+
   it("records kept terminals once while the backend keeps the same ones", async () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.mocked(checkpointAndCloseHiddenTerminals).mockImplementation(async (terminalIds) => ({

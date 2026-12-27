@@ -59,6 +59,8 @@ export interface PaneClearOutcome {
   failed: readonly { error: string }[];
   /** 판정에 쓰인 상태. 클리어가 시작할 때의 것이다. */
   judged: TerminalInstance | undefined;
+  /** 판정한 때. 관측이 낡았는지와 지난 시간은 이때를 기준으로 적는다. */
+  judgedAt: number;
   /** 지금의 상태. 실패는 판정 뒤에 일어나므로 둘이 다를 수 있다. */
   current: TerminalInstance | undefined;
   busyPolicy: string;
@@ -72,7 +74,7 @@ export function recordPaneClearOutcome(outcome: PaneClearOutcome, now = Date.now
   const skip = outcome.skipped[0];
   if (!failure && !skip) return;
   const scope = `${outcome.paneId} (${outcome.remote ? "remote" : "local"}, policy ${outcome.busyPolicy})`;
-  const judged = describeClearEvidence(outcome.judged, now);
+  const judged = describeClearEvidence(outcome.judged, outcome.judgedAt);
   if (failure) {
     console.warn(
       "[pane clear] failed",

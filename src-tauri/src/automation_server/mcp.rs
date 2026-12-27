@@ -1895,12 +1895,17 @@ impl McpHandler {
         &self,
         Parameters(p): Parameters<UpdateSettingsParam>,
     ) -> Result<CallToolResult, ErrorData> {
-        let prepared =
-            match apply_settings_patch(&self.state, &p.patch, p.expected_revision.as_deref()).await
-            {
-                Ok(prepared) => prepared,
-                Err(error_value) => return Ok(Self::settings_bridge_error(error_value)),
-            };
+        let prepared = match apply_settings_patch(
+            &self.state,
+            BridgeOrigin::Mcp,
+            &p.patch,
+            p.expected_revision.as_deref(),
+        )
+        .await
+        {
+            Ok(prepared) => prepared,
+            Err(error_value) => return Ok(Self::settings_bridge_error(error_value)),
+        };
         let effective_settings = prepared.candidate.as_ref().map(redact_settings);
         let mut response = serde_json::to_value(&prepared).unwrap_or_else(|_| json!({}));
         if let Some(object) = response.as_object_mut() {
@@ -3457,6 +3462,7 @@ impl McpHandler {
         }
         match apply_settings_patch(
             &self.state,
+            BridgeOrigin::Mcp,
             &json!({ "appearance": { "themeId": p.theme_id } }),
             None,
         )
@@ -3479,7 +3485,14 @@ impl McpHandler {
             Ok(data) => data,
             Err(err) => return Ok(err),
         };
-        match apply_settings_patch(&self.state, &json!({ "profileDefaults": data }), None).await {
+        match apply_settings_patch(
+            &self.state,
+            BridgeOrigin::Mcp,
+            &json!({ "profileDefaults": data }),
+            None,
+        )
+        .await
+        {
             Ok(prepared) => Ok(json_result(
                 &serde_json::to_value(prepared).unwrap_or_default(),
             )),
@@ -3505,7 +3518,7 @@ impl McpHandler {
                 )]))
             }
         };
-        match apply_profile_patch(&self.state, index, &data).await {
+        match apply_profile_patch(&self.state, BridgeOrigin::Mcp, index, &data).await {
             Ok(prepared) => Ok(json_result(
                 &serde_json::to_value(prepared).unwrap_or_default(),
             )),

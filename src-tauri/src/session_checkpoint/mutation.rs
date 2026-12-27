@@ -19,7 +19,7 @@ impl SessionCheckpointRuntime {
 
     fn ensure_detached_allowed(&self, kind: &DetachedMutationKind) -> Result<(), AppError> {
         match kind {
-            DetachedMutationKind::Session => self.check_mutation_admission(),
+            DetachedMutationKind::Session => self.check_mutation_admission(true),
             _ if self.is_finalizing() => Err(AppError::SessionFinalizing),
             _ => Ok(()),
         }

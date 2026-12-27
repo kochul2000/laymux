@@ -65,7 +65,7 @@ fn a_failed_eviction_is_recorded_with_the_stage_it_stopped_at_and_its_cost() {
             "refused": "4",
         })
     );
-    assert_eq!(log.lock().unwrap().failures(), 1);
+    assert_eq!(log.lock().unwrap().failures(Instant::now()), 1);
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn a_hidden_eviction_that_keeps_failing_at_one_stage_is_recorded_once_per_window
         );
     }
     assert_eq!(captured.entries().len(), 1);
-    assert_eq!(log.lock().unwrap().failures(), 60);
+    assert_eq!(log.lock().unwrap().failures(after(start, 295)), 60);
 
     record_at(
         &log,
@@ -158,7 +158,7 @@ fn the_eviction_that_ends_a_run_of_failures_says_how_long_it_lasted() {
             "suppressed": "2",
         })
     );
-    assert_eq!(log.lock().unwrap().failures(), 0);
+    assert_eq!(log.lock().unwrap().failures(after(start, 15)), 0);
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn a_restart_the_user_asked_for_is_recorded_every_time_and_leaves_the_streak_alo
     assert_eq!(entries[0]["fields"]["reason"], "restart");
     assert!(entries[0]["fields"].get("failures").is_none());
     assert!(entries[3]["fields"].get("after_failures").is_none());
-    assert_eq!(log.lock().unwrap().failures(), 1);
+    assert_eq!(log.lock().unwrap().failures(after(start, 4)), 1);
 }
 
 #[test]
@@ -291,4 +291,65 @@ fn an_attempt_that_closed_nothing_counts_as_a_failure_at_close() {
         attempt.result,
         AttemptResult::Failed { stage: STAGE_CLOSE, ref error } if error == NOTHING_CLOSED
     ));
+}
+
+#[test]
+fn a_terminal_that_was_never_a_target_is_not_counted_as_kept() {
+    // PTY가 없어 대상이 아니었던 터미널도 요청한 쪽에는 남은 것으로 돌아간다. 대상은 둘 다 닫혔다.
+    let timeline = EvictionTimeline::start(REASON_HIDDEN, &ids(2));
+    let attempt = timeline.finish(&Ok(result(&["a", "b"], &["never-started"])));
+    assert!(matches!(
+        attempt.result,
+        AttemptResult::Closed { closed: 2, kept: 0 }
+    ));
+}
+
+fn three_failures(log: &Mutex<EvictionLog>, start: Instant) {
+    for attempt in 0..3 {
+        record_at(
+            log,
+            failed(REASON_HIDDEN, STAGE_CHECKPOINT, "not conclusive"),
+            after(start, attempt * 5),
+        );
+    }
+}
+
+#[test]
+fn a_run_of_failures_ends_when_the_retries_stop() {
+    let captured = crate::app_log::Captured::start();
+    let log = Mutex::new(EvictionLog::default());
+    let start = Instant::now();
+    three_failures(&log, start);
+    captured.entries();
+
+    assert_eq!(log.lock().unwrap().failures(after(start, 10)), 3);
+    // 숨김을 풀어 다시 시도가 멈췄다. 네 시간 뒤의 실패는 앞의 실패와 이어지지 않는다.
+    assert_eq!(log.lock().unwrap().failures(after(start, 4 * 3600)), 0);
+    record_at(
+        &log,
+        failed(REASON_HIDDEN, STAGE_CHECKPOINT, "not conclusive"),
+        after(start, 4 * 3600),
+    );
+
+    let entries = captured.entries();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0]["fields"].get("failures").is_none());
+    assert!(entries[0]["fields"].get("failing_ms").is_none());
+    assert_eq!(log.lock().unwrap().failures(after(start, 4 * 3600)), 1);
+}
+
+#[test]
+fn an_eviction_long_after_the_last_failure_carries_no_streak() {
+    let captured = crate::app_log::Captured::start();
+    let log = Mutex::new(EvictionLog::default());
+    let start = Instant::now();
+    three_failures(&log, start);
+    captured.entries();
+
+    record_at(&log, closed(REASON_HIDDEN, 2, 0), after(start, 4 * 3600));
+
+    let entries = captured.entries();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0]["fields"].get("after_failures").is_none());
+    assert!(entries[0]["fields"].get("failing_ms").is_none());
 }

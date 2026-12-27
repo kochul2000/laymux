@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::HiddenTerminalEvictionResult;
 use crate::constants::{
     APP_LOG_EVICTION_TARGET, DIAGNOSTIC_ID_MAX_CHARS, DIAGNOSTIC_REASON_MAX_CHARS,
-    EVICTION_LOG_MAX_TERMINALS, EVICTION_LOG_REPEAT_WINDOW,
+    EVICTION_FAILURE_STREAK_GAP, EVICTION_LOG_MAX_TERMINALS, EVICTION_LOG_REPEAT_WINDOW,
 };
 use crate::lock_ext::MutexExt;
 
@@ -66,10 +66,15 @@ impl EvictionTimeline {
         result: &Result<HiddenTerminalEvictionResult, String>,
     ) -> EvictionAttempt {
         let result = match result {
-            Ok(closed) if !closed.closed_terminal_ids.is_empty() => AttemptResult::Closed {
-                closed: closed.closed_terminal_ids.len(),
-                kept: closed.failed_terminal_ids.len(),
-            },
+            Ok(closed) if !closed.closed_terminal_ids.is_empty() => {
+                let closed = closed.closed_terminal_ids.len();
+                AttemptResult::Closed {
+                    closed,
+                    // 요청한 쪽에 남은 것으로 돌아가는 터미널에는 PTY가 없어 대상이 아니었던
+                    // 것도 있다. 대상 가운데 남은 수만 센다.
+                    kept: self.targets.saturating_sub(closed),
+                }
+            }
             // 닫은 것이 없으면 대상이 그대로 남아 다음 주기에 다시 시도된다.
             Ok(_) => AttemptResult::Failed {
                 stage: STAGE_CLOSE,
@@ -107,7 +112,7 @@ pub(super) struct EvictionAttempt {
 }
 
 enum AttemptResult {
-    /// PTY를 닫는 데까지 갔다. `kept`는 닫지 못해 남은 터미널 수다.
+    /// PTY를 닫는 데까지 갔다. `kept`는 대상 가운데 닫지 못해 남은 터미널 수다.
     Closed {
         closed: usize,
         kept: usize,
@@ -126,12 +131,21 @@ pub(super) struct EvictionLog {
 
 struct Streak {
     since: Instant,
+    /// 마지막 실패의 시각.
+    last: Instant,
     failures: u32,
     /// 마지막으로 남긴 줄의 단계와 시각.
     stage: &'static str,
     logged: Instant,
     /// 그 줄 뒤로 남기지 않은 실패 수.
     unlogged: u32,
+}
+
+impl Streak {
+    /// 다시 시도가 멈춘 지 오래됐다. 그 뒤의 회수는 이 연속 실패와 이어지지 않는다.
+    fn lapsed(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last) >= EVICTION_FAILURE_STREAK_GAP
+    }
 }
 
 /// 줄에 싣는 연속 실패의 모습.
@@ -144,15 +158,19 @@ struct Repeat {
 
 impl EvictionLog {
     /// 지금까지 이어진 숨김 회수 실패 수.
-    pub(super) fn failures(&self) -> u32 {
-        self.streak.as_ref().map_or(0, |streak| streak.failures)
+    pub(super) fn failures(&self, now: Instant) -> u32 {
+        self.streak
+            .as_ref()
+            .filter(|streak| !streak.lapsed(now))
+            .map_or(0, |streak| streak.failures)
     }
 
     /// 실패한 숨김 회수를 센다. 남길 줄이면 그 연속 실패의 모습을 돌려준다.
     fn failed(&mut self, stage: &'static str, now: Instant) -> Option<Repeat> {
-        let Some(streak) = self.streak.as_mut() else {
+        let Some(streak) = self.streak.as_mut().filter(|streak| !streak.lapsed(now)) else {
             self.streak = Some(Streak {
                 since: now,
+                last: now,
                 failures: 1,
                 stage,
                 logged: now,
@@ -164,6 +182,7 @@ impl EvictionLog {
                 unlogged: 0,
             });
         };
+        streak.last = now;
         streak.failures = streak.failures.saturating_add(1);
         if streak.stage == stage
             && now.saturating_duration_since(streak.logged) < EVICTION_LOG_REPEAT_WINDOW
@@ -182,11 +201,14 @@ impl EvictionLog {
 
     /// 숨김 회수가 끝났다. 앞선 연속 실패가 있었으면 그 모습을 돌려주고 지운다.
     fn recovered(&mut self, now: Instant) -> Option<Repeat> {
-        self.streak.take().map(|streak| Repeat {
-            failures: streak.failures,
-            failing: now.saturating_duration_since(streak.since),
-            unlogged: streak.unlogged,
-        })
+        self.streak
+            .take()
+            .filter(|streak| !streak.lapsed(now))
+            .map(|streak| Repeat {
+                failures: streak.failures,
+                failing: now.saturating_duration_since(streak.since),
+                unlogged: streak.unlogged,
+            })
     }
 }
 

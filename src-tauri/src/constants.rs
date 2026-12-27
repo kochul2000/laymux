@@ -412,6 +412,9 @@ pub const APP_LOG_ACTION_TARGET_MCP: &str = "laymux::action::mcp";
 pub const APP_LOG_ACTION_TARGET_REMOTE: &str = "laymux::action::remote";
 /// 같은 단계에서 되풀이되는 숨김 회수 실패를 한 줄로 줄이는 구간. 실패한 회수는 몇 초마다 다시 온다.
 pub const EVICTION_LOG_REPEAT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+/// 숨김 회수의 연속 실패가 끝난 것으로 보는 공백. 다시 시도는 몇 초마다 오므로 이만큼
+/// 조용했으면 다시 시도가 멈췄던 것이고, 그 뒤의 실패는 앞의 실패와 이어지지 않는다.
+pub const EVICTION_FAILURE_STREAK_GAP: std::time::Duration = std::time::Duration::from_secs(300);
 /// 동작·회수 기록에 싣는 사유 문구와 식별자의 상한.
 pub const DIAGNOSTIC_REASON_MAX_CHARS: usize = 300;
 pub const DIAGNOSTIC_ID_MAX_CHARS: usize = 64;

@@ -153,10 +153,10 @@ impl SessionCheckpointRuntime {
         Ok(self.pending.lock_or_err()?.contains_key(&request_id))
     }
     pub fn ensure_mutations_allowed(&self) -> Result<(), String> {
-        self.check_mutation_admission().map_err(Into::into)
+        self.check_mutation_admission(true).map_err(Into::into)
     }
 
-    fn check_mutation_admission(&self) -> Result<(), AppError> {
+    fn check_mutation_admission(&self, count: bool) -> Result<(), AppError> {
         if self.is_finalizing() {
             return Err(AppError::SessionFinalizing);
         }
@@ -164,7 +164,7 @@ impl SessionCheckpointRuntime {
         if admission.targets.is_empty() {
             Ok(())
         } else {
-            Err(admission.refuse())
+            Err(admission.refuse(count))
         }
     }
 
@@ -188,9 +188,13 @@ impl SessionCheckpointRuntime {
     }
 
     pub fn begin_mutation(&self) -> Result<SessionMutationPermit<'_>, String> {
-        self.ensure_mutations_allowed()?;
+        self.admit_mutation(true).map_err(Into::into)
+    }
+
+    fn admit_mutation(&self, count: bool) -> Result<SessionMutationPermit<'_>, AppError> {
+        self.check_mutation_admission(count)?;
         self.active_mutations.fetch_add(1, Ordering::AcqRel);
-        if let Err(error) = self.ensure_mutations_allowed() {
+        if let Err(error) = self.check_mutation_admission(count) {
             self.active_mutations.fetch_sub(1, Ordering::AcqRel);
             return Err(error);
         }
@@ -204,9 +208,13 @@ impl SessionCheckpointRuntime {
     /// parked, while a failed checkpoint releases it to dispose the orphaned
     /// backend PTY.
     pub async fn begin_mutation_after_finalization(&self) -> SessionMutationPermit<'_> {
+        // 통과할 때까지 되묻는다. 회수가 돌려보낸 요청으로는 한 번만 센다.
+        let mut count = true;
         loop {
-            if let Ok(permit) = self.begin_mutation() {
-                return permit;
+            match self.admit_mutation(count) {
+                Ok(permit) => return permit,
+                Err(AppError::HiddenTerminalEviction) => count = false,
+                Err(_) => {}
             }
             tokio::time::sleep(FINALIZATION_DRAIN_POLL).await;
         }

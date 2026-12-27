@@ -264,12 +264,17 @@ export async function clearPane(
   const deadlineAt =
     options.hardDeadlineMs === undefined ? undefined : Date.now() + options.hardDeadlineMs;
   // 건너뛰거나 실패한 클리어는 판정이 읽은 상태와 함께 남긴다 (ADR-0414).
-  const recorded = (result: PaneClearResult, judged: TerminalInstance | undefined) => {
+  const recorded = (
+    result: PaneClearResult,
+    judged: TerminalInstance | undefined,
+    judgedAt: number,
+  ) => {
     recordPaneClearOutcome({
       paneId,
       skipped: result.skipped,
       failed: result.failed,
       judged,
+      judgedAt,
       current: useTerminalStore.getState().instances.find((i) => i.id === terminalId),
       busyPolicy: config.busyPolicy,
       remote: remoteLeaseId !== undefined,
@@ -353,6 +358,7 @@ export async function clearPane(
           failed: [],
         },
         instance,
+        Date.now(),
       );
     }
   }
@@ -360,6 +366,7 @@ export async function clearPane(
     ? planTerminalClear(instance, config)
     : { paneId, terminalId, kind: "skip", reason: "notReady" };
   const judged = instance;
+  const judgedAt = Date.now();
 
   const result = await runPaneClearAction({
     action,
@@ -439,5 +446,5 @@ export async function clearPane(
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     deadlineAt,
   });
-  return recorded(result, judged);
+  return recorded(result, judged, judgedAt);
 }

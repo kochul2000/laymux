@@ -7,7 +7,7 @@ use crate::settings::contract::{
 };
 use crate::settings::models::Settings;
 
-use super::helpers::bridge_request;
+use super::helpers::{bridge_request, bridge_request_from, BridgeOrigin};
 use super::ServerState;
 
 pub type SettingsBridgeError = (StatusCode, Json<Value>);
@@ -36,16 +36,18 @@ pub async fn validate_settings_patch(
 
 pub async fn apply_settings_patch(
     state: &ServerState,
+    origin: BridgeOrigin,
     patch: &Value,
     expected_revision: Option<&str>,
 ) -> Result<PreparedSettingsUpdate, SettingsBridgeError> {
     let _update_guard = state.app_state.settings_update_lock.lock().await;
     let current = get_settings_snapshot(state).await?;
-    apply_settings_patch_to_current(state, &current, patch, expected_revision).await
+    apply_settings_patch_to_current(state, origin, &current, patch, expected_revision).await
 }
 
 pub async fn apply_profile_patch(
     state: &ServerState,
+    origin: BridgeOrigin,
     index: usize,
     patch: &Value,
 ) -> Result<PreparedSettingsUpdate, SettingsBridgeError> {
@@ -78,11 +80,19 @@ pub async fn apply_profile_patch(
         })?;
     deep_merge(profile, patch);
 
-    apply_settings_patch_to_current(state, &current, &json!({ "profiles": profiles }), None).await
+    apply_settings_patch_to_current(
+        state,
+        origin,
+        &current,
+        &json!({ "profiles": profiles }),
+        None,
+    )
+    .await
 }
 
 async fn apply_settings_patch_to_current(
     state: &ServerState,
+    origin: BridgeOrigin,
     current: &Settings,
     patch: &Value,
     expected_revision: Option<&str>,
@@ -116,8 +126,10 @@ async fn apply_settings_patch_to_current(
             None,
         )
     })?;
-    let data = bridge_request(
+    // 적용은 동작이다. 실행되지 못하면 요청을 보낸 표면의 대상으로 남는다 (ADR-0414).
+    let data = bridge_request_from(
         state,
+        origin,
         "action",
         "settings",
         "applySnapshot",

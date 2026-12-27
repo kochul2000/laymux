@@ -458,3 +458,42 @@ async fn a_terminal_start_that_waits_for_its_eviction_is_counted_once() {
     assert!(waiting.is_err(), "the start should still be waiting");
     assert_eq!(eviction.refused(), 1);
 }
+
+#[tokio::test]
+async fn a_close_that_waits_for_the_eviction_is_counted_once() {
+    let state = AppState::new();
+    let eviction = state
+        .session_checkpoint
+        .begin_eviction(&["hidden".to_string()], "eviction")
+        .unwrap();
+
+    // 언마운트된 터미널의 닫기는 회수가 끝날 때까지 되묻는다. 요청 하나로 센다.
+    let waiting = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        state.session_checkpoint.begin_mutation_after_finalization(),
+    )
+    .await;
+    assert!(waiting.is_err(), "the close should still be waiting");
+    assert_eq!(eviction.refused(), 1);
+}
+
+#[test]
+fn a_poisoned_eviction_lock_is_not_recovered_for_the_record() {
+    let state = AppState::new();
+    let eviction = state
+        .session_checkpoint
+        .begin_eviction(&["hidden".to_string()], "eviction")
+        .unwrap();
+    assert!(state.session_checkpoint.ensure_mutations_allowed().is_err());
+    assert_eq!(eviction.refused(), 1);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _admission = state.session_checkpoint.eviction.lock().unwrap();
+        panic!("intentional poison");
+    }));
+
+    // 단계와 거절 수는 진단 기록만 읽는다. 그 때문에 오염된 락을 되살리지 않는다 (ADR-0087).
+    let captured = crate::app_log::Captured::start();
+    eviction.enter(eviction::EvictionPhase::Close);
+    assert_eq!(eviction.refused(), 0);
+    assert!(captured.entries().is_empty());
+}

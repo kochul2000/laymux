@@ -156,7 +156,7 @@ fn record(
                 .map(|eviction| eviction.failures)
                 .filter(|failures| *failures > 0);
             if *status == StatusCode::CONFLICT {
-                // 승인에서 멈췄다. 프런트엔드에 닿지 않았다.
+                // 승인이 거절했거나 발행 전에 취소됐다. 프런트엔드가 실행하지 않았다.
                 warn_by_origin!(
                     action.origin,
                     action = name,

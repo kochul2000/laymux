@@ -115,6 +115,7 @@ describe("recordPaneClearOutcome", () => {
     skipped: [],
     failed: [],
     judged: busy,
+    judgedAt: NOW,
     current: busy,
     busyPolicy: "skip",
     remote: false,
@@ -167,6 +168,36 @@ describe("recordPaneClearOutcome", () => {
         "observation confirmed, output quiet, observed 12s ago; now: ready true, " +
         "activity interactiveApp/Claude, task running, observation confirmed, output quiet, " +
         "observed 1s ago",
+    );
+  });
+
+  it("describes the judged state as it stood when it was judged", () => {
+    // 6초 동안만 유효한 관측을 3초 지난 때 읽고 판정했다. 실패는 그 4초 뒤에 남는다.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const judged = instance({
+      sessionReady: true,
+      activity: { type: "interactiveApp", name: "Claude" },
+      task: task({ observedAt: NOW - 7_000, expiresAfter: 6_000 }),
+    });
+
+    recordPaneClearOutcome(
+      {
+        ...base,
+        failed: [{ error: "deadline" }],
+        judged,
+        judgedAt: NOW - 4_000,
+        current: judged,
+        busyPolicy: "interrupt",
+      },
+      NOW,
+    );
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "[pane clear] failed",
+      "pane-a (local, policy interrupt): deadline; judged: ready true, " +
+        "activity interactiveApp/Claude, task running, observation confirmed, output quiet, " +
+        "observed 3s ago; now: ready true, activity interactiveApp/Claude, task running, " +
+        "observation stale, output quiet, observed 7s ago",
     );
   });
 
