@@ -4,12 +4,10 @@ const task = (state: "idle" | "running" | "waiting" | "ended") =>
   observeTask(undefined, { source: "s", taskId: "t", sequence: 1, state }, Date.now());
 import {
   DEFAULT_PANE_CLEAR,
-  isNoOpPaneClearResult,
   paneClearWaitBudgetMs,
   planTerminalClear,
   resolvePaneClear,
   runPaneClearAction,
-  summarizePaneClearResult,
   type PaneClearAction,
   type ResolvedPaneClear,
 } from "./pane-clear";
@@ -308,7 +306,7 @@ describe("runPaneClearAction", () => {
     expect(failed.failed).toEqual([
       { terminalId: "terminal-pane-a", error: "controlled by remote" },
     ]);
-    expect(isNoOpPaneClearResult(failed)).toBe(true);
+    expect(failed.cleared).toEqual([]);
   });
 
   it("keeps an interrupt that landed when a later operation fails", async () => {
@@ -342,19 +340,7 @@ describe("runPaneClearAction", () => {
   });
 });
 
-describe("pane clear reporting and Automation wait cap", () => {
-  it("summarizes distinct outcomes", () => {
-    expect(
-      summarizePaneClearResult({
-        cleared: [],
-        interrupted: ["a"],
-        restarted: [],
-        skipped: [],
-        failed: [{ terminalId: "a", error: "boom" }],
-      }),
-    ).toBe("cleared 0, interrupted 1, failed 1");
-  });
-
+describe("pane clear Automation wait cap", () => {
   it("counts inter-round gaps plus settle only for interrupt", () => {
     expect(paneClearWaitBudgetMs(config)).toBe(0);
     expect(

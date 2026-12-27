@@ -131,12 +131,10 @@ describe("clearWorkspace", () => {
       }),
     );
     const clearing = clearWorkspace("ws-1");
-    useTerminalStore
-      .getState()
-      .updateInstanceInfo("terminal-pane-a", {
-        lastCommand: "new command",
-        lastCommandAt: Date.now(),
-      });
+    useTerminalStore.getState().updateInstanceInfo("terminal-pane-a", {
+      lastCommand: "new command",
+      lastCommandAt: Date.now(),
+    });
     finish();
     await clearing;
     expect(selectTerminalLastInput(useTerminalStore.getState().instances[0])).toBe("new command");
@@ -229,6 +227,65 @@ describe("clearWorkspace", () => {
     const result = await clearWorkspace("ws-missing");
     expect(result.cleared).toEqual([]);
     expect(vi.mocked(writeToTerminal)).not.toHaveBeenCalled();
+  });
+});
+
+// 어느 입구로 왔든 다 하지 못한 실행은 남는다 (ADR-0414).
+describe("clearWorkspace diagnostic record", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(writeToTerminal).mockResolvedValue(undefined);
+    vi.mocked(writeToTerminalForRemote).mockResolvedValue(undefined);
+    useWorkspaceStore.setState(useWorkspaceStore.getInitialState());
+    useTerminalStore.setState(useTerminalStore.getInitialState());
+  });
+
+  function registerReady(paneId: string) {
+    useTerminalStore.getState().registerInstance({
+      id: `terminal-${paneId}`,
+      profile: "PowerShell",
+      syncGroup: "ws-1",
+      workspaceId: "ws-1",
+    });
+    useTerminalStore.getState().updateInstanceInfo(`terminal-${paneId}`, { sessionReady: true });
+  }
+
+  it("stays quiet when every terminal was cleared", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    seedWorkspace();
+    registerReady("pane-a");
+    registerReady("pane-b");
+
+    await clearWorkspace("ws-1");
+
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("records a Remote-requested run whose writes were all rejected", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    seedWorkspace();
+    registerReady("pane-a");
+    vi.mocked(writeToTerminalForRemote).mockRejectedValue(new Error("lease expired"));
+
+    await clearWorkspace("ws-1", { remoteLeaseId: "lease-1" });
+
+    expect(warn.mock.calls).toEqual([
+      ["[workspace clear] ws-1: nothing cleared — cleared 0, skipped 1, failed 1"],
+      ["[workspace clear] terminal-pane-a: lease expired"],
+    ]);
+    warn.mockRestore();
+  });
+
+  it("records a partial run without calling it a no-op", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    seedWorkspace();
+    registerReady("pane-a");
+
+    await clearWorkspace("ws-1");
+
+    expect(warn.mock.calls).toEqual([["[workspace clear] ws-1: cleared 1, skipped 1"]]);
+    warn.mockRestore();
   });
 });
 

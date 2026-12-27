@@ -28,7 +28,9 @@ use crate::settings::contract::{
     settings_revision,
 };
 
-use super::helpers::{bridge_request, bridge_request_with_cancel};
+use super::helpers::{
+    bridge_request, bridge_request_from, bridge_request_with_cancel, BridgeOrigin,
+};
 use super::mcp_resources::{
     self, bridge_read_failed, new_peer_id, read_result_json, read_result_text, resource_not_found,
     resource_templates, static_resources, PeerId, ResourceUri, SharedSubscriptionRegistry,
@@ -1222,7 +1224,15 @@ impl McpHandler {
         params: Value,
     ) -> Result<Value, CallToolResult> {
         Self::decode_bridge_response(
-            bridge_request(&self.state, category, target, method, params).await,
+            bridge_request_from(
+                &self.state,
+                BridgeOrigin::Mcp,
+                category,
+                target,
+                method,
+                params,
+            )
+            .await,
         )
     }
 
@@ -1247,6 +1257,7 @@ impl McpHandler {
     ) -> Result<CallToolResult, ErrorData> {
         let response = bridge_request_with_cancel(
             &self.state,
+            BridgeOrigin::Mcp,
             "action",
             "panes",
             method,
@@ -1884,12 +1895,17 @@ impl McpHandler {
         &self,
         Parameters(p): Parameters<UpdateSettingsParam>,
     ) -> Result<CallToolResult, ErrorData> {
-        let prepared =
-            match apply_settings_patch(&self.state, &p.patch, p.expected_revision.as_deref()).await
-            {
-                Ok(prepared) => prepared,
-                Err(error_value) => return Ok(Self::settings_bridge_error(error_value)),
-            };
+        let prepared = match apply_settings_patch(
+            &self.state,
+            BridgeOrigin::Mcp,
+            &p.patch,
+            p.expected_revision.as_deref(),
+        )
+        .await
+        {
+            Ok(prepared) => prepared,
+            Err(error_value) => return Ok(Self::settings_bridge_error(error_value)),
+        };
         let effective_settings = prepared.candidate.as_ref().map(redact_settings);
         let mut response = serde_json::to_value(&prepared).unwrap_or_else(|_| json!({}));
         if let Some(object) = response.as_object_mut() {
@@ -3446,6 +3462,7 @@ impl McpHandler {
         }
         match apply_settings_patch(
             &self.state,
+            BridgeOrigin::Mcp,
             &json!({ "appearance": { "themeId": p.theme_id } }),
             None,
         )
@@ -3468,7 +3485,14 @@ impl McpHandler {
             Ok(data) => data,
             Err(err) => return Ok(err),
         };
-        match apply_settings_patch(&self.state, &json!({ "profileDefaults": data }), None).await {
+        match apply_settings_patch(
+            &self.state,
+            BridgeOrigin::Mcp,
+            &json!({ "profileDefaults": data }),
+            None,
+        )
+        .await
+        {
             Ok(prepared) => Ok(json_result(
                 &serde_json::to_value(prepared).unwrap_or_default(),
             )),
@@ -3494,7 +3518,7 @@ impl McpHandler {
                 )]))
             }
         };
-        match apply_profile_patch(&self.state, index, &data).await {
+        match apply_profile_patch(&self.state, BridgeOrigin::Mcp, index, &data).await {
             Ok(prepared) => Ok(json_result(
                 &serde_json::to_value(prepared).unwrap_or_default(),
             )),

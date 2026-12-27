@@ -442,3 +442,102 @@ describe("clearPane against live stores", () => {
     expect(vi.mocked(writeTerminalInput)).not.toHaveBeenCalled();
   });
 });
+
+// 건너뛰거나 실패한 클리어는 사유와 판정이 읽은 상태를 남긴다 (ADR-0414).
+describe("clearPane diagnostic record", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(writeTerminalInput).mockResolvedValue(undefined);
+    resetStores();
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  it("stays quiet when the clear was sent", async () => {
+    seedWorkspace();
+
+    await clearPane("pane-b");
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("records the state that made it skip a busy agent", async () => {
+    seedWorkspace();
+    makeBusy("pane-a");
+
+    const result = await clearPane("pane-a");
+
+    expect(result.skipped).toHaveLength(1);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      `[pane clear] skipped: ${result.skipped[0].reason}`,
+      expect.stringMatching(
+        /^pane-a \(local, policy skip\): ready true, activity interactiveApp\/Claude, task none, /,
+      ),
+    );
+  });
+
+  it("marks a clear that a Remote lease holder asked for", async () => {
+    seedWorkspace();
+    makeBusy("pane-a");
+
+    await clearPane("pane-a", undefined, { remoteLeaseId: "lease-1" });
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("[pane clear] skipped: "),
+      expect.stringContaining("pane-a (remote, policy skip): "),
+    );
+  });
+
+  it("records a pane whose terminal was never registered", async () => {
+    seedWorkspace();
+    useTerminalStore.setState({ instances: [] });
+
+    const result = await clearPane("pane-a");
+
+    expect(result.skipped).toEqual([{ terminalId: "terminal-pane-a", reason: "notReady" }]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "[pane clear] skipped: notReady",
+      "pane-a (local, policy skip): no terminal instance",
+    );
+  });
+
+  it("records a shell that was replaced while its liveness was being checked", async () => {
+    seedWorkspace();
+    vi.mocked(getTerminalStates).mockImplementationOnce(async () => {
+      // 조회가 도는 사이 터미널이 다시 시작됐다. 판정에 쓸 상태가 더는 그 터미널의 것이 아니다.
+      useTerminalStore
+        .getState()
+        .updateInstanceInfo("terminal-pane-b", { generation: 2, sessionReady: false });
+      return { "terminal-pane-b": { activity: { type: "shell" } } };
+    });
+
+    const result = await clearPane("pane-b");
+
+    expect(result.skipped).toEqual([{ terminalId: "terminal-pane-b", reason: "notReady" }]);
+    expect(writeTerminalInput).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "[pane clear] skipped: notReady",
+      expect.stringMatching(/^pane-b \(local, policy skip\): ready false, activity shell, /),
+    );
+  });
+
+  it("records a rejected write with the state before and after it", async () => {
+    seedWorkspace();
+    vi.mocked(writeTerminalInput).mockRejectedValue(new Error("controlled by a remote client"));
+
+    const result = await clearPane("pane-b");
+
+    expect(result.failed).toEqual([
+      { terminalId: "terminal-pane-b", error: "controlled by a remote client" },
+    ]);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "[pane clear] failed",
+      expect.stringMatching(
+        /^pane-b \(local, policy skip\): controlled by a remote client; judged: ready true, activity shell, .*liveness confirmed; now: ready true, activity shell, /,
+      ),
+    );
+  });
+});

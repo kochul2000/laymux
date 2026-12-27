@@ -4,7 +4,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use tauri::Emitter;
 
-use super::helpers::{bridge_request, err_json};
+use super::helpers::{bridge_request, err_json, BridgeOrigin};
 use super::settings_bridge::{apply_profile_patch, apply_settings_patch};
 use super::types::*;
 use super::ServerState;
@@ -1101,6 +1101,7 @@ pub async fn settings_set_app_theme(
         .unwrap_or("catppuccin-mocha");
     match apply_settings_patch(
         &state,
+        BridgeOrigin::Automation,
         &serde_json::json!({ "appearance": { "themeId": theme_id } }),
         None,
     )
@@ -1120,6 +1121,7 @@ pub async fn settings_set_profile_defaults(
 ) -> impl IntoResponse {
     match apply_settings_patch(
         &state,
+        BridgeOrigin::Automation,
         &serde_json::json!({ "profileDefaults": body }),
         None,
     )
@@ -1138,7 +1140,7 @@ pub async fn settings_update_profile(
     Path(index): Path<usize>,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    match apply_profile_patch(&state, index, &body).await {
+    match apply_profile_patch(&state, BridgeOrigin::Automation, index, &body).await {
         Ok(prepared) => (
             StatusCode::OK,
             Json(serde_json::json!({ "applied": true, "result": prepared })),

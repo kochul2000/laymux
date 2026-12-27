@@ -17,6 +17,7 @@ pub use close::*;
 pub(crate) mod codex_status;
 pub(crate) mod diagnostic;
 mod eviction;
+mod eviction_record;
 mod hints;
 mod mutation;
 pub(crate) use hints::CheckpointHints;
@@ -85,6 +86,8 @@ pub struct SessionCheckpointRuntime {
     finalizing: AtomicBool,
     close_checkpoint_committed: AtomicBool,
     eviction: Mutex<eviction::EvictionAdmission>,
+    /// 회수 시도의 연속 실패. 진단 기록이 되풀이를 한 줄로 줄이는 데 쓴다 (ADR-0414).
+    eviction_log: Mutex<eviction_record::EvictionLog>,
     admission_changed: tokio::sync::Notify,
     pub(crate) pane_creation_stopped: tokio::sync::Notify,
     active_mutations: AtomicUsize,
@@ -110,6 +113,7 @@ impl Default for SessionCheckpointRuntime {
             finalizing: AtomicBool::new(false),
             close_checkpoint_committed: AtomicBool::new(false),
             eviction: Mutex::new(eviction::EvictionAdmission::default()),
+            eviction_log: Mutex::new(eviction_record::EvictionLog::default()),
             admission_changed: tokio::sync::Notify::new(),
             pane_creation_stopped: tokio::sync::Notify::new(),
             active_mutations: AtomicUsize::new(0),
@@ -149,16 +153,18 @@ impl SessionCheckpointRuntime {
         Ok(self.pending.lock_or_err()?.contains_key(&request_id))
     }
     pub fn ensure_mutations_allowed(&self) -> Result<(), String> {
-        self.check_mutation_admission().map_err(Into::into)
+        self.check_mutation_admission(true).map_err(Into::into)
     }
 
-    fn check_mutation_admission(&self) -> Result<(), AppError> {
+    fn check_mutation_admission(&self, count: bool) -> Result<(), AppError> {
         if self.is_finalizing() {
-            Err(AppError::SessionFinalizing)
-        } else if !self.eviction.lock_or_err()?.targets.is_empty() {
-            Err(AppError::HiddenTerminalEviction)
-        } else {
+            return Err(AppError::SessionFinalizing);
+        }
+        let mut admission = self.eviction.lock_or_err()?;
+        if admission.targets.is_empty() {
             Ok(())
+        } else {
+            Err(admission.refuse(count))
         }
     }
 
@@ -182,9 +188,13 @@ impl SessionCheckpointRuntime {
     }
 
     pub fn begin_mutation(&self) -> Result<SessionMutationPermit<'_>, String> {
-        self.ensure_mutations_allowed()?;
+        self.admit_mutation(true).map_err(Into::into)
+    }
+
+    fn admit_mutation(&self, count: bool) -> Result<SessionMutationPermit<'_>, AppError> {
+        self.check_mutation_admission(count)?;
         self.active_mutations.fetch_add(1, Ordering::AcqRel);
-        if let Err(error) = self.ensure_mutations_allowed() {
+        if let Err(error) = self.check_mutation_admission(count) {
             self.active_mutations.fetch_sub(1, Ordering::AcqRel);
             return Err(error);
         }
@@ -198,9 +208,13 @@ impl SessionCheckpointRuntime {
     /// parked, while a failed checkpoint releases it to dispose the orphaned
     /// backend PTY.
     pub async fn begin_mutation_after_finalization(&self) -> SessionMutationPermit<'_> {
+        // 통과할 때까지 되묻는다. 회수가 돌려보낸 요청으로는 한 번만 센다.
+        let mut count = true;
         loop {
-            if let Ok(permit) = self.begin_mutation() {
-                return permit;
+            match self.admit_mutation(count) {
+                Ok(permit) => return permit,
+                Err(AppError::HiddenTerminalEviction) => count = false,
+                Err(_) => {}
             }
             tokio::time::sleep(FINALIZATION_DRAIN_POLL).await;
         }

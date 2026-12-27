@@ -16,6 +16,8 @@ import { claimHiddenEvictionEligibility } from "@/lib/hidden-eviction-eligibilit
 
 /** How often (ms) the hidden-timer is re-evaluated. */
 const TICK_INTERVAL_MS = 5000;
+/** 같은 실패를 다시 남기기까지의 간격. 호스트가 회수의 되풀이되는 실패를 줄이는 구간과 같다. */
+const FAILURE_RECORD_INTERVAL_MS = 5 * 60_000;
 
 /**
  * Auto-closes terminals that stay hidden past `workspaceSelector.hiddenAutoCloseSeconds`
@@ -33,10 +35,25 @@ export function useHiddenTerminalAutoClose() {
   // so it survives re-renders without itself triggering renders.
   const hiddenSinceRef = useRef<Map<string, number>>(new Map());
   const pendingEvictionsRef = useRef<Set<string>>(new Set());
+  // 남긴 실패와 그때. 실패한 회수는 틱마다 다시 시도되고, 호스트가 시도마다 단계와 걸린
+  // 시간을 남긴다(ADR-0414). 여기서는 같은 실패의 되풀이를 구간마다 한 번만 남긴다.
+  const recordedFailuresRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     const eligibility = claimHiddenEvictionEligibility();
     const pendingEvictions = pendingEvictionsRef.current;
+    const recordedFailures = recordedFailuresRef.current;
+    /** `kind`가 같으면 같은 실패다. */
+    const recordFailure = (message: string, detail: unknown, kind: string) => {
+      const now = Date.now();
+      for (const [failure, at] of recordedFailures) {
+        if (now - at >= FAILURE_RECORD_INTERVAL_MS) recordedFailures.delete(failure);
+      }
+      const failure = `${message} ${kind}`;
+      if (recordedFailures.has(failure)) return;
+      recordedFailures.set(failure, now);
+      console.warn(message, detail);
+    };
     let cancelled = false;
     const evaluate = () => {
       if (cancelled) return;
@@ -106,10 +123,13 @@ export function useHiddenTerminalAutoClose() {
       void checkpointAndCloseHiddenTerminals(candidates.map(toTerminalId))
         .then(({ closedTerminalIds, failedTerminalIds }) => {
           if (failedTerminalIds.length > 0) {
-            console.warn(
+            recordFailure(
               "[hidden-auto-close] Backend kept terminals whose eviction could not complete:",
               failedTerminalIds,
+              failedTerminalIds.join(","),
             );
+          } else {
+            recordedFailures.clear();
           }
           const latestUi = useUiStore.getState();
           const closedPaneIds = new Set(closedTerminalIds.map(toPaneId));
@@ -127,7 +147,12 @@ export function useHiddenTerminalAutoClose() {
           latestUi.setEvictedPaneIds(next);
         })
         .catch((error) => {
-          console.warn("[hidden-auto-close] Session checkpoint failed; eviction deferred:", error);
+          // 시간 초과의 사유는 시도마다 걸린 초만 다르다. 숫자가 달라도 같은 실패로 친다.
+          recordFailure(
+            "[hidden-auto-close] Session checkpoint failed; eviction deferred:",
+            error,
+            String(error).replace(/\d+/g, "#"),
+          );
         })
         .finally(() => {
           candidates.forEach((paneId) => pendingEvictions.delete(paneId));
