@@ -2259,6 +2259,7 @@ src-tauri/src/
 │   ├── backend.rs            # PtyBackend 선택·DaemonEndpoint·세션 key
 │   ├── server.rs             # 데몬: 연결·세션 catalog
 │   ├── handshake.rs          # 데몬: 인증 handshake(전체 deadline·proof)
+│   ├── refusals.rs           # 데몬: 연결 거절 로그 묶기
 │   ├── idle.rs               # 데몬: idle 종료·GUI 없음 유예 종료 판정 (ADR-0312)
 │   ├── presence.rs           # GUI: 데몬마다 presence 연결 유지 (ADR-0312)
 │   ├── session.rs            # 데몬 세션: attach/detach·backlog·놓친 출력 전달(ADR-0309)
@@ -2281,7 +2282,7 @@ src-tauri/src/
 │   └── relaunch.rs           # Windows: 상속 없는 다음 GUI 기동·이전 GUI 종료 대기
 ├── clipboard.rs              # 클립보드 (smart paste, 이미지)
 ├── ipc_server.rs             # IPC 소켓 (lx CLI ↔ IDE)
-├── local_socket.rs           # 현재 사용자 전용 Unix domain socket (ADR-0305)
+├── local_socket.rs           # 현재 사용자 전용 Unix domain socket (ADR-0305). windows.rs는 상대의 닫힘을 놓치지 않는 읽기
 ├── win_acl.rs                # Windows: 파일 DACL 을 현재 사용자·SYSTEM 으로 제한
 ├── lx_endpoint.rs            # lx endpoint 파일 게시·해석 (ADR-0304)
 ├── output_buffer.rs          # 터미널 출력 링 버퍼
