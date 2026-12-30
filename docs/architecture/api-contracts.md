@@ -2281,7 +2281,7 @@ src-tauri/src/
 │   └── relaunch.rs           # Windows: 상속 없는 다음 GUI 기동·이전 GUI 종료 대기
 ├── clipboard.rs              # 클립보드 (smart paste, 이미지)
 ├── ipc_server.rs             # IPC 소켓 (lx CLI ↔ IDE)
-├── local_socket.rs           # 현재 사용자 전용 Unix domain socket (ADR-0305)
+├── local_socket.rs           # 현재 사용자 전용 Unix domain socket (ADR-0305). windows.rs는 상대의 닫힘을 놓치지 않는 읽기
 ├── win_acl.rs                # Windows: 파일 DACL 을 현재 사용자·SYSTEM 으로 제한
 ├── lx_endpoint.rs            # lx endpoint 파일 게시·해석 (ADR-0304)
 ├── output_buffer.rs          # 터미널 출력 링 버퍼

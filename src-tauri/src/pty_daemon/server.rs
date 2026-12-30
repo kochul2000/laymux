@@ -18,6 +18,7 @@ use portable_pty::{native_pty_system, PtySize};
 
 use super::handshake::authenticate;
 use super::idle::{idle_monitor, unattended_monitor};
+use super::refusals::Refusals;
 use super::screen::ScreenModel;
 use super::session::{AttachOptions, ClientLink, ConnWriter, Session};
 use super::transport::{self, Listener, Stream};
@@ -107,6 +108,7 @@ impl DaemonServer {
             let endpoint = endpoint.clone();
             thread::spawn(move || idle_monitor(server, endpoint, idle_exit));
         }
+        let mut refusals = Refusals::default();
         loop {
             let accepted = listener.accept();
             let stream = match accepted {
@@ -128,7 +130,9 @@ impl DaemonServer {
                 if self.connections.load(Ordering::Acquire) >= PTY_DAEMON_MAX_CONNECTIONS {
                     // Refuse instead of queueing: an unauthenticated local
                     // flood must not exhaust threads or memory.
-                    tracing::warn!("PTY daemon connection limit reached; refusing");
+                    if let Some(refused) = refusals.refused(Instant::now()) {
+                        tracing::warn!(refused, "PTY daemon connection limit reached; refusing");
+                    }
                     continue;
                 }
                 self.connections.fetch_add(1, Ordering::AcqRel);

@@ -8,15 +8,13 @@
 use std::io;
 use std::path::Path;
 
-#[cfg(unix)]
-pub type Stream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
-pub type Stream = uds_windows::UnixStream;
+mod windows;
 
 #[cfg(unix)]
-pub type Listener = std::os::unix::net::UnixListener;
+pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 #[cfg(windows)]
-pub type Listener = uds_windows::UnixListener;
+pub use windows::{Listener, Stream};
 
 /// Create `dir` (and parents) and make it private to the current user: 0700
 /// on Linux, an inheritable current-user-and-SYSTEM DACL on Windows. Sockets,
@@ -101,6 +99,152 @@ mod tests {
             assert!(dacl.contains(&sid), "{dacl}");
             assert_eq!(dacl.matches("(A;").count(), 2, "{dacl}");
         }
+    }
+
+    /// Every reader must learn that its peer closed. On Windows a `recv`
+    /// already waiting when the peer closes misses it about once in 2,000
+    /// connections, and the daemon ran out of connection slots that way.
+    #[test]
+    fn readers_end_when_many_short_lived_peers_close() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        const CLIENTS: usize = 4;
+        const CONNECTIONS_PER_CLIENT: usize = 2_500;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("churn.sock");
+        let listener = bind_user_only(&path).unwrap();
+        let open = Arc::new(AtomicUsize::new(0));
+        let served = Arc::clone(&open);
+        std::thread::spawn(move || loop {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            served.fetch_add(1, Ordering::AcqRel);
+            let served = Arc::clone(&served);
+            std::thread::spawn(move || {
+                // The daemon keeps separate handles for writing.
+                let mut writer = stream.try_clone().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while matches!(reader.read_line(&mut line), Ok(length) if length > 0) {
+                    let _ = writer.write_all(line.as_bytes());
+                    line.clear();
+                }
+                served.fetch_sub(1, Ordering::AcqRel);
+            });
+        });
+        let clients: Vec<_> = (0..CLIENTS)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut done = 0;
+                    while done < CONNECTIONS_PER_CLIENT {
+                        // The accept backlog is short; a refused connect is retried.
+                        let Ok(stream) = Stream::connect(&path) else {
+                            std::thread::yield_now();
+                            continue;
+                        };
+                        let mut writer = stream.try_clone().unwrap();
+                        let mut reader = BufReader::new(stream);
+                        writer.write_all(b"ping\n").unwrap();
+                        let mut reply = String::new();
+                        reader.read_line(&mut reply).unwrap();
+                        assert_eq!(reply, "ping\n");
+                        done += 1;
+                    }
+                })
+            })
+            .collect();
+        for client in clients {
+            client.join().unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while open.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            open.load(Ordering::Acquire),
+            0,
+            "readers never saw the close"
+        );
+    }
+
+    /// The peer neither reads, writes nor closes, so only the shutdown can
+    /// end these calls.
+    #[test]
+    fn a_shutdown_ends_calls_that_other_threads_are_blocked_in() {
+        use std::io::Read;
+        use std::net::Shutdown;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        type Call = fn(&mut Stream) -> io::Result<usize>;
+        let read: Call = |stream| stream.read(&mut [0u8; 1]);
+        let write_until_it_fails: Call = |stream| loop {
+            stream.write_all(&[0u8; 64 * 1024])?;
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shutdown.sock");
+        let listener = bind_user_only(&path).unwrap();
+        for call in [read, write_until_it_fails] {
+            let _silent_peer = Stream::connect(&path).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            let control = stream.try_clone().unwrap();
+            let (ended, wait) = mpsc::channel();
+            std::thread::spawn(move || {
+                let first = call(&mut stream);
+                // One that starts after the shutdown does not wait either.
+                ended.send((first, stream.read(&mut [0u8; 1]))).unwrap();
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            control.shutdown(Shutdown::Both).unwrap();
+            let (first, later) = wait
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a shutdown must end the blocked call");
+            // Windows fails the calls; Linux ends the reads as end of stream.
+            assert!(!matches!(first, Ok(bytes) if bytes > 0), "{first:?}");
+            assert!(!matches!(later, Ok(bytes) if bytes > 0), "{later:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_timeout_ends_the_wait_and_loses_no_bytes() {
+        use std::io::{ErrorKind, Read};
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timeout.sock");
+        let listener = bind_user_only(&path).unwrap();
+        let mut client = Stream::connect(&path).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let mut buffer = [0u8; 8];
+        let started = Instant::now();
+        let error = server.read(&mut buffer).unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock),
+            "{error}"
+        );
+        assert!(started.elapsed() >= Duration::from_millis(40));
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        client.write_all(b"late").unwrap();
+        assert_eq!(server.read(&mut buffer).unwrap(), 4);
+        assert_eq!(&buffer[..4], b"late");
+        // Without a timeout the read waits for as long as it takes.
+        server.set_read_timeout(None).unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            client.write_all(b"more").unwrap();
+        });
+        assert_eq!(server.read(&mut buffer).unwrap(), 4);
+        assert_eq!(&buffer[..4], b"more");
+        writer.join().unwrap();
+        assert_eq!(server.read(&mut buffer).unwrap(), 0);
     }
 
     /// The boundary ADR-0305 relies on, checked without a second account: a

@@ -357,6 +357,8 @@ pub const PTY_DAEMON_HELLO_MAX_BYTES: usize = 4 * 1024;
 /// Concurrent daemon connections (one per terminal plus short control
 /// connections). Further connections are refused, not queued.
 pub const PTY_DAEMON_MAX_CONNECTIONS: usize = 256;
+/// Refused connections after the first are logged together once per this long.
+pub const PTY_DAEMON_REFUSAL_LOG_INTERVAL_MS: u64 = 60_000;
 /// Deadline for the authenticated handshake on a fresh daemon connection.
 /// It bounds the whole handshake, not each read, so a client trickling bytes
 /// cannot hold a connection slot past it.
