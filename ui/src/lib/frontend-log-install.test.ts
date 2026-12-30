@@ -20,10 +20,12 @@ it("불러오면 전역 console과 window에 설치하고, 되돌리면 원래�
   // 원래 출력이 테스트 로그를 채우지 않게 한다.
   const printed = vi.spyOn(console, "warn").mockImplementation(() => {});
   const before = console.warn;
+  const fetchBefore = window.fetch;
 
   ({ uninstallFrontendLog: uninstall } = await import("./frontend-log-install"));
 
   expect(console.warn).not.toBe(before);
+  expect(window.fetch).not.toBe(fetchBefore);
   console.warn("[install] wired");
   window.dispatchEvent(Object.assign(new Event("error"), { message: "Uncaught wired" }));
 
@@ -42,4 +44,5 @@ it("불러오면 전역 console과 window에 설치하고, 되돌리면 원래�
   uninstall();
   uninstall = undefined;
   expect(console.warn).toBe(before);
+  expect(window.fetch).toBe(fetchBefore);
 });
