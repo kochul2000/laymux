@@ -135,6 +135,12 @@ impl DaemonServer {
                     }
                     continue;
                 }
+                if let Some(refused) = refusals.due(Instant::now()) {
+                    tracing::warn!(
+                        refused,
+                        "PTY daemon refused connections at its limit earlier"
+                    );
+                }
                 self.connections.fetch_add(1, Ordering::AcqRel);
                 // Allocated under the admission lock so the idle monitor can
                 // also see connections that came and went between its polls.

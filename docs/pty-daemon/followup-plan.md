@@ -81,7 +81,7 @@ ADR-0301까지로 다음이 가능하다. PTY는 데몬이 소유하고 기본�
 
 **수정안**
 
-- **결정(ADR-0305):** named pipe 대신 **AF_UNIX(Windows 10 1803+)**를 쓴다. 동기 named pipe는 read timeout이 없어 handshake·spawn·종료 deadline을 다시 만들어야 하지만, AF_UNIX는 기존 socket 코드를 그대로 쓴다. socket 파일과 그 디렉터리에 현재 사용자·SYSTEM 전용 protected DACL을 건다(연결에 쓰기 권한 필요). 같은 방식으로 `lx` IPC(인증 없던 loopback TCP)도 옮긴다.
+- **결정(ADR-0305):** named pipe 대신 **AF_UNIX(Windows 10 1803+)**를 쓴다. 동기 named pipe는 read timeout이 없어 handshake·spawn·종료 deadline을 다시 만들어야 하지만, AF_UNIX는 기존 socket 코드를 그대로 쓴다(이후 Windows의 읽기와 `shutdown`에는 보완이 필요했다. [data-flow](../architecture/data-flow.md)의 데몬 IPC 절). socket 파일과 그 디렉터리에 현재 사용자·SYSTEM 전용 protected DACL을 건다(연결에 쓰기 권한 필요). 같은 방식으로 `lx` IPC(인증 없던 loopback TCP)도 옮긴다.
 - 기존 token과 HMAC 양방향 proof, 인증 전 연결 한도, handshake deadline은 유지한다.
 
 ### 3.4 분리 세션 인벤토리와 정리

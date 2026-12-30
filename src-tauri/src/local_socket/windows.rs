@@ -22,8 +22,9 @@ use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::windows::io::AsRawSocket;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use uds_windows::{SocketAddr, UnixListener, UnixStream};
@@ -34,19 +35,30 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 /// `WSAPoll` reports the state and not the event.
 const POLL_SLICE: Duration = Duration::from_secs(30);
 
+/// Longest a `shutdown` spends ending reads that were about to wait.
+const CANCEL_LIMIT: Duration = Duration::from_millis(200);
+
+/// Shared by every handle of one socket.
+#[derive(Debug, Default)]
+struct ReadState {
+    /// Reading was shut down on this side. `WSAPoll` does not report that,
+    /// while `recv` fails at once.
+    shut: AtomicBool,
+    /// Reads that saw `shut` unset and may be waiting, or be about to.
+    waiting: AtomicUsize,
+}
+
 #[derive(Debug)]
 pub struct Stream {
     socket: UnixStream,
-    /// Reading was shut down here, through this handle or a clone. `WSAPoll`
-    /// does not report that, while `recv` fails at once.
-    read_shut: Arc<AtomicBool>,
+    reads: Arc<ReadState>,
 }
 
 impl Stream {
     fn new(socket: UnixStream) -> Self {
         Self {
             socket,
-            read_shut: Arc::default(),
+            reads: Arc::default(),
         }
     }
 
@@ -57,7 +69,7 @@ impl Stream {
     pub fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
             socket: self.socket.try_clone()?,
-            read_shut: Arc::clone(&self.read_shut),
+            reads: Arc::clone(&self.reads),
         })
     }
 
@@ -72,27 +84,49 @@ impl Stream {
     /// `Shutdown::Both` also ends calls other threads are blocked in.
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         if how != Shutdown::Write {
-            self.read_shut.store(true, Ordering::Release);
+            self.reads.shut.store(true, Ordering::SeqCst);
         }
         let result = self.socket.shutdown(how);
         if how == Shutdown::Both {
+            self.cancel_pending();
+        }
+        result
+    }
+
+    /// End the calls blocked on this socket. A read may have checked `shut`
+    /// just before it was set and not wait yet, so there is nothing to cancel
+    /// for a moment: repeat until no read is left that could still wait.
+    fn cancel_pending(&self) {
+        let started = Instant::now();
+        loop {
             // SAFETY: the handle is open for as long as `self` is, and a null
             // `OVERLAPPED` names every pending request. Failing only means
             // that nothing was pending.
             unsafe { CancelIoEx(self.socket.as_raw_socket() as _, std::ptr::null()) };
+            if self.reads.waiting.load(Ordering::SeqCst) == 0 || started.elapsed() > CANCEL_LIMIT {
+                return;
+            }
+            thread::yield_now();
         }
-        result
     }
 
     /// Wait until a `recv` would return at once: bytes, the end of the stream
     /// or an error. Fails with `TimedOut` after the stream's read timeout.
     fn wait_readable(&self) -> io::Result<()> {
+        // Counted before `shut` is checked: a shutdown sees this read, or
+        // this read sees the shutdown.
+        self.reads.waiting.fetch_add(1, Ordering::SeqCst);
+        let result = self.poll_readable();
+        self.reads.waiting.fetch_sub(1, Ordering::SeqCst);
+        result
+    }
+
+    fn poll_readable(&self) -> io::Result<()> {
         let deadline = self
             .socket
             .read_timeout()?
             .map(|timeout| Instant::now() + timeout);
-        // Checked at every turn: a shutdown may come just before the wait.
-        while !self.read_shut.load(Ordering::Acquire) {
+        while !self.reads.shut.load(Ordering::SeqCst) {
             let wait = match deadline {
                 Some(deadline) => deadline
                     .saturating_duration_since(Instant::now())

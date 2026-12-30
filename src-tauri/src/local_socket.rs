@@ -209,6 +209,42 @@ mod tests {
         }
     }
 
+    /// The shutdown lands anywhere around the start of the read, also between
+    /// its last check and its wait, when there is nothing to cancel yet.
+    #[test]
+    fn a_shutdown_racing_the_start_of_a_read_still_ends_it() {
+        use std::io::Read;
+        use std::net::Shutdown;
+        use std::sync::{mpsc, Arc, Barrier};
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("race.sock");
+        let listener = bind_user_only(&path).unwrap();
+        for round in 0..6_000u64 {
+            let _silent_peer = Stream::connect(&path).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            let control = stream.try_clone().unwrap();
+            let start = Arc::new(Barrier::new(2));
+            let reader_start = Arc::clone(&start);
+            let (ended, wait) = mpsc::channel();
+            std::thread::spawn(move || {
+                reader_start.wait();
+                let _ = ended.send(stream.read(&mut [0u8; 1]));
+            });
+            start.wait();
+            let released = Instant::now();
+            while released.elapsed() < Duration::from_nanos(round % 25 * 500) {
+                std::hint::spin_loop();
+            }
+            control.shutdown(Shutdown::Both).unwrap();
+            let read = wait
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("round {round}: the read outlived the shutdown"));
+            assert!(!matches!(read, Ok(bytes) if bytes > 0), "{read:?}");
+        }
+    }
+
     #[test]
     fn a_read_timeout_ends_the_wait_and_loses_no_bytes() {
         use std::io::{ErrorKind, Read};
