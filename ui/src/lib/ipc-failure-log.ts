@@ -2,10 +2,12 @@
 //
 // Tauri는 커스텀 프로토콜 요청이 한 번 실패하면 페이지가 사는 동안 postMessage로 바꾸고,
 // 콘솔에는 오류만 찍는다. 요청은 전역 `fetch`를 지나므로 여기서 지켜본다.
-// 응답의 값과 오류는 그대로 돌려준다. 본문의 내용은 남기지 않는다.
+// 성공한 응답의 값은 그대로 돌려준다. 본문의 내용은 남기지 않는다. 엔진의 JSON 오류 문구는
+// 본문의 앞부분을 담고 Tauri가 그것을 콘솔에 찍으므로, 해석 실패는 고정된 문구로 바꾼다.
 
 /** `convertFileSrc(command, "ipc")`가 만드는 주소. 앞은 Windows, 뒤는 그 밖의 플랫폼이다. */
 const IPC_URL = /^(?:https?:\/\/ipc\.localhost|ipc:\/\/localhost)\/([^?#]*)/;
+const UNREADABLE = "IPC response body is not valid JSON";
 const MESSAGE = "[ipc] custom protocol request failed";
 
 /** 남긴 실패가 요청을 보내다 났는지, 본문을 읽다 났는지. */
@@ -38,12 +40,12 @@ export function installIpcFailureLog(
   const original = target.fetch;
 
   function watch(command: string, startedAt: number, response: Response): Response {
-    const failed = (error: unknown, body?: string) => {
+    const failed = (error: unknown, bytes?: number) => {
       fail(command, "body", startedAt, error, {
         status: response.status,
         contentType: response.headers.get("content-type"),
         tauriResponse: response.headers.get("tauri-response"),
-        ...(body === undefined ? {} : { bytes: new TextEncoder().encode(body).length }),
+        ...(bytes === undefined ? {} : { bytes }),
       });
     };
     const reading = async <T>(read: Promise<T>): Promise<T> => {
@@ -58,13 +60,14 @@ export function installIpcFailureLog(
     const arrayBuffer = response.arrayBuffer.bind(response);
     response.text = () => reading(text());
     response.arrayBuffer = () => reading(arrayBuffer());
-    // 해석하지 못한 본문의 길이를 알려면 문자열로 먼저 읽어야 한다.
+    // 해석하지 못한 본문의 길이를 알려면 바이트로 먼저 읽어야 한다.
     response.json = async () => {
-      const body = await reading(text());
+      const body = await reading(arrayBuffer());
       try {
-        return JSON.parse(body) as unknown;
-      } catch (error) {
-        failed(error, body);
+        return JSON.parse(new TextDecoder().decode(body)) as unknown;
+      } catch {
+        const error = new SyntaxError(UNREADABLE);
+        failed(error, body.byteLength);
         throw error;
       }
     };

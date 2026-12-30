@@ -12,14 +12,14 @@ function setup(respond: () => Promise<Response>) {
   return { original, target, report, uninstall };
 }
 
-function json(body: string) {
+function json(body: BodyInit) {
   return new Response(body, {
     headers: { "content-type": "application/json", "tauri-response": "ok" },
   });
 }
 
 describe("IPC 실패 기록", () => {
-  it("비어 있는 JSON 응답의 명령, 상태, 길이를 남기고 같은 실패를 돌려준다", async () => {
+  it("비어 있는 JSON 응답의 명령, 상태, 길이를 남기고 해석 실패로 거절한다", async () => {
     const { target, report } = setup(async () => json(""));
     const response = await target.fetch(COMMAND_URL, { method: "POST" });
 
@@ -38,13 +38,20 @@ describe("IPC 실패 기록", () => {
     });
   });
 
-  it("잘린 응답은 바이트 길이만 남기고 내용은 싣지 않는다", async () => {
-    const body = '{"비밀":"값';
+  it("글자 중간에서 잘린 응답도 받은 바이트 길이를 남긴다", async () => {
+    const body = new TextEncoder().encode('{"a":"값').slice(0, -1);
     const { target, report } = setup(async () => json(body));
+    await expect((await target.fetch(COMMAND_URL)).json()).rejects.toBeInstanceOf(SyntaxError);
+    expect(report.mock.calls[0][1]).toMatchObject({ bytes: body.length });
+  });
+
+  it("본문의 내용은 기록에도, Tauri가 콘솔에 찍을 오류에도 싣지 않는다", async () => {
+    const { target, report } = setup(async () => json('secret-pw-1234 {"a":1}'));
     const response = await target.fetch(COMMAND_URL);
-    await expect(response.json()).rejects.toBeInstanceOf(SyntaxError);
-    expect(report.mock.calls[0][1]).toMatchObject({ bytes: new TextEncoder().encode(body).length });
-    expect(JSON.stringify(report.mock.calls)).not.toMatch(/비밀|값/);
+    const error: unknown = await response.json().catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(SyntaxError);
+    expect(String(error) + String((error as Error).stack)).not.toContain("secret");
+    expect(JSON.stringify(report.mock.calls)).not.toContain("secret");
   });
 
   it("보내지 못한 요청을 남기고 같은 오류로 거절한다", async () => {
