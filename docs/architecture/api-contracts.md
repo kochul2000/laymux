@@ -2259,6 +2259,7 @@ src-tauri/src/
 │   ├── backend.rs            # PtyBackend 선택·DaemonEndpoint·세션 key
 │   ├── server.rs             # 데몬: 연결·세션 catalog
 │   ├── handshake.rs          # 데몬: 인증 handshake(전체 deadline·proof)
+│   ├── refusals.rs           # 데몬: 연결 거절 로그 묶기
 │   ├── idle.rs               # 데몬: idle 종료·GUI 없음 유예 종료 판정 (ADR-0312)
 │   ├── presence.rs           # GUI: 데몬마다 presence 연결 유지 (ADR-0312)
 │   ├── session.rs            # 데몬 세션: attach/detach·backlog·놓친 출력 전달(ADR-0309)
