@@ -17,8 +17,22 @@ export interface TerminalOutputBinaryNotice {
 const MAX_PACKET_BYTES = 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
+function isByte(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 255;
+}
+
+/**
+ * Tauri의 커스텀 프로토콜은 바이너리 응답을 `ArrayBuffer`로 주지만, 한 번 실패해 postMessage로
+ * 폴백한 뒤에는 같은 바이트를 숫자 배열로 준다 (ADR-0415). 그 밖의 값은 그대로 돌려주어
+ * 디코더가 거절하게 한다.
+ */
+function packetOf(response: unknown): unknown {
+  if (!Array.isArray(response) || response.length >= MAX_PACKET_BYTES) return response;
+  return response.every(isByte) ? new Uint8Array(response).buffer : response;
+}
+
 /** Metadata is decoded once; raw data remains a view of the IPC buffer. */
-export function decodeTerminalOutputBinary(packet: ArrayBuffer): TerminalOutputEnvelopePayload {
+export function decodeTerminalOutputBinary(packet: unknown): TerminalOutputEnvelopePayload {
   if (
     !(packet instanceof ArrayBuffer) ||
     packet.byteLength < 5 ||
@@ -61,7 +75,7 @@ export class TerminalOutputBinaryReceiver {
   private disposed = false;
 
   constructor(
-    private readonly pull: (notice: TerminalOutputBinaryNotice) => Promise<ArrayBuffer>,
+    private readonly pull: (notice: TerminalOutputBinaryNotice) => Promise<unknown>,
     private readonly receive: (envelope: TerminalOutputEnvelopePayload) => void,
     private readonly invalid: (error: Error) => void,
   ) {}
@@ -87,16 +101,16 @@ export class TerminalOutputBinaryReceiver {
       while (this.pending && !this.disposed) {
         const notice = this.pending;
         this.pending = undefined;
-        let packet: ArrayBuffer;
+        let packet: unknown;
         try {
-          packet = await this.pull(notice);
+          packet = packetOf(await this.pull(notice));
         } catch {
           // The exact watchdog repairs notification/read loss. Do not start
           // timeout retries beside an uncancellable physical read.
           continue;
         }
         if (this.disposed) return;
-        if (packet.byteLength === 0) continue; // receipt/retirement won the race
+        if (packet instanceof ArrayBuffer && packet.byteLength === 0) continue; // receipt/retirement won the race
         try {
           this.receive(decodeTerminalOutputBinary(packet));
         } catch (error) {

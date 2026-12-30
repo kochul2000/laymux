@@ -1739,7 +1739,7 @@ export async function onTerminalOutputV3(
 ): Promise<UnlistenFn> {
   const receiver = new TerminalOutputBinaryReceiver(
     (notice) =>
-      invoke<ArrayBuffer>("read_terminal_output_envelope_binary", {
+      invoke<ArrayBuffer | number[]>("read_terminal_output_envelope_binary", {
         id: terminalId,
         generation: notice.generation,
         token: notice.leaseToken,
