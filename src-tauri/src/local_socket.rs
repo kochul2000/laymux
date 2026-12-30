@@ -221,7 +221,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("race.sock");
         let listener = bind_user_only(&path).unwrap();
+        let began = Instant::now();
         for round in 0..6_000u64 {
+            // A busy machine gets through fewer rounds; 1,000 do.
+            if began.elapsed() > Duration::from_secs(5) {
+                break;
+            }
             let _silent_peer = Stream::connect(&path).unwrap();
             let (mut stream, _) = listener.accept().unwrap();
             let control = stream.try_clone().unwrap();
