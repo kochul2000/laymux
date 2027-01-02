@@ -364,6 +364,10 @@ pub const PTY_DAEMON_CONNECTION_MARKS: [usize; 3] = [
     PTY_DAEMON_MAX_CONNECTIONS / 2,
     PTY_DAEMON_MAX_CONNECTIONS / 4 * 3,
 ];
+/// How long taking over a running session waits for a daemon that turns
+/// connections away to have room again (ADR-0418), and how often it asks.
+pub const PTY_DAEMON_REFUSED_PATIENCE_MS: u64 = 2_000;
+pub const PTY_DAEMON_REFUSED_RETRY_MS: u64 = 200;
 /// Refused connections after the first are logged together once per this long.
 pub const PTY_DAEMON_REFUSAL_LOG_INTERVAL_MS: u64 = 60_000;
 /// Deadline for the authenticated handshake on a fresh daemon connection.

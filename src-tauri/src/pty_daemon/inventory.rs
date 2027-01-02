@@ -31,7 +31,8 @@ pub enum PtySessionState {
     /// a dock) will adopt it when it mounts. Never ended from here.
     AwaitingPane,
     /// No client and no pane that will ever adopt it: left by a GUI that
-    /// crashed before its layout was saved.
+    /// crashed before its layout was saved, or hidden behind the new session
+    /// its pane got instead (ADR-0418).
     Detached,
     /// Attached by a client that is not one of this GUI's panes.
     OtherClient,
@@ -219,7 +220,7 @@ pub fn inventory(known: &KnownTerminals) -> Result<PtySessionInventory, String> 
                         .push(unavailable(DaemonProblem::NotAnswering, None));
                 }
             },
-            GenerationState::Unreachable => inventory
+            GenerationState::Refusing(_) | GenerationState::Unreachable => inventory
                 .unavailable_daemons
                 .push(unavailable(DaemonProblem::NotAnswering, None)),
             GenerationState::Incompatible(protocol) => inventory
@@ -229,6 +230,28 @@ pub fn inventory(known: &KnownTerminals) -> Result<PtySessionInventory, String> 
     }
     sort_entries(&mut inventory.sessions);
     Ok(inventory)
+}
+
+/// The detached sessions the periodic cleanup may end on its own. One of
+/// another generation whose pane still exists is not among them: the pane got
+/// a new session because that daemon could not be reached, and nobody chose to
+/// give the earlier work up (ADR-0418). It stays until the user ends it or
+/// removes the pane.
+pub fn sweepable(inventory: PtySessionInventory, known: &KnownTerminals) -> Vec<ListedSession> {
+    let current = inventory.current_daemon;
+    inventory
+        .sessions
+        .into_iter()
+        .filter(|entry| {
+            entry.state == PtySessionState::Detached
+                && (current.as_ref() == Some(&entry.daemon) || !known.restores(&entry.terminal_id))
+        })
+        .map(|entry| ListedSession {
+            daemon: entry.daemon,
+            session_id: entry.session_id,
+            attach_epoch: entry.attach_epoch,
+        })
+        .collect()
 }
 
 /// End a session listed as detached with `attach_epoch`. The session is
@@ -537,6 +560,45 @@ mod tests {
         );
         assert_eq!(entries[2].attach_epoch, 3);
         assert_eq!(entries[2].profile.as_deref(), Some("PowerShell"));
+    }
+
+    #[test]
+    fn the_cleanup_leaves_work_hidden_behind_a_panes_new_session() {
+        let current = "g3-00000000000a";
+        let earlier = "g3-00000000000b";
+        let mut known = known(&["pane-a"], &["pane-a"]);
+        known.adoption_seen.insert("pane-a".into());
+        let mut sessions = classify(
+            vec![
+                // Its pane runs another session, in the current generation.
+                session("a#1", "pane-a", false, false),
+                // Its pane is gone from the layout.
+                session("gone#1", "pane-gone", false, false),
+            ],
+            earlier,
+            &endpoint(),
+            &known,
+        );
+        sessions.extend(classify(
+            vec![session("a#2", "pane-a", false, false)],
+            current,
+            &endpoint(),
+            &known,
+        ));
+        assert!(sessions
+            .iter()
+            .all(|entry| entry.state == PtySessionState::Detached));
+        let inventory = PtySessionInventory {
+            daemon_running: true,
+            current_daemon: Some(current.into()),
+            sessions,
+            unavailable_daemons: vec![],
+        };
+        let swept: Vec<_> = sweepable(inventory, &known)
+            .into_iter()
+            .map(|listed| listed.session_id)
+            .collect();
+        assert_eq!(swept, ["gone#1", "a#2"]);
     }
 
     #[test]

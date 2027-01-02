@@ -3,7 +3,7 @@
 //! long-lived per-terminal connection lives in `client`.
 
 use std::io::{self, BufReader};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::discovery::{generate_token, handshake_proof, tokens_match};
 use super::transport::{self, Stream};
@@ -11,7 +11,67 @@ use super::wire::{
     read_frame, write_control, ClientMessage, DaemonMessage, Frame, SessionInfo, PROTOCOL_VERSION,
 };
 use super::DaemonEndpoint;
-use crate::constants::{PTY_DAEMON_HANDSHAKE_TIMEOUT_MS, PTY_DAEMON_TERMINATE_REQUEST_TIMEOUT_MS};
+use crate::constants::{
+    PTY_DAEMON_HANDSHAKE_TIMEOUT_MS, PTY_DAEMON_REFUSED_PATIENCE_MS, PTY_DAEMON_REFUSED_RETRY_MS,
+    PTY_DAEMON_TERMINATE_REQUEST_TIMEOUT_MS,
+};
+
+/// The daemon closed the connection without answering the hello. That is how
+/// one at its connection limit turns everyone away: it is alive and so are
+/// its sessions, and there may be room again in a moment. A type of its own,
+/// since the OS reports an endpoint nobody listens on with similar kinds.
+#[derive(Debug)]
+struct Refusal(String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PTY daemon closed the connection before answering: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+pub(super) fn is_refusal(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Refusal>())
+}
+
+fn refusal(reason: impl std::fmt::Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::ConnectionRefused,
+        Refusal(reason.to_string()),
+    )
+}
+
+/// Which end noticed the close, and when, decides the error the OS reports.
+fn hello_error(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe
+        | io::ErrorKind::UnexpectedEof => refusal(error),
+        _ => error,
+    }
+}
+
+/// Repeat `attempt` while the daemon refuses it, for a bounded time. Only for
+/// taking over a session that already runs: after an update the connections of
+/// the GUI that just exited may still be closing. Periodic callers must not
+/// wait here, they would only add to the load.
+pub(super) fn while_refused<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let deadline = Instant::now() + Duration::from_millis(PTY_DAEMON_REFUSED_PATIENCE_MS);
+    loop {
+        match attempt() {
+            Err(error) if is_refusal(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(PTY_DAEMON_REFUSED_RETRY_MS));
+            }
+            result => return result,
+        }
+    }
+}
 
 /// Open an authenticated connection to the daemon.
 pub(crate) fn connect_authenticated(
@@ -39,9 +99,10 @@ fn connect_authenticated_within(
             protocol_version: PROTOCOL_VERSION,
             nonce: nonce.clone(),
         },
-    )?;
+    )
+    .map_err(hello_error)?;
     let mut reader = BufReader::new(stream);
-    match read_frame::<_, DaemonMessage>(&mut reader)? {
+    match read_frame::<_, DaemonMessage>(&mut reader).map_err(hello_error)? {
         Some(Frame::Control(DaemonMessage::HelloOk {
             protocol_version,
             proof,
@@ -59,6 +120,7 @@ fn connect_authenticated_within(
         Some(Frame::Control(DaemonMessage::Error { message })) => {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, message))
         }
+        None => return Err(refusal("end of stream")),
         other => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

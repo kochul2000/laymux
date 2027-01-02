@@ -71,10 +71,13 @@ pub async fn save_terminal_display_context(
         return Ok(false);
     };
     let saved_context = context.clone();
-    let accepted = tokio::task::spawn_blocking(move || owner.save(context))
+    let saved = tokio::task::spawn_blocking(move || owner.save(context))
         .await
         .map_err(|_| "terminal display context transfer task failed".to_owned())??;
-    if accepted {
+    // A refusal is not a reason to stop: the GUI keeps its own copy and sends
+    // the next change. Only a context no one will take ends the sync.
+    let keep_sending = saved != crate::pty_daemon::ContextSave::NotTaken;
+    if keep_sending {
         let mut terminals = state.terminals.lock_or_err()?;
         let current = crate::terminal_output::terminal_output_session_for(
             &state.terminal_protocol_states,
@@ -86,7 +89,7 @@ pub async fn save_terminal_display_context(
             }
         }
     }
-    Ok(accepted)
+    Ok(keep_sending)
 }
 
 fn prepare_context(

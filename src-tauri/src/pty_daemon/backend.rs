@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::client::MissedOutput;
-use super::control::{list_sessions, terminate_by_id};
+use super::control::{list_sessions, terminate_by_id, while_refused};
 use super::discovery::DaemonRoot;
 use super::launcher;
 use super::wire::SessionInfo;
@@ -21,6 +21,17 @@ use crate::pty::PtyBackend;
 pub struct DaemonEndpoint {
     pub(crate) endpoint: String,
     pub(crate) token: String,
+}
+
+impl DaemonEndpoint {
+    /// The daemon generation, for logs: the directory its socket is in.
+    pub(crate) fn generation(&self) -> &str {
+        std::path::Path::new(&self.endpoint)
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+    }
 }
 
 impl std::fmt::Debug for DaemonEndpoint {
@@ -167,6 +178,13 @@ pub fn terminal_backend(terminal_id: &str, profile: &str, allow_adopt: bool) -> 
                     .map(|(_, sessions)| sessions.as_slice())
                     .collect();
                 let choice = choose_adoption(&listings, terminal_id, profile);
+                if !choice.kept.is_empty() {
+                    tracing::warn!(
+                        terminal_id,
+                        sessions = ?choice.kept,
+                        "other PTY daemon generations still run sessions of this terminal; leaving them running"
+                    );
+                }
                 end_stale_sessions(&catalogs, choice.stale);
                 choice.adopt.map(|(catalog, session_id)| {
                     super::presence::keep(&catalogs[catalog].0);
@@ -201,7 +219,7 @@ fn catalogs(
 ) -> Result<Vec<(DaemonEndpoint, Vec<SessionInfo>)>, String> {
     let mut catalogs = vec![(
         endpoint.clone(),
-        list_sessions(endpoint).map_err(|error| error.to_string())?,
+        while_refused(|| list_sessions(endpoint)).map_err(|error| error.to_string())?,
     )];
     catalogs.extend(other_generations(root, current)?);
     Ok(catalogs)
@@ -225,15 +243,24 @@ fn other_generations(root: &DaemonRoot, current: &str) -> Result<Vec<Catalog>, S
     }
     let mut catalogs = Vec::new();
     for live in launcher::live_generations(root, |generation| generation != current)? {
-        let launcher::GenerationState::Ready(endpoint) = live.state else {
-            continue;
+        let endpoint = match live.state {
+            launcher::GenerationState::Ready(endpoint)
+            | launcher::GenerationState::Refusing(endpoint) => endpoint,
+            launcher::GenerationState::Unreachable => {
+                tracing::warn!(generation = %live.generation, "PTY daemon generation does not answer; panes it may hold start new sessions");
+                continue;
+            }
+            launcher::GenerationState::Incompatible(_) => continue,
         };
+        // Taking a refusal for "no sessions" opens new shells next to running
+        // work, so a daemon that is full is asked again for a moment.
+        let sessions = while_refused(|| list_sessions(&endpoint));
         // Its sessions may wait for a pane this GUI has not mounted yet.
         super::presence::keep(&endpoint);
-        match list_sessions(&endpoint) {
+        match sessions {
             Ok(sessions) => catalogs.push((endpoint, sessions)),
             Err(error) => {
-                tracing::warn!(generation = %live.generation, %error, "PTY daemon generation did not list its sessions");
+                tracing::warn!(generation = %live.generation, %error, "PTY daemon generation did not list its sessions; panes it may hold start new sessions");
             }
         }
     }
@@ -262,17 +289,24 @@ fn collect_unused_generations_once(root: &DaemonRoot, current: &str) {
 struct AdoptionChoice {
     /// (catalog index, session id)
     adopt: Option<(usize, String)>,
-    /// Other detached sessions of this terminal. A pane shows one session,
-    /// so these could never be adopted and would only keep running unseen.
-    /// (catalog index, session id, attach epoch when listed)
+    /// Other detached sessions of this terminal in the same generation. A
+    /// pane shows one session, so these could never be adopted and would only
+    /// keep running unseen. (catalog index, session id, attach epoch when
+    /// listed)
     stale: Vec<(usize, String, u64)>,
+    /// Detached sessions of this terminal in other generations. An earlier GUI
+    /// may have opened a new shell only because that daemon turned it away, so
+    /// the user never gave this work up (ADR-0418). The session list in the
+    /// settings shows them and can end them.
+    kept: Vec<String>,
 }
 
 /// A session is a candidate when it belongs to this terminal, no GUI holds
 /// it, and it is neither exiting nor being terminated. The first candidate
 /// wins: catalogs are in preference order (the current generation first),
 /// and within one the newest by that daemon's creation order. It is adopted
-/// if it was started with the same profile; every other candidate is stale.
+/// if it was started with the same profile; every other candidate of its
+/// generation is stale, and those of other generations are kept.
 fn choose_adoption(
     catalogs: &[&[SessionInfo]],
     terminal_id: &str,
@@ -299,14 +333,24 @@ fn choose_adoption(
                 .is_some_and(|started_with| started_with == profile)
         })
         .map(|(catalog, first)| (*catalog, first.session_id.clone()));
-    let stale = candidates
-        .iter()
+    let preferred = candidates.first().map(|(catalog, _)| *catalog);
+    let (same, other): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
         .filter(|(catalog, session)| {
             adopt.as_ref() != Some(&(*catalog, session.session_id.clone()))
         })
-        .map(|(catalog, session)| (*catalog, session.session_id.clone(), session.attach_epoch))
-        .collect();
-    AdoptionChoice { adopt, stale }
+        .partition(|(catalog, _)| Some(*catalog) == preferred);
+    AdoptionChoice {
+        adopt,
+        stale: same
+            .into_iter()
+            .map(|(catalog, session)| (catalog, session.session_id.clone(), session.attach_epoch))
+            .collect(),
+        kept: other
+            .into_iter()
+            .map(|(_, session)| session.session_id.clone())
+            .collect(),
+    }
 }
 
 /// Each request carries the epoch the session was listed with, so one that
@@ -374,7 +418,8 @@ mod tests {
             ),
             AdoptionChoice {
                 adopt: None,
-                stale: vec![]
+                stale: vec![],
+                kept: vec![]
             }
         );
         assert_eq!(
@@ -421,7 +466,9 @@ mod tests {
         let earlier = [info("old", "pane-a", 50, "PS")];
         let choice = choose_adoption(&[&current, &earlier], "pane-a", "PS");
         assert_eq!(choice.adopt, Some((0, "new".into())));
-        assert_eq!(choice.stale, vec![(1, "old".to_owned(), 1)]);
+        // The earlier one may be work the user lost sight of, not a leftover.
+        assert!(choice.stale.is_empty());
+        assert_eq!(choice.kept, ["old"]);
     }
 
     #[test]

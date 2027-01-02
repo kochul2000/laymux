@@ -98,21 +98,13 @@ pub struct TerminateDetachedPtySessionsRequest {
 
 /// End the daemon sessions this GUI's panes will never adopt (ADR-0312):
 /// ones left by a GUI that crashed before its layout was saved. A session the
-/// saved layout still awaits, or another client holds, is left alone, and
+/// saved layout still awaits, another client holds, or an earlier build's
+/// daemon runs for a pane that still exists (ADR-0418) is left alone, and
 /// each is ended with the epoch it was listed with. A failed listing or an
 /// unreadable layout ends nothing.
 pub fn sweep_detached_pty_sessions(state: &AppState) {
     let swept = known_terminals(state).and_then(|known| {
-        let listed: Vec<ListedSession> = pty_daemon::inventory(&known)?
-            .sessions
-            .into_iter()
-            .filter(|entry| entry.state == pty_daemon::PtySessionState::Detached)
-            .map(|entry| ListedSession {
-                daemon: entry.daemon,
-                session_id: entry.session_id,
-                attach_epoch: entry.attach_epoch,
-            })
-            .collect();
+        let listed = pty_daemon::sweepable(pty_daemon::inventory(&known)?, &known);
         if listed.is_empty() {
             return Ok(None);
         }

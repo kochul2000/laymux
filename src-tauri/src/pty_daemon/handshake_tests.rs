@@ -7,11 +7,12 @@ use std::time::{Duration, Instant};
 
 use portable_pty::PtySystem;
 
-use super::control::{connect_authenticated, list_sessions};
+use super::client::DaemonPtySystem;
+use super::control::{connect_authenticated, is_refusal, list_sessions};
 use super::discovery::{generate_token, write_discovery, DaemonPaths, Discovery};
 use super::launcher::find_running;
 use super::server::{input_delay, DaemonServer};
-use super::tests::{size, sleeper, spawning, TestDaemon, TIMEOUT};
+use super::tests::{raw_spawn, size, sleeper, spawning, TestDaemon, TIMEOUT};
 use super::transport::{self, Listener};
 use super::wire::PROTOCOL_VERSION;
 use super::wire::{read_frame, write_control, ClientMessage, DaemonMessage, Frame};
@@ -282,11 +283,8 @@ fn a_daemon_that_never_answers_spawn_fails_the_spawn_instead_of_hanging() {
     assert!(started.elapsed() < Duration::from_secs(15));
 }
 
-#[test]
-fn connections_past_the_limit_are_refused_until_slots_free_up() {
-    use crate::constants::PTY_DAEMON_MAX_CONNECTIONS;
-
-    let daemon = TestDaemon::start();
+/// Take every slot the daemon has left. Dropping the result frees them.
+fn fill(daemon: &TestDaemon) -> Vec<transport::Stream> {
     // Connect with a short retry: the accept backlog is smaller than the limit.
     let connect = || {
         let deadline = Instant::now() + TIMEOUT;
@@ -300,10 +298,19 @@ fn connections_past_the_limit_are_refused_until_slots_free_up() {
             }
         }
     };
-    let held: Vec<_> = (0..PTY_DAEMON_MAX_CONNECTIONS).map(|_| connect()).collect();
+    (0..crate::constants::PTY_DAEMON_MAX_CONNECTIONS)
+        .map(|_| connect())
+        .collect()
+}
+
+#[test]
+fn connections_past_the_limit_are_refused_until_slots_free_up() {
+    let daemon = TestDaemon::start();
+    let held = fill(&daemon);
     // Accepted in order, so by the time this one is accepted every held
     // connection has been counted and it is refused instead of queued.
-    assert!(connect_authenticated(&daemon.endpoint).is_err());
+    let refused = connect_authenticated(&daemon.endpoint).unwrap_err();
+    assert!(is_refusal(&refused), "{refused:?}");
 
     drop(held);
     let deadline = Instant::now() + TIMEOUT;
@@ -311,4 +318,90 @@ fn connections_past_the_limit_are_refused_until_slots_free_up() {
         assert!(Instant::now() < deadline, "slots were never released");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn a_full_daemon_is_seen_as_alive_and_refusing() {
+    use super::launcher::{live_generations, GenerationState};
+
+    let daemon = TestDaemon::start();
+    let dir = tempfile::tempdir().unwrap();
+    let root = super::DaemonRoot::in_dir(dir.path());
+    let paths = root.named_generation("g3-000000000001").unwrap();
+    paths.ensure_dir().unwrap();
+    let lock = std::fs::File::create(paths.lock_file()).unwrap();
+    lock.try_lock().unwrap();
+    write_discovery(
+        &paths,
+        &Discovery {
+            pid: std::process::id(),
+            endpoint: daemon.endpoint.endpoint.clone(),
+            token: daemon.endpoint.token.clone(),
+            protocol_version: PROTOCOL_VERSION,
+        },
+    )
+    .unwrap();
+
+    let _held = fill(&daemon);
+    let live = live_generations(&root, |_| true).unwrap();
+    assert!(
+        matches!(live[0].state, GenerationState::Refusing(_)),
+        "{live:?}"
+    );
+}
+
+#[test]
+fn an_endpoint_nobody_listens_on_is_not_a_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (listener, endpoint) = Listener::bind(dir.path()).unwrap();
+    drop(listener);
+    let token = generate_token().unwrap();
+    let error = connect_authenticated(&DaemonEndpoint { endpoint, token }).unwrap_err();
+    assert!(!is_refusal(&error), "{error:?}");
+}
+
+#[test]
+fn a_full_daemon_keeps_its_session_and_takes_it_back_when_it_has_room() {
+    use super::display_context::{ContextSave, DisplayContext};
+
+    let daemon = TestDaemon::start();
+    let (writer, reader) = raw_spawn(&daemon.endpoint, "pane-full#1", sleeper());
+    drop((writer, reader));
+    let deadline = Instant::now() + TIMEOUT;
+    while list_sessions(&daemon.endpoint).unwrap()[0].attached {
+        assert!(Instant::now() < deadline, "never detached");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let held = fill(&daemon);
+    let refused = connect_authenticated(&daemon.endpoint).unwrap_err();
+    assert!(is_refusal(&refused), "{refused:?}");
+    // The connections of a GUI that just exited close a moment later.
+    let freeing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(held);
+    });
+    let system = DaemonPtySystem::adopt(
+        daemon.endpoint.clone(),
+        "pane-full#1".into(),
+        Default::default(),
+    );
+    let pair = system.openpty(size()).expect("waits for a free slot");
+    let child = pair.slave.spawn_command(sleeper()).unwrap();
+    freeing.join().unwrap();
+
+    let owner = system.display_context_owner();
+    let context = || DisplayContext(r#"{"version":1}"#.into());
+    let held = fill(&daemon);
+    // Refused is neither an error, which would stop an update, nor "this
+    // daemon cannot store it", which would end the sync for good.
+    assert_eq!(owner.save(context()), Ok(ContextSave::Refused));
+    drop(held);
+    let deadline = Instant::now() + TIMEOUT;
+    while owner.save(context()) != Ok(ContextSave::Stored) {
+        assert!(Instant::now() < deadline, "never stored again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(daemon.server.session_count(), 1);
+    drop((child, pair));
 }

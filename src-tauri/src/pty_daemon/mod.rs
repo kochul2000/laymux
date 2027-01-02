@@ -51,11 +51,11 @@ pub use client::{DaemonPtySystem, MissedOutput};
 pub use control::{list_sessions, terminate_session};
 pub use discovery::{DaemonPaths, DaemonRoot};
 pub use display_context::{
-    load_contexts as load_display_contexts, DisplayContext, DisplayContextOwner,
+    load_contexts as load_display_contexts, ContextSave, DisplayContext, DisplayContextOwner,
 };
 pub use entry::run_daemon_main;
 pub use inventory::{
-    inventory, terminate as terminate_listed_session, terminate_detached, DaemonProblem,
+    inventory, sweepable, terminate as terminate_listed_session, terminate_detached, DaemonProblem,
     KnownTerminals, ListedSession, PtySessionEntry, PtySessionInventory, PtySessionState,
     TerminateDetachedResult, TerminateOutcome, UnavailableDaemon,
 };
