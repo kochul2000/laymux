@@ -1,6 +1,6 @@
 # 0295. Codex 대화 귀속을 평상시 저장과 종료 확인이 공유한다
 
-- Status: Accepted
+- Status: Accepted (partially superseded by [0416](0416-hook-session-rebinding.md))
 - Superseded by: [ADR-0299](0299-portable-settings-and-local-sqlite-state.md), settings.json 복원 상태 SoT 및 저장 완료 receipt의 영속 revision 경계에 한정한다.
 - Date: 2026-10-06
 - Source: 사용자 PC 재부팅 후 대화 복원·종료 지연 수정 및 dev/TDD 검증 요청, [ADR-0222](0222-agent-session-checkpoint-coordinator.md), [ADR-0292](0292-codex-hook-lifecycle-session-proof.md), [ADR-0294](0294-codex-process-bound-lifecycle-proof.md), architecture/data-flow.md §13.5

@@ -1064,7 +1064,7 @@ export interface ClaudeSettings {
 
 export interface CodexSettings {
   stateDetection?: "heuristic" | "hooks";
-  /** Discard unsent text and verify /status before close/update (default: true). */
+  /** @deprecated 이전 설정과의 호환을 위해 값만 보존합니다. */
   verifySessionOnExit: boolean;
   /**
    * Command that launches the Codex CLI (default: "codex"). Flags belong here —

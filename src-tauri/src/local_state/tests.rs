@@ -1,6 +1,7 @@
 use super::models::AttributionCoverage;
 use super::*;
 use crate::settings::Settings;
+mod live_titles;
 fn fixture() -> (tempfile::TempDir, LocalStateStore, LocalSessionSnapshot) {
     let temp = tempfile::tempdir().unwrap();
     let store = LocalStateStore::new(temp.path().join("state.db"));

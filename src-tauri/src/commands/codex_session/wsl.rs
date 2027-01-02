@@ -3,6 +3,7 @@
 //! the guest run table (ADR-0335).
 
 use super::lifecycle::ProcessRows;
+use super::store::ProbeFailure;
 use crate::commands::wsl_agent_session::WslAgentProcess;
 use crate::lock_ext::MutexExt;
 use crate::state::AppState;
@@ -14,6 +15,9 @@ use std::time::{Duration, Instant};
 const BATCH_NAME: &str = "laymux-wsl-codex-probe";
 const BATCH_HEADER: &str = "LAYMUX_WSL_CODEX_BATCH_V1";
 const BATCH_END: &str = "LAYMUX_WSL_CODEX_BATCH_END";
+/// Only a reader that rechecked the pane marker after a failed DB read can
+/// attest this. Unknown exit codes (including 1 from old readers) are vetoes.
+const VERIFIED_WITHOUT_DIAGNOSTICS: u8 = 3;
 
 /// Runs the bundled reader once per `(PID, pane marker)` pair inside one guest
 /// shell, in order. Every value — the reader's path included — arrives as argv
@@ -47,7 +51,7 @@ pub(super) fn read_rows_batch(
     processes: &HashMap<String, Option<WslAgentProcess>>,
     observation: GuestObservation,
     deadline: Instant,
-) -> HashMap<String, Result<ProcessRows, String>> {
+) -> HashMap<String, Result<ProcessRows, ProbeFailure>> {
     if observation.is_reusable() {
         return read_cached_rows(state, processes);
     }
@@ -57,7 +61,7 @@ pub(super) fn read_rows_batch(
 fn read_cached_rows(
     state: &AppState,
     processes: &HashMap<String, Option<WslAgentProcess>>,
-) -> HashMap<String, Result<ProcessRows, String>> {
+) -> HashMap<String, Result<ProcessRows, ProbeFailure>> {
     processes
         .iter()
         .filter_map(|(id, process)| {
@@ -107,7 +111,9 @@ fn read_cached_rows(
                     let mut rows = parse_batch_output(&output, args.len() / 2)?;
                     return require_identity(rows.remove(index)?, process.pid);
                 }
-                Err("Codex ownership awaits a targeted observation".into())
+                Err(ProbeFailure::Rejected(
+                    "Codex ownership awaits a targeted observation".into(),
+                ))
             })();
             Some((id.clone(), result))
         })
@@ -120,7 +126,7 @@ fn read_rows_batch_with<R>(
     observation: GuestObservation,
     deadline: Instant,
     run: R,
-) -> HashMap<String, Result<ProcessRows, String>>
+) -> HashMap<String, Result<ProcessRows, ProbeFailure>>
 where
     R: Fn(&str, &[Pane], Duration) -> Result<Vec<u8>, String> + Clone + Send + 'static,
 {
@@ -142,7 +148,7 @@ where
         Err(error) => {
             let error = error.to_string();
             for (_, terminal_id) in by_distro.into_values().flatten() {
-                results.insert(terminal_id, Err(error.clone()));
+                results.insert(terminal_id, Err(ProbeFailure::Rejected(error.clone())));
             }
             return results;
         }
@@ -184,7 +190,7 @@ where
             }
             Err(error) => {
                 for (_, terminal_id) in chunk {
-                    results.insert(terminal_id, Err(error.clone()));
+                    results.insert(terminal_id, Err(ProbeFailure::Rejected(error.clone())));
                 }
             }
         }
@@ -197,7 +203,7 @@ where
 fn parse_batch_output(
     output: &[u8],
     panes: usize,
-) -> Result<Vec<Result<ProcessRows, String>>, String> {
+) -> Result<Vec<Result<ProcessRows, ProbeFailure>>, String> {
     let text = std::str::from_utf8(output).map_err(|_| "WSL Codex diagnostics were not UTF-8")?;
     let lines: Vec<&str> = text.lines().collect();
     if lines.first().copied() != Some(BATCH_HEADER) || lines.last().copied() != Some(BATCH_END) {
@@ -222,19 +228,26 @@ fn parse_batch_output(
             let status: u8 = status
                 .parse()
                 .map_err(|_| "WSL Codex diagnostics row had an invalid status".to_string())?;
-            Ok(if status == 0 {
-                serde_json::from_str::<ProcessRows>(json)
-                    .map_err(|error| format!("invalid WSL Codex diagnostics: {error}"))
-            } else {
-                Err(format!("WSL Codex probe exited with {status}"))
+            Ok(match status {
+                0 => serde_json::from_str::<ProcessRows>(json).map_err(|error| {
+                    ProbeFailure::Rejected(format!("invalid WSL Codex diagnostics: {error}"))
+                }),
+                VERIFIED_WITHOUT_DIAGNOSTICS if json.is_empty() => Err(ProbeFailure::Unavailable(
+                    "WSL Codex process has no usable diagnostic log".into(),
+                )),
+                _ => Err(ProbeFailure::Rejected(format!(
+                    "WSL Codex probe exited with {status}"
+                ))),
             })
         })
         .collect()
 }
 
-fn require_identity(rows: ProcessRows, pid: u32) -> Result<ProcessRows, String> {
+fn require_identity(rows: ProcessRows, pid: u32) -> Result<ProcessRows, ProbeFailure> {
     if !rows.process_uuid.starts_with(&format!("pid:{pid}:")) {
-        return Err("WSL Codex diagnostic process identity mismatch".into());
+        return Err(ProbeFailure::Conflict(
+            "WSL Codex diagnostic process identity mismatch",
+        ));
     }
     Ok(rows)
 }

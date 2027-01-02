@@ -78,7 +78,8 @@ function terminalAttributionState(
   const attribution = runtime.backendAttributions[terminalId];
   if (!attribution) return "unknown";
   if (
-    (attribution.state === "noAgent" || attribution.state === "activeButUnidentified") &&
+    (attribution.state === "noAgent" ||
+      (attribution.state === "activeButUnidentified" && attribution.provider)) &&
     runtime.attributionPendingTerminalIds.has(terminalId)
   ) {
     return "unknown";

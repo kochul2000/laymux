@@ -14,7 +14,7 @@ mod close;
 #[cfg(test)]
 use close::run_hidden_close_batch;
 pub use close::*;
-pub(crate) mod codex_status;
+
 pub(crate) mod diagnostic;
 mod eviction;
 mod eviction_record;
@@ -79,8 +79,7 @@ pub struct HiddenTerminalEvictionResult {
 pub struct SessionCheckpointRuntime {
     pub(crate) receipts: Mutex<receipt::ReceiptRegistry>,
     pub(crate) hints: hints::CheckpointHints,
-    pub(crate) codex_status: Mutex<Option<codex_status::CodexStatusCheckpoint>>,
-    update_request_id: AtomicU64,
+    pub(crate) close_token: Mutex<Option<String>>,
     next_request_id: AtomicU64,
     pending: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<CheckpointResponse>>>,
     finalizing: AtomicBool,
@@ -106,8 +105,7 @@ impl Default for SessionCheckpointRuntime {
         Self {
             receipts: Mutex::new(receipt::ReceiptRegistry::default()),
             hints: hints::CheckpointHints::default(),
-            codex_status: Mutex::new(None),
-            update_request_id: AtomicU64::new(0),
+            close_token: Mutex::new(None),
             next_request_id: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             finalizing: AtomicBool::new(false),
@@ -144,11 +142,6 @@ impl SessionCheckpointRuntime {
             .store(true, Ordering::Release);
     }
 
-    pub(crate) fn owns_update_checkpoint(&self, request_id: u64) -> Result<bool, String> {
-        Ok(self.is_finalizing()
-            && self.update_request_id.load(Ordering::Acquire) == request_id
-            && self.has_pending_request(request_id)?)
-    }
     pub fn has_pending_request(&self, request_id: u64) -> Result<bool, String> {
         Ok(self.pending.lock_or_err()?.contains_key(&request_id))
     }
@@ -365,13 +358,6 @@ async fn request_frontend_checkpoint_for_terminals(
         .pending
         .lock_or_err()?
         .insert(request_id, sender);
-
-    if reason == "update" {
-        state
-            .session_checkpoint
-            .update_request_id
-            .store(request_id, Ordering::Release);
-    }
 
     let timeout = response_timeout(reason);
     let request = SessionCheckpointRequest {

@@ -3,17 +3,6 @@ import type { ExitProgress } from "./lifecycle-progress";
 
 export const closeActions = {
   geometry: ["창 위치 저장", "Saving window position"],
-  discover: ["Codex 대화와 실행 프로세스 확인", "Identifying Codex sessions"],
-  inspect: ["Codex 입력 상태 확인", "Checking Codex input"],
-  interrupt: ["Codex 작업 중단 대기", "Waiting for Codex to stop"],
-  dismiss: ["Codex 메뉴 닫기", "Closing Codex menu"],
-  resize: ["터미널 크기 조정", "Resizing terminal"],
-  clear: ["빈 입력칸 확인", "Checking for empty input"],
-  select: ["/status 선택 확인", "Checking /status selection"],
-  submit: ["/status 실행", "Running /status"],
-  response: ["/status 응답 확인", "Reading /status"],
-  sessionTab: ["Session 탭 확인", "Reading Session tab"],
-  seal: ["대화 확인 결과 확정", "Finalizing session checks"],
   reuse: ["저장된 복원 정보 재사용", "Reusing saved sessions"],
   partial: ["확인된 세션부터 저장", "Saving verified sessions"],
   save: ["세션 저장 준비", "Preparing to save sessions"],
@@ -21,7 +10,6 @@ export const closeActions = {
   recheck: ["대화 변경 여부 재확인", "Rechecking terminal sessions"],
   write: ["복원 정보 기록", "Writing restore data"],
   complete: ["저장 결과 확인", "Checking saved sessions"],
-  release: ["터미널 크기 복구", "Restoring terminal sizes"],
   interrupting: ["종료 신호 전달", "Sending interrupts"],
   settling: ["마지막 출력 대기", "Waiting for final output"],
   caching: ["터미널 기록 저장", "Saving terminal history"],
@@ -33,9 +21,6 @@ export interface CloseDetail {
   action: keyof typeof closeActions;
   terminalId?: string;
   outcome?: Outcome;
-  round?: number;
-  marker?: "single" | "double" | "missing";
-  composer?: "empty" | "draft" | "continuation" | "blocked" | "missing";
 }
 type LogEvent = Omit<CloseDetail, "terminalId"> & {
   attempt: number;
@@ -70,7 +55,7 @@ export function createCloseProgress(
   let last: ExitProgress | undefined;
 
   function record(detail: CloseDetail, progress?: ExitProgress) {
-    const { terminalId, action, outcome = "start", marker, composer, round } = detail;
+    const { terminalId, action, outcome = "start" } = detail;
     if (terminalId && !targets.has(terminalId)) targets.set(terminalId, targets.size + 1);
     const event: LogEvent = {
       attempt: startedAt,
@@ -78,9 +63,6 @@ export function createCloseProgress(
       elapsedMs: Math.max(0, Date.now() - startedAt),
       action,
       outcome,
-      marker,
-      composer,
-      round,
       target: terminalId ? targets.get(terminalId) : undefined,
       completed: progress?.completed,
       total: progress?.total,

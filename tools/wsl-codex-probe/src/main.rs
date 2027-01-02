@@ -1,5 +1,21 @@
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+// Exit 1 (including old helpers) never proves ownership. Only this exact
+// result authorizes the host to try independent hook evidence (ADR-0416).
+const VERIFIED_WITHOUT_DIAGNOSTICS: u8 = 3;
+
+#[derive(Debug)]
+struct DiagnosticsUnavailable;
+
+impl std::fmt::Display for DiagnosticsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Codex diagnostics unavailable for verified process")
+    }
+}
+
+impl std::error::Error for DiagnosticsUnavailable {}
 
 fn probe(
     proc_root: &Path,
@@ -27,6 +43,21 @@ fn probe(
     if !home.is_absolute() {
         return Err("relative Codex database root".into());
     }
+    let diagnostics = read_diagnostics(&home, pid);
+    // Repeat both ownership checks even when the shared server holds all logs
+    // and SQLite has no rows for the interactive client.
+    if std::fs::read(process.join("environ"))? != environ
+        || std::fs::read_to_string(process.join("comm"))?.trim() != "codex"
+    {
+        return Err("Codex process changed during query".into());
+    }
+    diagnostics.map_err(|_| DiagnosticsUnavailable.into())
+}
+
+fn read_diagnostics(
+    home: &Path,
+    pid: u32,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let mut paths = Vec::new();
     for entry in std::fs::read_dir(home)? {
         let path = entry?.path();
@@ -61,28 +92,59 @@ fn probe(
     let rows = statement.query_map(rusqlite::params![first, identity], |row| {
         Ok(serde_json::json!({"id": row.get::<_, i64>(0)?, "thread_id": row.get::<_, Option<String>>(1)?, "feedback_log_body": row.get::<_, String>(2)?}))
     })?.collect::<Result<Vec<_>, _>>()?;
-    // Reject an exit/reuse observed during the read rather than returning its old data.
-    if std::fs::read(process.join("environ"))? != environ
-        || std::fs::read_to_string(process.join("comm"))?.trim() != "codex"
-    {
-        return Err("Codex process changed during query".into());
-    }
     Ok(serde_json::json!({"process_uuid": identity, "rows": rows}))
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 2 {
         return Err("expected PID and terminal ID".into());
     }
-    let rows = probe(Path::new("/proc"), args[0].parse()?, &args[1])?;
+    let rows = match probe(Path::new("/proc"), args[0].parse()?, &args[1]) {
+        Err(error) if error.is::<DiagnosticsUnavailable>() => {
+            return Ok(ExitCode::from(VERIFIED_WITHOUT_DIAGNOSTICS));
+        }
+        result => result?,
+    };
     serde_json::to_writer(std::io::stdout().lock(), &rows)?;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unchanged_owner_can_report_unavailable_diagnostics() {
+        let root = tempfile::tempdir().unwrap();
+        let process = root.path().join("42");
+        std::fs::create_dir(&process).unwrap();
+        std::fs::write(process.join("comm"), "codex\n").unwrap();
+        std::fs::write(
+            process.join("environ"),
+            format!(
+                "LX_TERMINAL_ID=pane\0CODEX_HOME={}\0",
+                root.path().display()
+            ),
+        )
+        .unwrap();
+        let db = Connection::open(root.path().join("logs_2.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE logs(id INTEGER PRIMARY KEY,process_uuid TEXT);
+            INSERT INTO logs VALUES (1,'pid:999:other');",
+        )
+        .unwrap();
+        assert!(probe(root.path(), 42, "pane")
+            .unwrap_err()
+            .is::<DiagnosticsUnavailable>());
+        assert!(!probe(root.path(), 42, "wrong")
+            .unwrap_err()
+            .is::<DiagnosticsUnavailable>());
+        std::fs::remove_file(process.join("comm")).unwrap();
+        assert!(!probe(root.path(), 42, "pane")
+            .unwrap_err()
+            .is::<DiagnosticsUnavailable>());
+    }
 
     #[test]
     fn retention_and_fault_matrix() {

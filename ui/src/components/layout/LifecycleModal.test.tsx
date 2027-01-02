@@ -88,12 +88,12 @@ describe("LifecycleModal", () => {
           completed: 1,
           total: 3,
           startedAt: Date.now(),
-          detail: { action: "sessionTab", terminalId: "test-pane" },
+          detail: { action: "closing", terminalId: "test-pane" },
         },
       });
       const view = render(<LifecycleModal />);
       const detail = view.container.querySelector(".lifecycle-step-detail")!;
-      expect(detail).toHaveTextContent("Session");
+      expect(detail).toHaveTextContent("Closing terminals");
       expect(detail).toHaveTextContent("test-pane");
       act(() => vi.advanceTimersByTime(3000));
       expect(detail).toHaveTextContent("3s");
@@ -103,7 +103,7 @@ describe("LifecycleModal", () => {
           error: "verification failed",
           progress: {
             ...useLifecycleStore.getState().progress!,
-            detail: { action: "sessionTab", terminalId: "test-pane", outcome: "timeout" },
+            detail: { action: "closing", terminalId: "test-pane", outcome: "timeout" },
           },
         });
       });

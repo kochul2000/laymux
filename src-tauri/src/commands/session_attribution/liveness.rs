@@ -4,6 +4,34 @@ use crate::process_tree::{ProcessEntry, PtyAppLiveness};
 use crate::pty::PtyHandle;
 use std::collections::HashMap;
 
+pub(super) fn classify_lookups(
+    generation: u64,
+    id: &str,
+    lookups: [&ProviderSessionLookup; 3],
+    live: PtyAppLiveness,
+) -> super::TerminalSessionAttribution {
+    // WSL 공용 스캔과 소유권 검사가 실패하면 각 공급자의 조회 API는
+    // 같은 pane에 null을 반환한다. 이 값들은 여러 앱의 실행 증거가 아니다.
+    if live == PtyAppLiveness::Unknown
+        && lookups.iter().all(|lookup| {
+            lookup.failed_terminal_ids.contains(id)
+                && lookup.attributions.get(id).is_none_or(Option::is_none)
+        })
+    {
+        return super::unknown_attribution(generation);
+    }
+    let [claude, codex, grok] = lookups;
+    super::classify_attribution(
+        generation,
+        id,
+        &claude.attributions,
+        &codex.attributions,
+        &grok.attributions,
+        live,
+        super::provider_lookup_failed_for_terminal(id, &lookups),
+    )
+}
+
 pub(super) fn collect(
     handles: &HashMap<String, PtyHandle>,
     lookups: [&ProviderSessionLookup; 3],
@@ -65,6 +93,32 @@ fn guest_liveness(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_wsl_probe_failure_is_not_a_three_provider_conflict() {
+        let failed = ProviderSessionLookup {
+            attributions: HashMap::from([("pane".into(), None)]),
+            failed_terminal_ids: ["pane".into()].into(),
+            ..Default::default()
+        };
+        let lookups = [&failed; 3];
+        let live = guest_liveness("pane", lookups, PtyAppLiveness::Unknown);
+        assert_eq!(
+            classify_lookups(7, "pane", lookups, live),
+            super::super::unknown_attribution(7),
+        );
+        let ambiguous = ProviderSessionLookup {
+            attributions: failed.attributions.clone(),
+            ..Default::default()
+        };
+        let lookups = [&ambiguous, &ambiguous, &failed];
+        let observed = classify_lookups(7, "pane", lookups, live);
+        assert_eq!(
+            observed.state,
+            super::super::SessionAttributionState::ActiveButUnidentified
+        );
+        assert!(observed.provider.is_none());
+    }
 
     fn handle(pid: u32, wsl: bool) -> PtyHandle {
         PtyHandle::from_test_writer_for_generation(Box::new(std::io::sink()), 7)

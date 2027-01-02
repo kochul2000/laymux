@@ -32,6 +32,41 @@ fn accepted_top_level_codex_metadata_requests_an_ordinary_checkpoint() {
 }
 
 #[test]
+fn claude_session_changes_prompt_a_checkpoint_without_checkpointing_each_tool() {
+    let (state, mut event) = fixture();
+    event.provider = "claude".into();
+    let revision = || state.session_checkpoint.hints.revision();
+    let before = revision();
+    accept(&state, event.clone()).unwrap();
+    let started = revision();
+    assert!(started > before);
+
+    for name in ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"] {
+        event.event = name.into();
+        event.emitted_at_ms += 1;
+        accept(&state, event.clone()).unwrap();
+        assert_eq!(revision(), started, "{name}");
+    }
+    // A new conversation may first be seen through an ordinary hook.
+    event.session_id = "session-b".into();
+    event.event = "UserPromptSubmit".into();
+    event.agent_id = Some("child".into());
+    accept(&state, event.clone()).unwrap();
+    assert_eq!(revision(), started);
+    event.agent_id = None;
+    accept(&state, event.clone()).unwrap();
+    let switched = revision();
+    assert!(switched > started);
+    for name in ["SessionEnd", "SessionStart"] {
+        let before = revision();
+        event.event = name.into();
+        event.emitted_at_ms += 1;
+        accept(&state, event.clone()).unwrap();
+        assert!(revision() > before, "{name}");
+    }
+}
+
+#[test]
 fn ordinary_codex_task_hooks_do_not_request_process_checkpoints_again() {
     let (state, mut event) = fixture();
     accept(&state, event.clone()).unwrap();

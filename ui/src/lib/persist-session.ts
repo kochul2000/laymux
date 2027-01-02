@@ -8,7 +8,7 @@ import {
 import { saveSettings, cleanTerminalOutputCache } from "@/lib/tauri-api";
 import type { ExitSettings } from "@/lib/tauri-api";
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import { useSettingsStore } from "@/stores/settings-store";
+import { invoke } from "@tauri-apps/api/core";
 import { useDockStore } from "@/stores/dock-store";
 import type { DockPane, ViewInstanceConfig, WorkspacePane } from "@/stores/types";
 import { getTerminalSerializeMap } from "@/lib/terminal-serialize-registry";
@@ -19,11 +19,10 @@ import {
   type TerminalAttributionCoverage,
 } from "@/lib/settings-snapshot";
 import { interruptTerminalsOnExit } from "@/lib/interrupt-terminals-on-exit";
-import { isSettingsWriteBlocked } from "@/lib/settings-write-guard";
+import { assertSettingsWriteAllowed, isSettingsWriteBlocked } from "@/lib/settings-write-guard";
 import type { ExitProgress, ProgressReporter } from "@/lib/lifecycle-progress";
 import { checkpointDetail } from "./close-progress";
 import type { UpdateObserver } from "./update-activity";
-import { withCodexStatusCheckpoint, type CodexProbeFailures } from "@/lib/codex-status-probe";
 import { captureSessionReceipt, commitSessionReceipt } from "./session-checkpoint-receipt";
 import { saveLocalSession } from "./local-session";
 import {
@@ -71,8 +70,6 @@ export interface SessionCheckpointOptions {
   requireConclusive?: boolean;
   terminalIds?: readonly string[];
   daemonHandoff?: boolean;
-  /** Present even for global probe failures without per-terminal details. */
-  failedProbes?: CodexProbeFailures;
   /** Only supplied by the user-confirmed desktop close. */
   closeReport?: ProgressReporter;
   updateActivity?: UpdateObserver["checkpoint"];
@@ -220,7 +217,6 @@ function mergeCheckpointOptions(
       : [current.reason, next.reason].includes("update")
         ? "update"
         : (next.reason ?? current.reason),
-    failedProbes: next.failedProbes ?? current.failedProbes,
     closeReport: next.closeReport ?? current.closeReport,
     updateActivity: next.updateActivity ?? current.updateActivity,
     requireConclusive: currentCritical || nextCritical,
@@ -239,6 +235,7 @@ async function collectStableCheckpoint(
 ): Promise<{
   checkpoint: CollectedSessionCheckpoint;
   errors: string[];
+  partial?: boolean;
 }> {
   options.closeReport?.(checkpointDetail({ action: "observe" }));
   options.updateActivity?.("observe");
@@ -252,7 +249,8 @@ async function collectStableCheckpoint(
     return { checkpoint, errors: [] };
   }
   const first = await collectSessionCheckpoint({ skipAttribution });
-  if (!options.requireConclusive) return { checkpoint: first, errors: [] };
+  if (!options.requireConclusive && options.reason !== "close")
+    return { checkpoint: first, errors: [] };
   await new Promise((resolve) => setTimeout(resolve, CRITICAL_OBSERVATION_SETTLE_MS));
   options.closeReport?.(checkpointDetail({ action: "recheck" }));
   options.updateActivity?.("recheck");
@@ -260,8 +258,8 @@ async function collectStableCheckpoint(
   const { unknown, errors } = compareCheckpointObservations(
     first,
     second,
-    options.terminalIds,
-    options.failedProbes,
+    options.reason === "close" ? undefined : options.terminalIds,
+    options.reason === "close" && !options.requireConclusive,
   );
   if (errors.length && options.reason !== "close" && options.reason !== "update") {
     throw new Error(errors.join("\n"));
@@ -270,6 +268,16 @@ async function collectStableCheckpoint(
     // The DB chooses the previous matching commit. Never let an unstable
     // second observation supersede it with a new Fresh marker.
     maskUnverifiedSessions(second, unknown);
+  }
+  // 명시적 종료는 대화가 불확실한 pane만 보류한다. 업데이트와 회수의
+  // 검증 범위를 완화하지 않으며 CWD나 실제 쓰기 실패는 여전히 보고한다.
+  if (
+    options.reason === "close" &&
+    !options.requireConclusive &&
+    !first.cwdLookupFailed &&
+    !second.cwdLookupFailed
+  ) {
+    return { checkpoint: second, errors: [], partial: errors.length > 0 };
   }
   return { checkpoint: second, errors };
 }
@@ -293,7 +301,11 @@ async function persistSessionCore(
       .docks.flatMap((dock) => dock.panes)
       .map((pane) => [pane.id, pane.view] as const),
   ]);
-  const { checkpoint, errors } = await collectStableCheckpoint(options, skipAttribution);
+  const {
+    checkpoint,
+    errors,
+    partial: incomplete,
+  } = await collectStableCheckpoint(options, skipAttribution);
   // ADR-0403. This is a layout revision, never proof of agent attribution.
   // A native CWD change need not have triggered a frontend store subscription.
   const cwds = checkpoint.observedCwds;
@@ -311,7 +323,7 @@ async function persistSessionCore(
   ) {
     return { commit: previous, errors: [] };
   }
-  const partial = errors.length > 0 || !!options.failedProbes;
+  const partial = errors.length > 0 || !!incomplete;
   options.closeReport?.(checkpointDetail({ action: partial ? "partial" : "write" }));
   options.updateActivity?.(partial ? "partial" : "write");
   if (configurationNeedsSave(checkpoint.settings)) {
@@ -334,6 +346,18 @@ async function persistSessionCore(
     if (error instanceof CheckpointStageTimeoutError) lastCommittedCheckpoint = undefined;
     throw error;
   });
+  if (!partial && durable.needsRetry) {
+    options.closeReport?.(checkpointDetail({ action: "partial" }));
+  }
+  // 저장 직전 새 제목이 관측되면 SQLite가 대화 확정을 철회할 수 있다.
+  // 실제 저장 결과를 기준으로 엄격한 검증 대상만 거절한다.
+  if (options.requireConclusive && !errors.length) {
+    for (const id of durable.unresolvedTerminalIds) {
+      if (!options.terminalIds?.length || options.terminalIds.includes(id)) {
+        errors.push(`Session attribution is not conclusive for ${id} after commit`);
+      }
+    }
+  }
   checkpoint.settings.workspaces = durable.snapshot.workspaces;
   checkpoint.settings.docks = durable.snapshot.docks;
   // The database has advanced even if a trailing pass subsequently fails.
@@ -417,7 +441,7 @@ async function persistSessionCore(
       observedCwds: checkpoint.observedCwds,
       frontendMutationRevision: collectedRevision + publicationRevision,
       displayMutationRevision: capturedDisplayRevision,
-      coverage: checkpoint.coverage,
+      coverage: durable.snapshot.coverage,
       needsRetry: durable.needsRetry,
       unresolvedTerminalIds: durable.unresolvedTerminalIds,
       ...(receiptToken ? { receiptToken } : {}),
@@ -529,60 +553,42 @@ export async function saveBeforeClose(
 ): Promise<void> {
   closingDown = true;
   await report?.(checkpointDetail({ action: "save" }));
-  const codex = useSettingsStore.getState().codex;
-  const verifyStatus =
-    !isSettingsWriteBlocked() && codex.restoreSession && codex.verifySessionOnExit;
   let cleanupStarted = false;
-  const committed = getReusableSessionCheckpointCommit();
-  // Record failures while the failing operation is still current. The proof
-  // release and best-effort history save below both publish newer stages.
-  async function save(reused = false, failedProbes?: CodexProbeFailures) {
-    let current = checkpointDetail({ action: failedProbes ? "partial" : "save" });
-    const track =
-      report &&
-      ((progress: ExitProgress) => {
-        current = progress;
-        return report(progress);
-      });
+  let current = checkpointDetail({ action: "save" });
+  const track = (progress: ExitProgress) => {
+    current = progress;
+    return report?.(progress);
+  };
+  try {
+    const committed = getReusableSessionCheckpointCommit();
+    const { token, reusedCheckpoint } = await invoke<{ token: string; reusedCheckpoint: boolean }>(
+      "begin_close_checkpoint",
+      { committedReceiptToken: committed?.receiptToken },
+    );
+    let completed = false;
     try {
-      // A partial save never authorizes cleanup or interrupts running tasks.
-      if (
-        failedProbes ||
-        (!isSettingsWriteBlocked() &&
-          !(reused && committed && committed === getReusableSessionCheckpointCommit()))
-      ) {
-        track?.(current);
+      assertSettingsWriteAllowed();
+      if (reusedCheckpoint && committed && committed === getReusableSessionCheckpointCommit()) {
+        track(checkpointDetail({ action: "reuse" }));
+      } else {
         await flushSessionCheckpoint({
           reason: "close",
-          requireConclusive: verifyStatus,
-          failedProbes,
           closeReport: track,
         });
-      } else if (reused) {
-        track?.(checkpointDetail({ action: "reuse" }));
       }
-      if (failedProbes) return;
       cleanupStarted = true;
-      await prepareTerminalExit(track, exit);
-    } catch (error) {
-      const action =
-        error instanceof PartialCheckpointError
-          ? "recheck"
-          : (current.detail?.action ?? (current.stage === "caching" ? "caching" : "interrupting"));
-      report?.({ ...current, detail: { action, outcome: "failed" } });
-      throw error;
+      await prepareTerminalExit(report && track, exit);
+      completed = true;
+      track(checkpointDetail({ action: "complete" }));
+    } finally {
+      await invoke("finish_close_checkpoint", { token, committed: completed });
     }
-  }
-  try {
-    await withCodexStatusCheckpoint(
-      verifyStatus,
-      undefined,
-      save,
-      committed?.receiptToken,
-      (failedProbes) => save(false, failedProbes),
-      report,
-    );
   } catch (error) {
+    const action =
+      error instanceof PartialCheckpointError
+        ? "recheck"
+        : (current.detail?.action ?? (current.stage === "caching" ? "caching" : "interrupting"));
+    report?.({ ...current, detail: { action, outcome: "failed" } });
     try {
       // Preserve the other panes' history even on a failed close. Never
       // interrupt running tasks or repeat cleanup that already began.
@@ -635,8 +641,7 @@ async function saveAllTerminalOutputs(
   const progress = send && ((value: ExitProgress) => withStageDeadline("progress", send(value)));
   await progress?.({ stage: "caching", completed: 0, total: null });
 
-  // When settings had a parse error, don't overwrite the user's original file with defaults.
-  // Terminal output caching is still safe — only settings.json persistence is blocked.
+  // 로드가 끝나지 않은 기본 레이아웃으로 기존 터미널 기록을 정리하지 않는다.
   if (isSettingsWriteBlocked()) return;
 
   const activePaneIds = activeOutputIds();

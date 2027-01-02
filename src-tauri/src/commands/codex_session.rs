@@ -1,9 +1,7 @@
 mod conversation;
 mod lifecycle;
-mod status_probe;
+mod process_context;
 mod store;
-pub(crate) use status_probe::verified_status_sessions;
-pub use status_probe::*;
 pub(crate) mod turns;
 mod wsl;
 
@@ -13,13 +11,26 @@ use std::sync::Arc;
 use tauri::State;
 
 use super::claude_session::is_valid_session_id;
-use super::session_attribution::{provider_terminal_domains_scoped, ProviderSessionLookup};
+use super::session_attribution::{
+    provider_terminal_domains_scoped, CodexRestoreEvidence, ProviderSessionLookup,
+};
 use super::wsl_agent_session::{resolve_wsl_agent_processes_scoped, WslAgentProvider};
 use crate::process_tree::match_interactive_app_process;
 use crate::state::AppState;
 use crate::wsl_probe::snapshot::GuestObservation;
 
 use self::store::CodexSessionStore;
+
+fn restore_evidence(
+    missing_rollout: bool,
+    resolution: &Result<Option<store::ResolvedSession>, store::ProbeFailure>,
+) -> CodexRestoreEvidence {
+    match resolution {
+        Err(store::ProbeFailure::Conflict(_)) => CodexRestoreEvidence::Blocked,
+        _ if missing_rollout => CodexRestoreEvidence::MissingRolloutFd,
+        _ => CodexRestoreEvidence::Observed,
+    }
+}
 
 /// Resolve Codex CLI session IDs only when the owning pane can be proven.
 ///
@@ -96,16 +107,6 @@ fn lookup_with_observer(
         observation,
     )
     .map_err(crate::error::AppError::Other)?;
-    let resolve = |terminal: &str,
-                   store: &CodexSessionStore,
-                   distro: Option<&str>,
-                   selected: store::SelectionProbe| {
-        if task_state {
-            conversations.resolve_task(terminal, store, distro, selected)
-        } else {
-            conversations.resolve(terminal, store, distro, selected.into_session())
-        }
-    };
     let domains = provider_terminal_domains_scoped(state, scope)?;
     let terminal_roots = domains.native_roots;
     let native_terminal_ids: HashSet<String> = terminal_roots
@@ -113,7 +114,7 @@ fn lookup_with_observer(
         .map(|(terminal_id, _)| terminal_id.clone())
         .collect();
     let mut failed_terminal_ids = HashSet::new();
-    let mut rollout_absence = HashMap::new();
+    let mut codex_restore = HashMap::new();
     let mut fresh_sessions = HashMap::new();
     let terminal_codex_pids: Vec<(String, u32)> = if terminal_roots.is_empty() {
         Vec::new()
@@ -137,8 +138,8 @@ fn lookup_with_observer(
     let mut candidates = Vec::new();
     for (terminal_id, pid) in &terminal_codex_pids {
         // A user can select CODEX_HOME for one CLI without changing Laymux's
-        // environment. Read the actual TUI's roots, as the exit verifier does.
-        let store = match status_probe::process_context::read(*pid) {
+        // environment. Read the actual TUI's roots.
+        let store = match process_context::read(*pid) {
             Ok(context) => CodexSessionStore::new(context.codex_home, context.sqlite_home),
             Err(error) => {
                 failed_terminal_ids.insert(terminal_id.clone());
@@ -147,15 +148,14 @@ fn lookup_with_observer(
             }
         };
         // Native candidates are observed, but have no WSL missing-FD evidence.
-        rollout_absence.insert(terminal_id.clone(), false);
-        match store
-            .probe_selection_for_pid_checked(
-                *pid,
-                session_max_age_hours,
-                task_state && observation.is_reusable(),
-            )
-            .and_then(|selected| resolve(terminal_id, &store, None, selected))
-        {
+        let probe = store.probe_selection_for_pid_checked(
+            *pid,
+            session_max_age_hours,
+            task_state && observation.is_reusable(),
+        );
+        let resolution = conversations.resolve_probe(terminal_id, &store, None, probe, task_state);
+        codex_restore.insert(terminal_id.clone(), restore_evidence(false, &resolution));
+        match resolution {
             Ok(Some(session)) => {
                 conversations.remember_checkpoint(terminal_id, &store, &session);
                 observe(terminal_id, &store, &session);
@@ -174,7 +174,7 @@ fn lookup_with_observer(
             }
         }
     }
-    let exact = remove_duplicate_candidates(candidates);
+    let exact = candidates.into_iter().collect();
     let observed: Vec<String> = terminal_codex_pids
         .iter()
         .map(|(id, _)| id.clone())
@@ -189,21 +189,13 @@ fn lookup_with_observer(
             failed_terminal_ids.extend(lookup.failed_terminal_ids);
             let mut display = store::DisplayStores::default();
             for (terminal_id, process) in lookup.attributions {
-                rollout_absence.insert(
-                    terminal_id.clone(),
-                    process
-                        .as_ref()
-                        .is_some_and(|process| process.rollout_paths.is_empty()),
-                );
+                codex_restore.insert(terminal_id.clone(), CodexRestoreEvidence::Observed);
                 let session_id = match process {
                     Some(process) => {
-                        let selection = process_rows
-                            .remove(&terminal_id)
-                            .unwrap_or_else(|| Err("WSL Codex diagnostics missing".into()))
-                            .and_then(|rows| {
-                                let home = process
-                                    .codex_home_dir()
-                                    .ok_or_else(|| "invalid WSL Codex home".to_owned())?;
+                        let selection = process
+                            .codex_home_dir()
+                            .ok_or_else(|| "invalid WSL Codex home".to_owned())
+                            .and_then(|home| {
                                 let fresh;
                                 let store = if task_state
                                     && matches!(observation, GuestObservation::Reusable)
@@ -213,9 +205,23 @@ fn lookup_with_observer(
                                     fresh = CodexSessionStore::for_guest(home);
                                     &fresh
                                 };
-                                let session = store.probe_process_rows(&rows)?;
-                                let session =
-                                    resolve(&terminal_id, store, Some(&process.distro), session)?;
+                                let probe = match process_rows.remove(&terminal_id) {
+                                    Some(Ok(rows)) => Ok(store.probe_process_rows(&rows)?),
+                                    Some(Err(error)) => Err(error),
+                                    None => return Err("WSL Codex diagnostics missing".into()),
+                                };
+                                let resolution = conversations.resolve_probe(
+                                    &terminal_id,
+                                    store,
+                                    Some(&process.distro),
+                                    probe,
+                                    task_state,
+                                );
+                                codex_restore.insert(
+                                    terminal_id.clone(),
+                                    restore_evidence(process.rollout_paths.is_empty(), &resolution),
+                                );
+                                let session = resolution.map_err(|e| e.to_string())?;
                                 if let Some(session) = &session {
                                     conversations.remember_checkpoint(&terminal_id, store, session);
                                     observe(&terminal_id, store, session);
@@ -247,18 +253,22 @@ fn lookup_with_observer(
             tracing::warn!(%error, "WSL Codex attribution failed");
         }
     }
+    reject_duplicate_candidates(&mut result, &mut codex_restore);
     Ok(ProviderSessionLookup {
-        attributions: crate::process_tree::reject_duplicate_session_attributions(result, "Codex"),
+        attributions: result,
         failed_terminal_ids,
-        rollout_absence,
+        codex_restore,
         fresh_sessions,
     })
 }
 
-fn remove_duplicate_candidates(candidates: Vec<(String, String)>) -> HashMap<String, String> {
+fn reject_duplicate_candidates(
+    candidates: &mut HashMap<String, Option<String>>,
+    evidence: &mut HashMap<String, CodexRestoreEvidence>,
+) {
     let mut unique = HashSet::new();
     let mut duplicates = HashSet::new();
-    for (_, session_id) in &candidates {
+    for session_id in candidates.values().flatten() {
         if !unique.insert(session_id.clone()) {
             duplicates.insert(session_id.clone());
         }
@@ -269,10 +279,12 @@ fn remove_duplicate_candidates(candidates: Vec<(String, String)>) -> HashMap<Str
             "Codex session attribution collision; skipping restore"
         );
     }
-    candidates
-        .into_iter()
-        .filter(|(_, session_id)| !duplicates.contains(session_id))
-        .collect()
+    for (terminal, session) in candidates {
+        if session.as_ref().is_some_and(|id| duplicates.contains(id)) {
+            *session = None;
+            evidence.insert(terminal.clone(), CodexRestoreEvidence::Blocked);
+        }
+    }
 }
 
 /// Build a one-to-one terminal/session assignment and reject any collision.
@@ -283,13 +295,17 @@ fn assign_exact_sessions(
     terminals: &[(String, u32)],
     mut find_session: impl FnMut(u32) -> Option<String>,
 ) -> HashMap<String, String> {
-    let candidates: Vec<(String, String)> = terminals
+    let mut candidates = terminals
         .iter()
         .filter_map(|(terminal_id, pid)| {
-            find_session(*pid).map(|session_id| (terminal_id.clone(), session_id))
+            find_session(*pid).map(|session_id| (terminal_id.clone(), Some(session_id)))
         })
         .collect();
-    remove_duplicate_candidates(candidates)
+    reject_duplicate_candidates(&mut candidates, &mut HashMap::new());
+    candidates
+        .into_iter()
+        .filter_map(|(terminal, id)| id.map(|id| (terminal, id)))
+        .collect()
 }
 
 /// Accept only the exact `<configured codex command> resume <safe-id>` form.
@@ -312,6 +328,32 @@ pub(crate) fn is_valid_codex_startup_command_override(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn blocked_selection_vetoes_a_missing_rollout_fd() {
+        for missing in [true, false] {
+            assert_eq!(
+                restore_evidence(missing, &Err(store::ProbeFailure::Conflict("blocked"))),
+                CodexRestoreEvidence::Blocked
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_candidates_cannot_restore_prior_ids() {
+        let mut candidates = HashMap::from([
+            ("a".into(), Some("shared".into())),
+            ("b".into(), Some("shared".into())),
+            ("c".into(), Some("different".into())),
+        ]);
+        let mut evidence = HashMap::new();
+        reject_duplicate_candidates(&mut candidates, &mut evidence);
+        assert_eq!(candidates["c"].as_deref(), Some("different"));
+        for pane in ["a", "b"] {
+            assert_eq!(evidence[pane], CodexRestoreEvidence::Blocked);
+            assert_eq!(candidates[pane], None);
+        }
+    }
 
     #[test]
     fn exact_pid_assignment_keeps_same_cwd_panes_distinct() {

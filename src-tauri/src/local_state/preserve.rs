@@ -96,6 +96,25 @@ pub(super) fn preserve_unresolved(
     snapshot: &mut LocalSessionSnapshot,
 ) -> Result<(), AppError> {
     let old: HashMap<_, _> = content_views(previous)?.into_iter().collect();
+    // 마지막 조회 뒤에도 PTY 출력이 도착할 수 있다. 새 제목이 나타난 대화의
+    // 이전 ID는 확정값이나 실행 직후의 복원 요청이어도 저장하지 않는다.
+    for entry in &mut snapshot.coverage {
+        let title = entry
+            .terminal_id
+            .strip_prefix("terminal-")
+            .and_then(|id| snapshot.live_codex_titles.get(id));
+        if entry.provider.as_deref() == Some("codex")
+            && entry
+                .session_id
+                .as_deref()
+                .zip(title)
+                .is_some_and(|(id, prefix)| !id.starts_with(prefix))
+        {
+            entry.state = "activeButUnidentified".into();
+            entry.provider = None;
+            entry.session_id = None;
+        }
+    }
     let unresolved: HashMap<_, _> = snapshot
         .coverage
         .iter()
@@ -132,25 +151,35 @@ pub(super) fn preserve_unresolved(
         }
         // 미식별 에이전트에는 같은 공급자의 직전 기록만 허용한다.
         // 공급자 충돌(None)은 세션을 추정할 근거가 되지 않는다.
+        // 현재 제목은 이전 대화와의 불일치만 판정한다. 제목으로 ID를 만들지 않는다.
+        let live_title = snapshot.live_codex_titles.get(id);
         let compatible = |provider: &str| {
-            pending.is_none_or(|entry| {
-                (entry.state == "unknown" && entry.provider.is_none())
-                    || entry.provider.as_deref() == Some(provider)
-            })
+            (live_title.is_none() || provider == "codex")
+                && pending.is_none_or(|entry| {
+                    (entry.state == "unknown" && entry.provider.is_none())
+                        || entry.provider.as_deref() == Some(provider)
+                })
         };
         for (_, field) in SESSION_FIELDS {
             fields.remove(field);
         }
-        let fresh = fields
-            .remove(FRESH)
-            .filter(Value::is_string)
-            .or_else(|| previous?.get(FRESH).filter(|v| v.is_string()).cloned());
+        let fresh = fields.remove(FRESH).filter(Value::is_string).or_else(|| {
+            // 직전의 빈 세션으로 이미 확인했던 대화 기록을 덮지 않는다.
+            if pending.is_some_and(|entry| entry.session_id.is_some()) {
+                return None;
+            }
+            previous?.get(FRESH).filter(|v| v.is_string()).cloned()
+        });
         if let Some(fresh) = fresh {
             if fresh.as_str().is_some_and(compatible) {
                 fields.insert(FRESH.into(), fresh);
             }
         } else if let Some((provider, field, session)) = previous.and_then(unique_session) {
             if compatible(provider)
+                && pending
+                    .and_then(|entry| entry.session_id.as_deref())
+                    .is_none_or(|id| id == session)
+                && live_title.is_none_or(|prefix| session.starts_with(prefix))
                 && !reserved.contains(&(provider.to_owned(), session.to_owned()))
             {
                 fields.insert(field.into(), session.into());
@@ -159,5 +188,11 @@ pub(super) fn preserve_unresolved(
         Ok(())
     })?;
     *snapshot = serde_json::from_value(value)?;
+    // 한 번만 확인된 ID는 이전 값의 보존 조건으로만 쓰고 DB에는 확정값으로 남기지 않는다.
+    for entry in &mut snapshot.coverage {
+        if entry.unresolved() {
+            entry.session_id = None;
+        }
+    }
     Ok(())
 }

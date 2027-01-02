@@ -64,8 +64,14 @@ fn display_rejects_duplicate_paths_and_ambiguous_titles() {
     let mut batch = DisplayStores::default();
     let store = batch.guest(temp.path().into());
     assert_eq!(store.rollout_path_checked(SESSION_A).unwrap(), None);
-    assert_eq!(store.session_for_live_title(&SESSION_A[..4]).unwrap(), None);
-    assert!(store.verify_status_session(SESSION_A).is_err());
+    assert!(matches!(
+        store.session_for_live_title(&SESSION_A[..4]),
+        Err(ProbeFailure::Conflict(_))
+    ));
+    assert!(matches!(
+        store.session_for_live_title(SESSION_A),
+        Err(ProbeFailure::Conflict(_))
+    ));
     assert_eq!(
         store.validate_session_checked(SESSION_B, None).unwrap(),
         Some(true)

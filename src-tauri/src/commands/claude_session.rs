@@ -190,7 +190,7 @@ pub(crate) fn get_claude_session_records_scoped(
         lookup: ProviderSessionLookup {
             attributions,
             failed_terminal_ids,
-            rollout_absence: HashMap::new(),
+            codex_restore: HashMap::new(),
             fresh_sessions: HashMap::new(),
         },
         statuses,
@@ -428,7 +428,10 @@ fn read_claude_session_files_for_pids_detailed(
                     continue;
                 }
 
-                // Skip stale sessions
+                // claude agents --json과 같은 PID 메타데이터다. 구형 파일은 kind가 없다.
+                if val.get("kind").and_then(|v| v.as_str()) == Some("background") {
+                    continue;
+                }
                 if let Some(min_ts) = cutoff {
                     if started_at < min_ts {
                         continue;

@@ -6,23 +6,18 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-pub(in crate::commands::codex_session) struct NativeContext {
+pub(super) struct NativeContext {
     pub codex_home: PathBuf,
     pub sqlite_home: PathBuf,
-    pub cwd: PathBuf,
-    pub arguments: Vec<String>,
 }
 
-pub(in crate::commands::codex_session) fn read(pid: u32) -> Result<NativeContext, String> {
+pub(super) fn read(pid: u32) -> Result<NativeContext, String> {
     let pid = Pid::from_u32(pid);
     let mut system = System::new();
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),
         true,
-        ProcessRefreshKind::nothing()
-            .with_environ(UpdateKind::Always)
-            .with_cmd(UpdateKind::Always)
-            .with_cwd(UpdateKind::Always),
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
     );
     let process = system.process(pid).ok_or("Codex process disappeared")?;
     let mut environment = HashMap::new();
@@ -62,55 +57,12 @@ pub(in crate::commands::codex_session) fn read(pid: u32) -> Result<NativeContext
         .map(PathBuf::from)
         .unwrap_or_else(|| codex_home.clone());
     if !codex_home.is_absolute() || !sqlite_home.is_absolute() {
-        return Err("Codex status verification requires absolute storage paths".into());
-    }
-    let cwd = process
-        .cwd()
-        .filter(|path| path.is_absolute())
-        .ok_or("Could not inspect the Codex working directory")?
-        .to_path_buf();
-    let arguments: Vec<String> = process
-        .cmd()
-        .iter()
-        .map(|arg| {
-            arg.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| "Could not decode Codex launch arguments".to_owned())
-        })
-        .collect::<Result<_, _>>()?;
-    if arguments.is_empty() {
-        return Err("Could not inspect Codex launch arguments".into());
+        return Err("Codex session lookup requires absolute storage paths".into());
     }
     Ok(NativeContext {
         codex_home,
         sqlite_home,
-        cwd,
-        arguments,
     })
-}
-
-#[cfg(windows)]
-pub(super) fn system_config_dir() -> Result<PathBuf, String> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
-    let mut raw = std::ptr::null_mut();
-    // Codex uses the known folder, not an overridable PROGRAMDATA environment
-    // variable. The API owns an allocated, NUL-terminated UTF-16 path on success.
-    unsafe {
-        if SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, std::ptr::null_mut(), &mut raw) < 0
-            || raw.is_null()
-        {
-            return Err("Could not inspect the Codex system configuration directory".into());
-        }
-        let mut len = 0;
-        while *raw.add(len) != 0 {
-            len += 1;
-        }
-        let path = std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, len));
-        CoTaskMemFree(raw.cast());
-        Ok(PathBuf::from(path).join("OpenAI/Codex"))
-    }
 }
 
 #[cfg(test)]
@@ -153,11 +105,6 @@ mod tests {
         let context = result.unwrap();
         assert_eq!(context.codex_home, home);
         assert_eq!(context.sqlite_home, sqlite);
-        assert_eq!(
-            std::fs::canonicalize(context.cwd).unwrap(),
-            std::fs::canonicalize(temp.path()).unwrap()
-        );
-        assert!(!context.arguments.is_empty());
     }
 
     #[test]

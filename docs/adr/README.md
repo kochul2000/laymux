@@ -295,7 +295,7 @@ ADR 이 필요한 대표 기준:
 | [0275](0275-remote-physical-keyboard-focus-recovery.md) | Remote 물리 키보드 입력은 안전한 입력 표면으로 포커스를 복구한다 | Accepted |
 | [0276](0276-remote-keys-ignore-physical-keyboard.md) | Remote Keys 표시는 물리 키보드 연결과 독립으로 둔다 (0273 일부 대체) | Accepted |
 | [0277](0277-remote-pane-clear-soft-key.md) | Remote 기본 클리어 키는 pane clear action을 실행한다 | Accepted (label superseded by [0327](0327-remote-pane-action-keys-mirror-pc-control-bar.md)) |
-| [0278](0278-codex-status-current-screen.md) | Codex 종료 확인은 명령 실행 후 현재 화면을 읽는다 (0270 대체) | Accepted (partially superseded by [0323](0323-update-checkpoint-follows-pty-ownership.md)) |
+| [0278](0278-codex-status-current-screen.md) | Codex 종료 확인은 명령 실행 후 현재 화면을 읽는다 (0270 대체) | Superseded by [0416](0416-hook-session-rebinding.md) |
 | [0279](0279-lifecycle-explicit-loss-override.md) | 종료·업데이트 준비 실패는 명시적 손실 동의로 건너뛸 수 있다 (0222·0264 확장) | Proposed |
 | [0280](0280-codex-app-server-process-role.md) | Codex app-server는 native·WSL 대화 프로세스 후보에서 제외한다 | Accepted |
 | [0281](0281-release-version-change-level.md) | 릴리스 버전은 변경의 호환성과 기능 추가 여부로 결정한다 | Proposed |
@@ -312,7 +312,7 @@ ADR 이 필요한 대표 기준:
 | [0292](0292-codex-hook-lifecycle-session-proof.md) | Codex 종료 복원점은 검증한 훅 대화 식별자를 우선한다 | Accepted |
 | [0293](0293-android-attachment-direct-system-picker.md) | Android 첨부 버튼은 선택 메뉴 없이 시스템 파일 선택기를 바로 연다 (0290 첨부 메뉴 대체) | Accepted |
 | [0294](0294-codex-process-bound-lifecycle-proof.md) | 훅 우선 종료 확인은 정확한 프로세스 대화 귀속도 증거로 사용한다 | Accepted |
-| [0295](0295-codex-continuous-conversation-checkpoint.md) | Codex 대화 귀속을 평상시 저장과 종료 확인이 공유한다 | Accepted |
+| [0295](0295-codex-continuous-conversation-checkpoint.md) | Codex 대화 귀속을 평상시 저장과 종료 확인이 공유한다 | Accepted (partially superseded by [0416](0416-hook-session-rebinding.md)) |
 | [0296](0296-committed-checkpoint-reuse-on-finalization.md) | 변경 없는 저장 완료 복원점을 종료·업데이트에서 재사용한다 | Accepted (partially superseded by [0323](0323-update-checkpoint-follows-pty-ownership.md)) |
 | [0297](0297-pane-stack-slot-layer-model.md) | 워크스페이스 pane 은 기하를 소유하는 슬롯, 콘텐츠는 순서 있는 레이어 목록(스택)이 소유한다 | Superseded by [0328](0328-automation-stack-keeps-visible-layer.md) (Automation 생성 표시), [0342](0342-automation-layer-activation-explicit-focus.md) (Automation 기본 포커스) |
 | [0298](0298-pane-rearrangement-automation-parity.md) | Pane 재배치(레이어 이동·꺼내기·스택 합치기·워크스페이스 간 이동)를 사용자 조작 수준까지 Automation/MCP 에 연다 | Superseded by [0350](0350-automation-targets-background-workspaces.md) (대상 범위) |
@@ -389,7 +389,7 @@ ADR 이 필요한 대표 기준:
 | [0363](0363-split-stack-main-worktree-cwd.md) | 분할·스택의 워크트리 CWD는 기본적으로 원본의 같은 하위 경로를 선택한다 | Accepted |
 | [0364](0364-graceful-terminal-close-before-pty-hangup.md) | 명시적 터미널 종료는 PTY 단절 전에 foreground 작업에 정상 종료를 요청한다 | Accepted |
 | [0365](0365-navigation-admission-during-hidden-eviction.md) | 숨김 터미널 회수 중 명시적 탐색 허용 | Accepted |
-| [0366](0366-codex-close-proof-lives-through-fenced-save.md) | Codex 종료 확인 결과는 입력 차단을 유지한 저장까지 유효하다 | Accepted (partially superseded by [0396](0396-partial-session-checkpoints.md)) |
+| [0366](0366-codex-close-proof-lives-through-fenced-save.md) | Codex 종료 확인 결과는 입력 차단을 유지한 저장까지 유효하다 | Accepted (partially superseded by [0416](0416-hook-session-rebinding.md)) |
 | [0367](0367-reuse-unchanged-android-apk-assets.md) | Android 미변경 릴리스에는 기존 APK를 같은 파일명으로 재첨부한다 | Accepted |
 | [0368](0368-hook-helper-pe-build-metadata-comparison.md) | 훅 helper 비교에서 Windows PE의 빌드 식별 메타데이터를 제외한다 | Accepted |
 | [0369](0369-remote-close-key-two-activations.md) | Remote Close pane 키는 같은 버튼을 두 번 활성화해야 실행한다 | Accepted |
@@ -413,17 +413,17 @@ ADR 이 필요한 대표 기준:
 | [0387](0387-remote-direct-clear-display-history.md) | Remote 직접 입력의 clear가 마지막 입력 표시를 초기화한다 | Accepted |
 | [0388](0388-pane-creation-waits-for-hidden-eviction.md) | 자동화 pane 생성은 숨김 터미널 회수가 끝난 뒤 승인한다 | Superseded by [0389](0389-scope-pane-creation-to-eviction-targets.md) |
 | [0389](0389-scope-pane-creation-to-eviction-targets.md) | 회수와 겹치는 터미널의 pane 생성만 기다린다 | Accepted |
-| [0390](0390-cancel-codex-task-before-close-verification.md) | 명시적 종료의 Codex 작업 취소는 대화 확인보다 먼저 수행한다 | Accepted |
+| [0390](0390-cancel-codex-task-before-close-verification.md) | 명시적 종료의 Codex 작업 취소는 대화 확인보다 먼저 수행한다 | Superseded by [0416](0416-hook-session-rebinding.md) |
 | [0391](0391-pane-workspace-drop-placement.md) | 워크스페이스 목록의 드롭 위치로 pane 이동 목적지를 정한다 | Accepted |
 | [0392](0392-hidden-workspace-shelf-close-without-opening.md) | 숨긴 워크스페이스는 보관함과 MCP에서 열지 않고 닫는다 | Accepted |
 | [0393](0393-stack-tab-and-slot-drag.md) | 스택의 탭과 컨트롤바는 탭 한 장, 탭 줄의 그립과 빈 곳은 스택 전체를 옮긴다 | Accepted |
 | [0394](0394-quick-terminal.md) | 퀵 터미널은 앱 전역에서 하나의 플로팅 Dock으로 연다 | PTY 소유·인계는 [0409](0409-quick-terminal-daemon-handoff.md)로 대체 |
 | [0395](0395-quick-terminal-mcp-id.md) | 퀵 터미널은 셸 수명에 묶인 ID로 복사하고 MCP에서 연다 | Accepted |
-| [0396](0396-partial-session-checkpoints.md) | 종료 확인이 실패해도 pane별 복원점을 저장한다 | Accepted |
+| [0396](0396-partial-session-checkpoints.md) | 종료 확인이 실패해도 pane별 복원점을 저장한다 | Accepted (partially superseded by [0416](0416-hook-session-rebinding.md)) |
 | [0397](0397-render-incident-history.md) | 출력 중단과 WebView2 실패 시점의 진단 요약을 한정된 로컬 기록으로 남긴다 | Accepted |
 | [0398](0398-terminal-webgl-pool.md) | 화면에 보이는 터미널에 WebGL을 우선 할당하고 부족할 때만 숨은 애드온을 회수한다 | Accepted |
 | [0399](0399-batched-idle-output-probes.md) | 데스크톱 v3 출력의 유휴 확인을 묶고 복구는 터미널별로 처리한다 | Accepted |
-| [0400](0400-codex-close-progress-and-status-dialog.md) | 종료 시 Codex 상태 탭을 확인하고 단계별 소요 시간을 남긴다 | Accepted |
+| [0400](0400-codex-close-progress-and-status-dialog.md) | 종료 시 Codex 상태 탭을 확인하고 단계별 소요 시간을 남긴다 | Accepted (partially superseded by [0416](0416-hook-session-rebinding.md)) |
 | [0401](0401-remote-ctrl-t-custom-key.md) | 모바일 Remote의 기본 사용자 키에 Ctrl+T를 제공한다 | Accepted |
 | [0402](0402-foreground-webgl-priority.md) | WebGL이 부족하면 전경 레이어에 우선 배정하고 포커스를 보호한다 (0398 일부 대체) | Accepted |
 | [0403](0403-daemon-update-incremental-handoff.md) | 데몬 전용 업데이트는 바뀐 레이아웃과 출력만 인계한다 (0314·0323 일부 대체) | Accepted |
@@ -439,6 +439,7 @@ ADR 이 필요한 대표 기준:
 | [0413](0413-terminal-input-echo-latency-record.md) | 사람 입력 뒤 첫 출력이 그려지기까지의 지연을 구간별로 재고, 앱의 몫이 기준을 넘으면 진단 기록에 남긴다 | Accepted |
 | [0414](0414-unexecuted-pane-actions-and-eviction-record.md) | 실행되지 못한 pane 동작과 그 원인이 되는 터미널 회수를 진단 기록에 남긴다 | Accepted |
 | [0415](0415-ipc-fallback-binary-output-and-failure-record.md) | 터미널 출력은 Tauri IPC의 폴백 표현(숫자 배열)도 받고, 폴백을 부른 실패를 명령 단위로 기록한다 (0347·0412 확장) | Accepted |
+| [0416](0416-hook-session-rebinding.md) | 실행 중 대화 ID를 저장하고 종료 시 터미널 입력을 사용하지 않는다 | Accepted |
 
 > **번호 계보:** PR #668이 ADR-0093을 `main`의 `d8e43df`로 병합했으며, 이 브랜치는 그 최신 `main`에 rebase해 ADR-0093/0094/0095의 번호 연속성과 충돌 부재를 다시 확인했다. ADR-0094는 미게시 로컬 `fix/659` 브랜치의 Proposed ADR-0094가 기록한 관측된 ACK 결정을 흡수·대체하며, ADR-0095는 미게시 로컬 `fix/661-output-ingress-bound` HEAD `7c47ac4`의 Proposed ADR-0093이 기록한 bounded envelope 결정을 흡수·대체한다. 두 donor 문서는 게시·병합·cherry-pick하지 않고 이 브랜치의 0094/0095만 각 결정의 단일 정본으로 사용한다.
 

@@ -1,15 +1,11 @@
 {
   "common": {
     "paneRestartFailed": "현재 세션을 확인하거나 저장하지 못해 재시작을 중단했습니다. 잠시 후 다시 시도하세요.",
-    "codexCheckpoint": {
-      "failed": "Codex 대화 확인에 실패하여 종료·업데이트 준비를 중단했습니다.",
-      "retry": "표시된 pane의 작업을 수동으로 종료한 뒤 다시 시도하세요. 같은 오류가 계속되면 해당 pane을 닫고 다시 시도하세요.",
-      "dock": {
-        "top": "상단 Dock",
-        "bottom": "하단 Dock",
-        "left": "왼쪽 Dock",
-        "right": "오른쪽 Dock"
-      }
+    "closeDock": {
+      "top": "상단 Dock",
+      "bottom": "하단 Dock",
+      "left": "왼쪽 Dock",
+      "right": "오른쪽 Dock"
     },
     "spreadsheet": {
       "sheet": "시트",
@@ -732,8 +728,6 @@
     },
     "codex": {
       "title": "Codex",
-      "verifySessionOnExit": "종료 전 /status로 세션 확인",
-      "verifySessionOnExitDesc": "앱을 닫기 전에 미전송 입력을 지우고 /status 화면에서 복원할 대화를 확인합니다. 종료 시 작업 취소를 켜면 진행 중인 Codex 작업을 먼저 중단합니다. Codex 기본 키맵에서 사용하며 터미널 크기가 잠시 바뀝니다. 지원하는 모델·권한 메뉴는 Esc로 닫습니다. 작업이 계속 실행 중이거나 첨부·미지원 모달·확인 실패가 있으면 준비를 중단합니다. 실행 중 키 설정 변경이나 다른 키 설정의 대화로 전환한 상태는 지원하지 않습니다.",
       "groupSessionRestore": "세션 복원",
       "groupTranscript": "트랜스크립트",
       "groupStatusMessage": "상태 메시지",
@@ -741,7 +735,7 @@
       "commandDesc": "Codex CLI 를 실행할 명령 (플래그 포함)",
       "commandInvalid": "실행 파일 이름/경로와 플래그만 쓸 수 있습니다. 셸 메타문자(; & | $ ` \" ' < >)와 줄바꿈은 거부되며 \"{{command}}\" 가 대신 쓰입니다.",
       "restoreSession": "세션 복원",
-      "restoreSessionDesc": "앱 재시작 시 Codex 세션을 자동 복원",
+      "restoreSessionDesc": "앱을 다시 시작할 때 각 터미널에 저장된 대화 ID로 Codex 세션을 복원합니다.",
       "sessionMaxAge": "세션 유효 기간",
       "sessionMaxAgeDesc": "현재 대화 기록이 없는 구버전 Codex의 오래된 rollout만 제외 (0 = 무제한)",
       "transcriptScroll": "트랜스크립트 스크롤",

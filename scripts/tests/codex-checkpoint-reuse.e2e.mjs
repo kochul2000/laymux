@@ -32,14 +32,17 @@ try {
     if (!committed?.receiptToken)
       throw new Error("completed checkpoint has no reusable receipt");
     const started = performance.now();
-    const reused = await invoke("begin_codex_status_checkpoint", {
+    const reused = await invoke("begin_close_checkpoint", {
       committedReceiptToken: committed.receiptToken,
     });
     try {
-      if (!reused.reusedCheckpoint || reused.targets.length)
+      if (!reused.reusedCheckpoint)
         throw new Error("unchanged checkpoint was not reused");
     } finally {
-      await invoke("finish_codex_status_checkpoint", { token: reused.token });
+      await invoke("finish_close_checkpoint", {
+        token: reused.token,
+        committed: false,
+      });
     }
     const ms = Math.round(performance.now() - started);
     const terminal = committed.coverage.find(
@@ -51,14 +54,17 @@ try {
       text: "draft-after-saved-checkpoint",
       submit: false,
     });
-    const changed = await invoke("begin_codex_status_checkpoint", {
+    const changed = await invoke("begin_close_checkpoint", {
       committedReceiptToken: committed.receiptToken,
     });
     try {
       if (changed.reusedCheckpoint)
         throw new Error("human input did not invalidate receipt");
     } finally {
-      await invoke("finish_codex_status_checkpoint", { token: changed.token });
+      await invoke("finish_close_checkpoint", {
+        token: changed.token,
+        committed: false,
+      });
     }
     await flushSessionCheckpoint({ reason: "mutation" });
     if (!getReusableSessionCheckpointCommit()?.receiptToken)

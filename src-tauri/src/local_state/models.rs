@@ -37,6 +37,10 @@ impl AttributionCoverage {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSessionSnapshot {
+    /// Trusted, in-memory vetoes for this write. Never accept these from the
+    /// webview, persist them, or use them to select a conversation.
+    #[serde(skip)]
+    pub(crate) live_codex_titles: std::collections::HashMap<String, String>,
     pub workspaces: Vec<Workspace>,
     pub docks: Vec<DockSetting>,
     #[serde(default)]

@@ -120,14 +120,12 @@ fn a_failing_pane_inside_a_batch_stays_with_that_pane() {
         },
     );
     assert!(rows["pane-1"].is_ok());
-    assert_eq!(
-        rows["pane-2"].as_ref().unwrap_err(),
-        "WSL Codex probe exited with 1"
+    assert!(
+        matches!(rows["pane-2"].as_ref(), Err(ProbeFailure::Rejected(message)) if message == "WSL Codex probe exited with 1")
     );
-    assert!(rows["pane-3"]
-        .as_ref()
-        .unwrap_err()
-        .contains("identity mismatch"));
+    assert!(
+        matches!(rows["pane-3"].as_ref(), Err(ProbeFailure::Conflict(message)) if message.contains("identity mismatch"))
+    );
 }
 
 #[test]
@@ -147,7 +145,9 @@ fn a_failed_run_fails_only_its_own_panes() {
             healthy(distro, panes, timeout)
         },
     );
-    assert_eq!(rows["pane-7"].as_ref().unwrap_err(), "guest unavailable");
+    assert!(
+        matches!(rows["pane-7"].as_ref(), Err(ProbeFailure::Rejected(message)) if message == "guest unavailable")
+    );
     for pid in 1..=6 {
         assert!(rows[&format!("pane-{pid}")].is_ok());
     }
@@ -182,6 +182,21 @@ fn display_polling_reuses_a_batch_and_a_boundary_reads_the_guest_again() {
     assert_eq!(calls.lock().unwrap().len(), 3);
     read(GuestObservation::starting_now());
     assert_eq!(calls.lock().unwrap().len(), 6);
+}
+
+#[test]
+fn only_the_verified_missing_diagnostics_result_permits_independent_evidence() {
+    let cases = [
+        (3, String::new()),
+        (3, rows_for(2)),
+        (1, String::new()),
+        (127, String::new()),
+    ];
+    let rows = parse_batch_output(&framed(&cases), cases.len()).unwrap();
+    assert!(matches!(rows[0], Err(ProbeFailure::Unavailable(_))));
+    assert!(rows[1..]
+        .iter()
+        .all(|row| matches!(row, Err(ProbeFailure::Rejected(_)))));
 }
 
 #[test]
@@ -229,10 +244,7 @@ fn batch_script_frames_each_pane_and_keeps_argv_literal() {
     assert!(output.status.success());
     let rows = parse_batch_output(&output.stdout, 3).unwrap();
     assert_eq!(rows[0].as_ref().unwrap().process_uuid, "pid:1:pane a");
-    assert_eq!(
-        rows[1].as_ref().unwrap_err(),
-        "WSL Codex probe exited with 3"
-    );
+    assert!(matches!(rows[1], Err(ProbeFailure::Unavailable(_))));
     assert_eq!(
         rows[2].as_ref().unwrap().process_uuid,
         "pid:3:pane$(touch pwned)"

@@ -237,6 +237,26 @@ fn array_patch_replaces_the_whole_array() {
 }
 
 #[test]
+fn codex_deprecated_exit_probe_patch_preserves_restore_setting() {
+    let path = "/codex/verifySessionOnExit";
+    let description = describe_settings(&[path.into()]).unwrap();
+    assert!(description["metadata"][path]["description"]
+        .as_str()
+        .unwrap()
+        .contains("호환"));
+    let current = Settings::default();
+    let patch =
+        prepare_settings_update(&current, &json!({"codex": {"verifySessionOnExit": false}}));
+    assert!(patch.valid, "{:?}", patch.errors);
+    let candidate = patch.candidate.unwrap();
+    assert!(!candidate.codex.verify_session_on_exit);
+    assert_eq!(
+        candidate.codex.restore_session,
+        current.codex.restore_session
+    );
+}
+
+#[test]
 fn unknown_key_is_rejected_instead_of_silently_ignored() {
     let prepared = prepare_settings_update(
         &Settings::default(),

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CheckIcon, CircleAlertIcon, LoaderCircleIcon } from "./icons";
 import { closeActions } from "@/lib/close-progress";
-import { paneLabel } from "@/lib/codex-checkpoint-error";
+import { paneLabel } from "@/lib/close-pane-label";
 import {
   lifecycleCopy,
   activeLifecycleStep,
@@ -36,8 +36,7 @@ function CloseLine({
     : failed
       ? `${timedOut ? "Timed out" : "Failed"} · ${english}`
       : english;
-  const pane = detail.terminalId ? paneLabel(detail.terminalId, true) : "";
-  const round = detail.round && detail.round > 1 ? ` · ${detail.round}${ko ? "회" : "×"}` : "";
+  const pane = detail.terminalId ? paneLabel(detail.terminalId) : "";
   const seconds = Math.max(0, Math.floor((now - (startedAt ?? now)) / 1000));
   const count =
     stage === "settling" || !total
@@ -46,12 +45,9 @@ function CloseLine({
   return (
     <div
       className={`lifecycle-step-detail lifecycle-close-line${failed ? " is-failed" : ""}`}
-      title={[label + round, pane, count].filter(Boolean).join(" · ")}
+      title={[label, pane, count].filter(Boolean).join(" · ")}
     >
-      <span className="lifecycle-action">
-        {label}
-        {round}
-      </span>
+      <span className="lifecycle-action">{label}</span>
       {pane && <span className="lifecycle-pane">{pane}</span>}
       <span className="lifecycle-count">{count}</span>
       <span aria-live="off">

@@ -67,7 +67,11 @@ fn ambiguous_native_liveness_rejects_prior_provider_claims_and_pending_resume() 
                 7,
             )
             .with_session_restore(Some((provider, "saved-session".into())));
-            let attribution = apply_unconsumed_restore(attribution, &handle, Some(true));
+            let attribution = apply_unconsumed_restore(
+                attribution,
+                &handle,
+                Some(CodexRestoreEvidence::MissingRolloutFd),
+            );
             assert_eq!(
                 attribution.state,
                 SessionAttributionState::ActiveButUnidentified
@@ -130,9 +134,48 @@ fn startup_between_probe_and_liveness_does_not_consume_resume() {
         false,
     );
     assert_eq!(
-        apply_unconsumed_restore(observed, &handle, Some(true)).state,
+        apply_unconsumed_restore(
+            observed,
+            &handle,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .state,
         SessionAttributionState::RestorePending
     );
+}
+
+#[test]
+fn blocked_selection_vetoes_pending_restore_and_previous_session_preservation() {
+    for (live, expected) in [
+        (
+            PtyAppLiveness::Running("Codex"),
+            SessionAttributionState::ActiveButUnidentified,
+        ),
+        (PtyAppLiveness::NoneAlive, SessionAttributionState::NoAgent),
+    ] {
+        for pending in [None, Some(("codex", "saved-session".into()))] {
+            let handle = crate::pty::PtyHandle::from_test_writer_for_generation(
+                Box::new(std::io::sink()),
+                7,
+            )
+            .with_session_restore(pending);
+            let unresolved = classify_attribution(
+                7,
+                "t",
+                &HashMap::new(),
+                &HashMap::from([("t".into(), None)]),
+                &HashMap::new(),
+                live,
+                false,
+            );
+            let evidence = CodexRestoreEvidence::Blocked;
+            let result = apply_unconsumed_restore(unresolved, &handle, Some(evidence));
+            assert_eq!(result.state, expected);
+            assert_eq!(result.provider, None);
+            assert_eq!(result.session_id, None);
+            assert!(handle.unconsumed_session_restore().is_none());
+        }
+    }
 }
 
 #[test]
@@ -150,7 +193,7 @@ fn unidentified_is_not_itself_evidence_of_a_missing_rollout() {
         false,
     );
     assert_eq!(
-        apply_unconsumed_restore(unresolved, &handle, Some(false)).state,
+        apply_unconsumed_restore(unresolved, &handle, Some(CodexRestoreEvidence::Observed)).state,
         SessionAttributionState::ActiveButUnidentified
     );
     assert!(handle.unconsumed_session_restore().is_none());
@@ -230,18 +273,32 @@ fn unconsumed_resume_survives_missing_attribution_but_not_input() {
             false,
         )
     };
-    let verdict = apply_unconsumed_restore(pending(), &handle, Some(true));
+    let verdict = apply_unconsumed_restore(
+        pending(),
+        &handle,
+        Some(CodexRestoreEvidence::MissingRolloutFd),
+    );
     assert_eq!(verdict.state, SessionAttributionState::RestorePending);
     assert_eq!(verdict.session_id.as_deref(), Some("saved-session"));
     handle.write_protocol_reply(b"\x1b[0n").unwrap();
     assert_eq!(
-        apply_unconsumed_restore(pending(), &handle, Some(true)).state,
+        apply_unconsumed_restore(
+            pending(),
+            &handle,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .state,
         SessionAttributionState::RestorePending
     );
     // Same writer used by local, Remote and Automation; no focus involved.
     handle.clone().write(b"new work\r").unwrap();
     assert_eq!(
-        apply_unconsumed_restore(pending(), &handle, Some(true)).state,
+        apply_unconsumed_restore(
+            pending(),
+            &handle,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .state,
         SessionAttributionState::ActiveButUnidentified
     );
 }
@@ -261,9 +318,13 @@ fn observed_session_consumes_resume_and_never_falls_back_afterwards() {
         false,
     );
     assert_eq!(
-        apply_unconsumed_restore(identified, &handle, Some(true))
-            .session_id
-            .as_deref(),
+        apply_unconsumed_restore(
+            identified,
+            &handle,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .session_id
+        .as_deref(),
         Some("current-session")
     );
     let missing = classify_attribution(
@@ -276,7 +337,12 @@ fn observed_session_consumes_resume_and_never_falls_back_afterwards() {
         false,
     );
     assert_eq!(
-        apply_unconsumed_restore(missing, &handle, Some(true)).state,
+        apply_unconsumed_restore(
+            missing,
+            &handle,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .state,
         SessionAttributionState::ActiveButUnidentified
     );
 }
@@ -303,7 +369,12 @@ fn resume_does_not_bypass_unknown_conflict_or_replacement_generation() {
         crate::pty::PtyHandle::from_test_writer_for_generation(Box::new(std::io::sink()), 7)
             .with_session_restore(Some(("codex", "saved-session".into())));
     assert_eq!(
-        apply_unconsumed_restore(unknown_attribution(7), &handle, Some(true)).state,
+        apply_unconsumed_restore(
+            unknown_attribution(7),
+            &handle,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .state,
         SessionAttributionState::Unknown
     );
     assert!(handle.unconsumed_session_restore().is_some());
@@ -317,14 +388,24 @@ fn resume_does_not_bypass_unknown_conflict_or_replacement_generation() {
         false,
     );
     assert_eq!(
-        apply_unconsumed_restore(shell.clone(), &handle, Some(true)).state,
+        apply_unconsumed_restore(
+            shell.clone(),
+            &handle,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .state,
         SessionAttributionState::RestorePending
     );
     let replacement =
         crate::pty::PtyHandle::from_test_writer_for_generation(Box::new(std::io::sink()), 8)
             .with_session_restore(Some(("codex", "replacement".into())));
     assert_eq!(
-        apply_unconsumed_restore(shell, &replacement, Some(true)).state,
+        apply_unconsumed_restore(
+            shell,
+            &replacement,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .state,
         SessionAttributionState::Unknown
     );
     assert!(replacement.unconsumed_session_restore().is_some());
@@ -338,7 +419,12 @@ fn resume_does_not_bypass_unknown_conflict_or_replacement_generation() {
         false,
     );
     assert_eq!(
-        apply_unconsumed_restore(conflicting, &handle, Some(true)).state,
+        apply_unconsumed_restore(
+            conflicting,
+            &handle,
+            Some(CodexRestoreEvidence::MissingRolloutFd)
+        )
+        .state,
         SessionAttributionState::ActiveButUnidentified
     );
     assert!(handle.unconsumed_session_restore().is_none());
@@ -375,17 +461,59 @@ fn provider_lookup_failure_is_not_collapsed_to_destructive_absence() {
 }
 
 #[test]
+fn failed_lookup_does_not_preserve_an_unrelated_provider() {
+    let failed = HashMap::from([("t".into(), None)]);
+    let empty = HashMap::new();
+    for (live, other, expected, provider) in [
+        (
+            PtyAppLiveness::Running("Codex"),
+            &empty,
+            SessionAttributionState::Unknown,
+            Some("codex"),
+        ),
+        (
+            PtyAppLiveness::Unknown,
+            &empty,
+            SessionAttributionState::Unknown,
+            Some("codex"),
+        ),
+        (
+            PtyAppLiveness::Running("Claude"),
+            &empty,
+            SessionAttributionState::ActiveButUnidentified,
+            None,
+        ),
+        (
+            PtyAppLiveness::Ambiguous,
+            &empty,
+            SessionAttributionState::ActiveButUnidentified,
+            None,
+        ),
+        (
+            PtyAppLiveness::Unknown,
+            &failed,
+            SessionAttributionState::ActiveButUnidentified,
+            None,
+        ),
+    ] {
+        let result = classify_attribution(3, "t", other, &failed, &empty, live, true);
+        assert_eq!((result.state, result.provider), (expected, provider));
+        assert!(result.session_id.is_none());
+    }
+}
+
+#[test]
 fn provider_lookup_failure_is_scoped_to_the_affected_terminal() {
     let failed = ProviderSessionLookup {
         attributions: HashMap::from([("terminal-b".into(), None)]),
         failed_terminal_ids: HashSet::from(["terminal-b".into()]),
-        rollout_absence: HashMap::new(),
+        codex_restore: HashMap::new(),
         fresh_sessions: HashMap::new(),
     };
     let healthy = ProviderSessionLookup {
         attributions: HashMap::from([("terminal-a".into(), Some("session-a".into()))]),
         failed_terminal_ids: HashSet::new(),
-        rollout_absence: HashMap::new(),
+        codex_restore: HashMap::new(),
         fresh_sessions: HashMap::new(),
     };
 
@@ -459,7 +587,7 @@ fn provider_domains_include_live_ptys_without_activity_cache_entries() {
     assert!(state.known_codex_terminals.lock().unwrap().is_empty());
     assert!(state.known_grok_terminals.lock().unwrap().is_empty());
 
-    let domains = provider_terminal_domains(&state).unwrap();
+    let domains = provider_terminal_domains_scoped(&state, None).unwrap();
     assert_eq!(domains.native_roots, vec![("uncached-native".into(), 101)]);
     assert_eq!(
         domains.wsl_terminal_ids,
@@ -484,7 +612,7 @@ fn provider_domains_keep_wsl_terminals_out_of_native_snapshot_failures() {
         ),
     ]);
 
-    let domains = provider_terminal_domains(&state).unwrap();
+    let domains = provider_terminal_domains_scoped(&state, None).unwrap();
 
     assert_eq!(domains.native_roots, vec![("terminal-native".into(), 101)]);
     assert_eq!(
@@ -525,7 +653,7 @@ fn provider_lookups_start_concurrently_within_one_close_budget() {
             Ok(ProviderSessionLookup {
                 attributions: HashMap::new(),
                 failed_terminal_ids: HashSet::new(),
-                rollout_absence: HashMap::new(),
+                codex_restore: HashMap::new(),
                 fresh_sessions: HashMap::new(),
             })
         }

@@ -4,6 +4,8 @@ use crate::terminal::{TerminalConfig, TerminalSession};
 use crate::wsl_probe::snapshot::GuestObservation;
 use laymux_agent_hook::runtime::HookEvent;
 
+mod diagnostics;
+
 const ID: &str = "01a0ec06-451a-7e61-ac51-bd98fab4ed82";
 const OTHER: &str = "01a0ec07-451a-7e61-ac51-bd98fab4ed83";
 
@@ -305,13 +307,6 @@ fn resume_request_alone_cannot_prove_missing_title_rollout_or_a_different_conver
 fn ordinary_checkpoint_uses_retained_shared_server_hook_without_an_exit_token_or_install_probe() {
     let f = Fixture::new();
     f.rollout(ID, "cli".into());
-    assert!(f
-        .state
-        .session_checkpoint
-        .codex_status
-        .lock()
-        .unwrap()
-        .is_none());
     // No managed installation files, no current task phase, and no trustworthy
     // emitting pane/token: only current title + domain + rollout prove the ID.
     let lookup = ConversationLookup::new(&f.state, true, GuestObservation::starting_now()).unwrap();
