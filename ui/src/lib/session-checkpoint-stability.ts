@@ -13,6 +13,7 @@ export function compareCheckpointObservations(
   first: CollectedSessionCheckpoint,
   second: CollectedSessionCheckpoint,
   terminalIds?: readonly string[],
+  allowPartialClose = false,
 ) {
   const required = terminalIds?.length ? new Set(terminalIds) : undefined;
   const before = new Map(first.coverage.map((entry) => [entry.terminalId, entry]));
@@ -48,12 +49,31 @@ export function compareCheckpointObservations(
       providers.delete(undefined);
       const conflict =
         providers.size > 1 ||
+        (a?.generation !== undefined &&
+          b?.generation !== undefined &&
+          a.generation !== b.generation) ||
+        (a?.sessionId !== undefined && b?.sessionId !== undefined && a.sessionId !== b.sessionId) ||
+        a?.state === "noAgent" ||
+        b?.state === "noAgent" ||
         [a, b].some((entry) => entry?.state === "activeButUnidentified" && !entry.provider);
+      // 종료 시 첫 조회만 실패했다면 실제로 확인한 최신 값을 가리지 않는다.
+      // 반대로 마지막 조회가 실패하면 앞선 ID는 과거 값의 보존을 제한하는 데만 쓴다.
+      if (
+        allowPartialClose &&
+        !conflict &&
+        (a?.state === "unknown" || first.attributionLookupFailed) &&
+        b?.state === "identified" &&
+        b.provider &&
+        b.sessionId
+      )
+        continue;
       unknown.set(id, {
         terminalId: id,
         generation: b?.generation ?? a?.generation,
         state: conflict ? "activeButUnidentified" : "unknown",
         provider: conflict ? undefined : providers.values().next().value,
+        ...(!conflict &&
+          (a?.sessionId || b?.sessionId) && { sessionId: a?.sessionId ?? b?.sessionId }),
       });
     }
   }

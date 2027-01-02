@@ -1789,14 +1789,14 @@ WSL 세션 프로세스 probe는 환경과 PPID를 POSIX 셸 내장 `read`로 �
 **agent를 종료한 pane은 shell로 복원한다**([ADR-0195](../adr/0195-agent-session-cleared-on-shell-return.md), [ADR-0222](../adr/0222-agent-session-checkpoint-coordinator.md)). 판정 SoT는 Rust `get_terminal_session_attributions`다. 이 command는 live PTY의 generation과 native/WSL process liveness, 세 provider의 정확 귀속 결과를 한 verdict로 묶는다. 프론트 activity는 체크포인트 요청 힌트일 뿐 세션 삭제·보존 판정에 쓰지 않는다.
 
 - `Identified(provider, sessionId)`는 그 ID만 기록하고 다른 provider ID를 제거한다.
-- `NoAgent`는 세 ID를 제거한다. `ActiveButUnidentified`는 제공자가 하나로 확정되고 직전 제공자와 같을 때만 DB가 그 제공자의 직전 복원 정보를 보존한다. 검증 대상이면 종료 승인은 실패한다([ADR-0396](../adr/0396-partial-session-checkpoints.md)). process enumeration, provider 파일·DB, WSL probe의 I/O·parse 실패는 provider lookup 건강 상태로 별도 전달되어 `Unknown`이 되며 기존 ID를 삭제하지 않는다.
-- process enumeration·provider 조회·IPC 실패와 아직 시작되지 않은 pane은 `Unknown`이다. 기존 ID를 보존하지만 파괴 전 checkpoint에서는 실패한다.
+- `NoAgent`는 세 ID를 제거한다. `ActiveButUnidentified`는 제공자가 하나로 확정되고 직전 제공자와 같을 때만 DB가 그 제공자의 직전 복원 정보를 보존한다. 업데이트·회수·뷰 재시작의 엄격한 검증 대상이면 승인을 거절한다. 명시적 종료는 부분 저장을 허용한다([ADR-0416](../adr/0416-hook-session-rebinding.md)). process enumeration, provider 파일·DB, WSL probe의 I/O·parse 실패는 provider lookup 건강 상태로 별도 전달되어 `Unknown`이 되며 기존 ID를 삭제하지 않는다.
+- process enumeration·provider 조회·IPC 실패와 아직 시작되지 않은 pane은 `Unknown`이다. 충돌 없이 보존 가능한 기존 ID만 유지한다. WSL 공용 조회가 실패해 모든 제공자가 같은 터미널의 ID를 반환하지 못한 경우에도 공급자 충돌로 판정하지 않는다.
 - resume startup을 요청한 terminal은 startup override를 선택한 즉시(PTY 생성 응답의 `sessionReady`보다 먼저) 15초 grace를 시작하고 backend `NoAgent`와 `ActiveButUnidentified`를 `Unknown`으로 승격한다. provider process가 먼저 보였지만 session store 귀속이 아직 준비되지 않은 경우까지 포함해 workspace 진입 저장이 방금 사용한 ID를 지우지 않게 하는 bounded grace다.
 - `includeRuntimeStructuralState: false`(설정 비교 경로)는 runtime command를 호출하지 않고 기존 view 필드를 그대로 보존한다.
 
 ### 13.5 체크포인트 조정과 파괴 전 barrier
 
-[ADR-0416](../adr/0416-hook-session-rebinding.md)에 따라 명시적 종료는 입력 차단을 저장과 작업 정리까지 유지한다. 파일 부재만으로 빈 대화를 추정하지 않는다.
+[ADR-0416](../adr/0416-hook-session-rebinding.md)에 따라 명시적 종료는 입력 차단을 저장과 작업 정리까지 유지한다. 파일 부재만으로 빈 대화를 추정하지 않는다. 종료 시 이전 저장 완료 증거를 재검사하는 시간은 2초로 제한한다. 검사 시간 초과나 오류가 나면 일반 저장으로 진행한다.
 
 **Restart View ([ADR-0348](../adr/0348-restart-view-reuses-agent-session-restore.md)).** grid·stack layer·dock의 버튼과 터미널 장애 화면의 Restart View는 `lib/pane-restart.ts`에서 같은 pane의 중복 요청을 합친다. 살아 있는 대상 PTY는 `checkpoint_and_close_terminal_for_restart(id,generation?)`가 hidden eviction과 공통인 Rust transaction(`session_checkpoint/close.rs`)에서 대상별 입력 차단·mutation drain → frontend critical checkpoint → close를 완료한다. frontend는 `restart` 이유에 숨김 만료 조건을 적용하지 않고 기존 `flushSessionCheckpoint({requireConclusive:true, terminalIds:[id]})`로 안정 귀속·DB commit·`last*Session` 메모리 게시와 대상 확정 완료를 확인한 뒤 ACK한다. Rust는 close까지 입력 차단을 유지하고 무관한 pane의 입력은 허용한다. 미확인·저장 실패는 PTY를 유지하고 알림으로 표시하며, 지정 generation 교체는 종료 전에 거절한다. 성공 응답 뒤 restart epoch를 올리되 대상 삭제·profile 교체는 늦은 요청을 폐기한다. 새 mount는 기존 `TerminalView` startup restore 분기(설정된 provider 명령·복원 스위치·ID 검증·Fresh 정책)를 그대로 사용한다. 기존 terminal ID별 lifecycle 큐가 이전 mount cleanup과 새 create도 직렬화한다. 현재 CWD 전달과 출력 캐시 생략은 기존 Restart View 정책이다. 요청 store의 `restoreSession`은 이 경로에서만 켜며, Clear의 restart와 분할 CWD 시드는 기존 새 세션 시작을 유지한다.
 
@@ -1862,7 +1862,7 @@ Windows child wait와 PID tree kill은 handshake로 상호 배제한다. kill cl
 
 **명시적 종료와 대화 복원 ([ADR-0416](../adr/0416-hook-session-rebinding.md)).** Codex 훅과 현재 터미널 제목 변경, Claude 대화 변경 훅은 실행 중 저장을 요청한다. Codex 프로세스별 진단이 없어도 현재 PTY 세대·제목·배포판·저장소·최상위 기록과 훅 ID 또는 검증된 복원 요청을 대조한다. Claude는 실행 중인 대화형 PID의 메타데이터를 사용한다.
 
-입력을 차단한 뒤 저장 완료 증거를 재사용하거나 현재 대화를 두 번 읽는다. 미확인 pane은 기존 DB 보존 규칙으로 처리하되 현재 세대의 Codex 제목과 충돌하는 과거 ID는 제외하고 다른 pane의 최신 복원점을 함께 기록한다. 일부 대화 미확인만으로 종료를 막지 않는다. CWD 또는 쓰기 실패는 계속 보고한다. 화면 판독, 초안 삭제, 키 입력과 크기 변경은 대화 확인에 사용하지 않는다. 저장 뒤 종료 설정에 따라 Ctrl+C 정리와 출력 캐시를 실행한다. 성공 시 창 파괴까지 차단하고 실패 시 해제한다.
+입력을 차단한 뒤 저장 완료 증거를 재사용하거나 현재 대화를 두 번 읽는다. 미확인 pane은 기존 DB 보존 규칙으로 처리하되 현재 세대의 Codex 제목과 충돌하는 과거 ID는 제외하고 다른 pane의 최신 복원점을 함께 기록한다. 일부 대화 미확인만으로 종료를 막지 않는다. 첫 조회만 실패하고 두 번째에 같은 세대와 제공자에 모순이 없는 대화 ID가 확인되면 최신 ID를 사용한다. 마지막 조회가 실패하면 앞서 확인한 ID는 SQLite 직전 값의 일치 여부만 검사하고 미확인 기록에는 ID를 남기지 않는다. 두 ID·세대·제공자가 충돌하거나 셸로 바뀌면 이전 값을 가져오지 않는다. 저장 직전 Codex 제목이 달라진 경우 이미 확인된 대화와 복원 대기 중인 ID도 보류한다. CWD 또는 쓰기 실패는 계속 보고한다. 화면 판독, 초안 삭제, 키 입력과 크기 변경은 대화 확인에 사용하지 않는다. 저장 뒤 종료 설정에 따라 Ctrl+C 정리와 출력 캐시를 실행한다. 성공 시 창 파괴까지 차단하고 실패 시 해제한다.
 
 ### 13.6 시작 시퀀스
 
@@ -2024,7 +2024,7 @@ WebView가 UI 전체이므로, WebView2 browser나 main frame renderer가 죽으
 
 ### 종료·업데이트 진행 UI (ADR-0264)
 
-명시적 PC 창 닫기는 [ADR-0372](../adr/0372-desktop-exit-confirmation.md)에 따라 `close-confirmation-store`의 사용자 결정을 기다린다(`exit.confirmBeforeExit`, 기본 true). 앱 루트의 `CloseConfirmationModal`이 표시하며 취소하면 종료 handler를 해제한다. ‘다시 보지 않기’는 승인 시 구성 snapshot 저장에 성공한 뒤 false를 적용한다. 이 단계 이후에만 `begin_app_close(interruptTerminals)`와 종료 진행 UI가 시작된다. 닫기를 확정할 때의 종료 설정을 저장 전 Esc와 저장 후 Ctrl+C에 함께 적용한다.
+명시적 PC 창 닫기는 [ADR-0372](../adr/0372-desktop-exit-confirmation.md)에 따라 `close-confirmation-store`의 사용자 결정을 기다린다(`exit.confirmBeforeExit`, 기본 true). 앱 루트의 `CloseConfirmationModal`이 표시하며 취소하면 종료 handler를 해제한다. ‘다시 보지 않기’는 승인 시 구성 snapshot 저장에 성공한 뒤 false를 적용한다. 이 단계 이후에만 `begin_app_close(interruptTerminals)`와 종료 진행 UI가 시작된다. 닫기를 확정할 때 작업 정리가 켜져 있으면 복원점 저장 후 Ctrl+C를 보낸다.
 
 준비 실패·지연의 손실 예외는 [ADR-0279](../adr/0279-lifecycle-explicit-loss-override.md)를 따른다. 일반 종료의 `손실 감수하고 종료`는 저장 완료를 기다리지 않고 창을 닫는다. 업데이트 준비가 실패하면 Rust snapshot의 `canForceInstall`이 켜지고 PC·Remote에 손실 경고와 `손실 감수하고 업데이트`가 표시된다. 이 버튼은 `force: true`로 같은 채널·후보 설치를 다시 수락하며, 권한은 새 확인 또는 설치 수락 때 소모된다. 새 다운로드·서명 검증 및 입력 fence/drain을 완료한 뒤 frontend checkpoint·Codex 확인·인터럽트·캐시를 생략하고 기존 설치기 정리 경로로 진입한다. 설치 모듈 `app_update_install.rs`가 이 분기를 소유한다. 일반 경로의 실패 중단은 유지한다. 강행처럼 checkpoint 요청이 없는 경우도 업데이트 preparing/installing 이벤트가 일반 frontend persistence를 차단한다. dev lifecycle preview의 `error`로 두 실패 화면의 버튼과 경고를 검증하며 강행 버튼은 비활성이다.
 

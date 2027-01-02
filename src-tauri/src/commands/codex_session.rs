@@ -11,13 +11,26 @@ use std::sync::Arc;
 use tauri::State;
 
 use super::claude_session::is_valid_session_id;
-use super::session_attribution::{provider_terminal_domains_scoped, ProviderSessionLookup};
+use super::session_attribution::{
+    provider_terminal_domains_scoped, CodexRestoreEvidence, ProviderSessionLookup,
+};
 use super::wsl_agent_session::{resolve_wsl_agent_processes_scoped, WslAgentProvider};
 use crate::process_tree::match_interactive_app_process;
 use crate::state::AppState;
 use crate::wsl_probe::snapshot::GuestObservation;
 
 use self::store::CodexSessionStore;
+
+fn restore_evidence(
+    missing_rollout: bool,
+    probe: &Result<store::SelectionProbe, store::ProbeFailure>,
+) -> CodexRestoreEvidence {
+    match probe {
+        Ok(store::SelectionProbe::Blocked) => CodexRestoreEvidence::Blocked,
+        _ if missing_rollout => CodexRestoreEvidence::MissingRolloutFd,
+        _ => CodexRestoreEvidence::Observed,
+    }
+}
 
 /// Resolve Codex CLI session IDs only when the owning pane can be proven.
 ///
@@ -101,7 +114,7 @@ fn lookup_with_observer(
         .map(|(terminal_id, _)| terminal_id.clone())
         .collect();
     let mut failed_terminal_ids = HashSet::new();
-    let mut rollout_absence = HashMap::new();
+    let mut codex_restore = HashMap::new();
     let mut fresh_sessions = HashMap::new();
     let terminal_codex_pids: Vec<(String, u32)> = if terminal_roots.is_empty() {
         Vec::new()
@@ -135,12 +148,12 @@ fn lookup_with_observer(
             }
         };
         // Native candidates are observed, but have no WSL missing-FD evidence.
-        rollout_absence.insert(terminal_id.clone(), false);
         let probe = store.probe_selection_for_pid_checked(
             *pid,
             session_max_age_hours,
             task_state && observation.is_reusable(),
         );
+        codex_restore.insert(terminal_id.clone(), restore_evidence(false, &probe));
         match conversations.resolve_probe(terminal_id, &store, None, probe, task_state) {
             Ok(Some(session)) => {
                 conversations.remember_checkpoint(terminal_id, &store, &session);
@@ -175,12 +188,7 @@ fn lookup_with_observer(
             failed_terminal_ids.extend(lookup.failed_terminal_ids);
             let mut display = store::DisplayStores::default();
             for (terminal_id, process) in lookup.attributions {
-                rollout_absence.insert(
-                    terminal_id.clone(),
-                    process
-                        .as_ref()
-                        .is_some_and(|process| process.rollout_paths.is_empty()),
-                );
+                codex_restore.insert(terminal_id.clone(), CodexRestoreEvidence::Observed);
                 let session_id = match process {
                     Some(process) => {
                         let selection = process
@@ -201,6 +209,10 @@ fn lookup_with_observer(
                                     Some(Err(error)) => Err(error),
                                     None => return Err("WSL Codex diagnostics missing".into()),
                                 };
+                                codex_restore.insert(
+                                    terminal_id.clone(),
+                                    restore_evidence(process.rollout_paths.is_empty(), &probe),
+                                );
                                 let session = conversations.resolve_probe(
                                     &terminal_id,
                                     store,
@@ -242,7 +254,7 @@ fn lookup_with_observer(
     Ok(ProviderSessionLookup {
         attributions: crate::process_tree::reject_duplicate_session_attributions(result, "Codex"),
         failed_terminal_ids,
-        rollout_absence,
+        codex_restore,
         fresh_sessions,
     })
 }
@@ -304,6 +316,16 @@ pub(crate) fn is_valid_codex_startup_command_override(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn blocked_selection_vetoes_a_missing_rollout_fd() {
+        for missing in [true, false] {
+            assert_eq!(
+                restore_evidence(missing, &Ok(store::SelectionProbe::Blocked)),
+                CodexRestoreEvidence::Blocked
+            );
+        }
+    }
 
     #[test]
     fn exact_pid_assignment_keeps_same_cwd_panes_distinct() {

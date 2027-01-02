@@ -259,6 +259,7 @@ async function collectStableCheckpoint(
     first,
     second,
     options.reason === "close" ? undefined : options.terminalIds,
+    options.reason === "close" && !options.requireConclusive,
   );
   if (errors.length && options.reason !== "close" && options.reason !== "update") {
     throw new Error(errors.join("\n"));
@@ -345,6 +346,15 @@ async function persistSessionCore(
     if (error instanceof CheckpointStageTimeoutError) lastCommittedCheckpoint = undefined;
     throw error;
   });
+  // 저장 직전 새 제목이 관측되면 SQLite가 대화 확정을 철회할 수 있다.
+  // 실제 저장 결과를 기준으로 엄격한 검증 대상만 거절한다.
+  if (options.requireConclusive && !errors.length) {
+    for (const id of durable.unresolvedTerminalIds) {
+      if (!options.terminalIds?.length || options.terminalIds.includes(id)) {
+        errors.push(`Session attribution is not conclusive for ${id} after commit`);
+      }
+    }
+  }
   checkpoint.settings.workspaces = durable.snapshot.workspaces;
   checkpoint.settings.docks = durable.snapshot.docks;
   // The database has advanced even if a trailing pass subsequently fails.
@@ -428,7 +438,7 @@ async function persistSessionCore(
       observedCwds: checkpoint.observedCwds,
       frontendMutationRevision: collectedRevision + publicationRevision,
       displayMutationRevision: capturedDisplayRevision,
-      coverage: checkpoint.coverage,
+      coverage: durable.snapshot.coverage,
       needsRetry: durable.needsRetry,
       unresolvedTerminalIds: durable.unresolvedTerminalIds,
       ...(receiptToken ? { receiptToken } : {}),

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 
-// 실제 dev의 입력 전송 횟수와 저장한 대화 ID를 비교한다.
+// 실제 dev의 사용자 입력 시도 횟수와 저장한 대화 ID를 비교한다.
+// Rust 자체의 PTY 입력은 close_checkpoint의 쓰기 리비전 테스트에서 별도 검증한다.
 // 종료 정리(Ctrl+C, 출력 캐시)는 실행하지 않고 항상 입력 차단을 해제한다.
 export function codexCloseFixture(page, workspace, ids) {
   const invoke = (command, args = {}) =>
@@ -55,7 +56,7 @@ export function codexCloseFixture(page, workspace, ids) {
     assert.deepEqual(
       await inputCounts(),
       before,
-      "자동 저장 중 터미널 입력 발생",
+      "자동 저장 중 사용자 입력 시도 발생",
     );
   };
   const checkClose = async (expected, duringClose) => {
@@ -78,7 +79,7 @@ export function codexCloseFixture(page, workspace, ids) {
     assert.deepEqual(
       await inputCounts(),
       before,
-      "종료 저장 중 터미널 입력 발생",
+      "종료 저장 중 사용자 입력 시도 발생",
     );
     return commit;
   };

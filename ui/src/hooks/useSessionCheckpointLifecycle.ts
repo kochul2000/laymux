@@ -165,9 +165,8 @@ export function useSessionCheckpointLifecycle(ready: boolean): void {
             await reportAppUpdatePreparation(request.requestId, progress);
           })
         : undefined;
-      // Update checkpoints observe and save; only explicit close may inject
-      // Codex /status. Rust scopes critical validation to PTYs that will end
-      // with this GUI, while the snapshot still includes every pane (ADR-0323).
+      // 종료와 업데이트 모두 터미널 입력 없이 저장한다. 전체 pane을 저장하되
+      // 업데이트 시 이 GUI와 함께 종료할 PTY만 엄격하게 검증한다(ADR-0323).
       const prepare = async () => {
         const commit = await flushSessionCheckpoint({
           reason: request.reason,

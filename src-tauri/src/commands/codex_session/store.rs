@@ -154,18 +154,23 @@ impl CodexSessionStore {
         if !is_valid_session_id(session_id) {
             return Ok(None);
         }
-        if let Some(state_db) = if self.guest {
-            None
-        } else {
-            latest_versioned_db_checked(&self.sqlite_home, CODEX_SQLITE_STATE_PREFIX)?
-        } {
-            let state = open_read_only_checked(&state_db)?;
+        if let Some(state) = self.native_state()? {
             if let Some(state_path) = find_rollout_path_checked(&state, session_id)? {
                 return Ok(Some(state_path));
             }
         }
         let mut paths = self.rollout_matches(session_id)?;
         Ok((paths.len() == 1).then(|| paths.remove(0)))
+    }
+
+    fn native_state(&self) -> Result<Option<Connection>, String> {
+        if self.guest {
+            return Ok(None);
+        }
+        latest_versioned_db_checked(&self.sqlite_home, CODEX_SQLITE_STATE_PREFIX)?
+            .as_deref()
+            .map(open_read_only_checked)
+            .transpose()
     }
 }
 

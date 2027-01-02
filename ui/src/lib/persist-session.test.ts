@@ -531,9 +531,7 @@ describe("persistSession", () => {
           expect(vi.mocked(saveLocalSession).mock.calls[0][1]).toContainEqual(
             expect.objectContaining({
               terminalId: id,
-              state: ["provider", "unidentified"].includes(change)
-                ? "activeButUnidentified"
-                : "unknown",
+              state: change === "failure" ? "unknown" : "activeButUnidentified",
             }),
           );
           lookup.mockResolvedValue({ [id]: after });
@@ -905,7 +903,10 @@ describe("persistSession", () => {
       ).rejects.toThrow();
       expect(saveLocalSession).toHaveBeenCalledOnce();
       expect(vi.mocked(saveLocalSession).mock.calls[0][1]).toContainEqual(
-        expect.objectContaining({ terminalId: id, state: "unknown" }),
+        expect.objectContaining({
+          terminalId: id,
+          state: field === "state" ? "unknown" : "activeButUnidentified",
+        }),
       );
     },
   );
@@ -1579,6 +1580,25 @@ describe("persistSession", () => {
 
     const savedView = vi.mocked(saveLocalSession).mock.calls[0][0].workspaces[0].panes[0].view;
     expect(savedView.lastCodexSession).toBe("session-being-restored");
+  });
+
+  it("시작 유예 중에도 확인된 충돌을 미확인으로 바꾸지 않는다", async () => {
+    const ws = useWorkspaceStore.getState();
+    const id = "terminal-" + ws.workspaces[0].panes[0].id;
+    ws.setPaneView(0, { type: "TerminalView", lastCodexSession: "stale" });
+    registerLiveTerminal(id, { type: "interactiveApp", name: "Codex" });
+    useTerminalStore
+      .getState()
+      .updateInstanceInfo(id, { attributionPendingUntil: Date.now() + 15000 });
+    vi.mocked(getTerminalSessionAttributions).mockResolvedValueOnce({
+      [id]: { generation: 1, state: "activeButUnidentified" },
+    });
+    await persistSession();
+    const [settings, coverage] = vi.mocked(saveLocalSession).mock.calls[0];
+    expect(settings.workspaces[0].panes[0].view).not.toHaveProperty("lastCodexSession");
+    expect(coverage).toContainEqual(
+      expect.objectContaining({ terminalId: id, state: "activeButUnidentified" }),
+    );
   });
 
   it("keeps a resume id when the agent is active but not identified during startup grace", async () => {
@@ -2279,10 +2299,67 @@ describe("saveBeforeClose", () => {
     await saveBeforeClose();
     const [settings, coverage] = vi.mocked(saveLocalSession).mock.calls[0];
     expect(settings.workspaces[0].panes[0].view).not.toHaveProperty("lastAgentFresh");
-    expect(coverage.find((entry) => entry.terminalId === id)?.provider).toBe("codex");
-    expect(coverage).toContainEqual(expect.objectContaining({ terminalId: id, state: "unknown" }));
+    expect(coverage).toContainEqual({
+      terminalId: id,
+      generation: 1,
+      state: "activeButUnidentified",
+    });
     expect(coverage).toContainEqual({ ...known, terminalId: "terminal-b" });
   });
+
+  it.each(["대화", "셸", "세대"] as const)(
+    "종료 중 %s 전환을 확인하면 이전 Claude 대화를 보존하지 않는다",
+    async (change) => {
+      const id = "terminal-transition";
+      const a = {
+        generation: 7,
+        provider: "claude" as const,
+        state: "identified" as const,
+        sessionId: "first",
+      };
+      const b =
+        change === "셸"
+          ? { generation: 7, state: "noAgent" as const }
+          : change === "세대"
+            ? { ...a, generation: 8 }
+            : { ...a, sessionId: "second" };
+      vi.mocked(getTerminalSessionAttributions)
+        .mockResolvedValueOnce({ [id]: a })
+        .mockResolvedValueOnce({ [id]: b });
+      await saveBeforeClose();
+      expect(vi.mocked(saveLocalSession).mock.calls[0][1]).toContainEqual({
+        terminalId: id,
+        generation: b.generation,
+        state: "activeButUnidentified",
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "종료 시 대화 조회 한 번만 성공해도 다른 과거 ID를 허용하지 않는다 (먼저 성공 %s)",
+    async (first) => {
+      const id = "terminal-flaky";
+      const known = {
+        generation: 7,
+        state: "identified" as const,
+        provider: "claude" as const,
+        sessionId: "new",
+      };
+      const failed = { generation: 7, state: "unknown" as const };
+      vi.mocked(getTerminalSessionAttributions)
+        .mockResolvedValueOnce({ [id]: first ? known : failed })
+        .mockResolvedValueOnce({ [id]: first ? failed : known });
+      await saveBeforeClose();
+      expect(vi.mocked(saveLocalSession).mock.calls[0][1]).toContainEqual({
+        terminalId: id,
+        generation: 7,
+        state: first ? "unknown" : "identified",
+        provider: "claude",
+        sessionId: "new",
+      });
+      expect(commitSessionReceipt).not.toHaveBeenCalled();
+    },
+  );
 
   it("대화 조회 전체가 실패해도 기존 ID 보존을 요청하고 캐시를 저장한다", async () => {
     vi.mocked(getTerminalSessionAttributions).mockRejectedValue(new Error("unavailable"));
@@ -2292,6 +2369,31 @@ describe("saveBeforeClose", () => {
     expect(saveTerminalOutputCache).toHaveBeenCalledWith("b", "출력");
     expect(interruptTerminalsOnExit).toHaveBeenCalledOnce();
   });
+
+  it.each(["update", "eviction", "restart"] as const)(
+    "저장 직전 제목 충돌도 %s 검증에 반영한다",
+    async (reason) => {
+      const id = "terminal-late-switch";
+      const known = {
+        generation: 5,
+        state: "identified" as const,
+        provider: "codex" as const,
+        sessionId: "old",
+      };
+      vi.mocked(getTerminalSessionAttributions).mockResolvedValue({ [id]: known });
+      vi.mocked(saveLocalSession).mockImplementationOnce(async (settings) => ({
+        ...makeLocalCommit(settings, [
+          { terminalId: id, generation: 5, state: "activeButUnidentified" },
+        ]),
+        needsRetry: true,
+        unresolvedTerminalIds: [id],
+      }));
+      await expect(
+        flushSessionCheckpoint({ reason, requireConclusive: true, terminalIds: [id] }),
+      ).rejects.toThrow(id);
+      expect(commitSessionReceipt).not.toHaveBeenCalled();
+    },
+  );
 
   it("종료 저장과 겹친 회수의 엄격한 확인은 약화하지 않는다", async () => {
     vi.mocked(getTerminalSessionAttributions).mockResolvedValue({

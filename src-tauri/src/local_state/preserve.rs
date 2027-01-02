@@ -96,6 +96,25 @@ pub(super) fn preserve_unresolved(
     snapshot: &mut LocalSessionSnapshot,
 ) -> Result<(), AppError> {
     let old: HashMap<_, _> = content_views(previous)?.into_iter().collect();
+    // 마지막 조회 뒤에도 PTY 출력이 도착할 수 있다. 새 제목이 나타난 대화의
+    // 이전 ID는 확정값이나 실행 직후의 복원 요청이어도 저장하지 않는다.
+    for entry in &mut snapshot.coverage {
+        let title = entry
+            .terminal_id
+            .strip_prefix("terminal-")
+            .and_then(|id| snapshot.live_codex_titles.get(id));
+        if entry.provider.as_deref() == Some("codex")
+            && entry
+                .session_id
+                .as_deref()
+                .zip(title)
+                .is_some_and(|(id, prefix)| !id.starts_with(prefix))
+        {
+            entry.state = "activeButUnidentified".into();
+            entry.provider = None;
+            entry.session_id = None;
+        }
+    }
     let unresolved: HashMap<_, _> = snapshot
         .coverage
         .iter()
@@ -154,6 +173,9 @@ pub(super) fn preserve_unresolved(
             }
         } else if let Some((provider, field, session)) = previous.and_then(unique_session) {
             if compatible(provider)
+                && pending
+                    .and_then(|entry| entry.session_id.as_deref())
+                    .is_none_or(|id| id == session)
                 && live_title.is_none_or(|prefix| session.starts_with(prefix))
                 && !reserved.contains(&(provider.to_owned(), session.to_owned()))
             {
@@ -163,5 +185,11 @@ pub(super) fn preserve_unresolved(
         Ok(())
     })?;
     *snapshot = serde_json::from_value(value)?;
+    // 한 번만 확인된 ID는 이전 값의 보존 조건으로만 쓰고 DB에는 확정값으로 남기지 않는다.
+    for entry in &mut snapshot.coverage {
+        if entry.unresolved() {
+            entry.session_id = None;
+        }
+    }
     Ok(())
 }

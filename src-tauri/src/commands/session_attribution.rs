@@ -33,13 +33,18 @@ pub struct TerminalSessionAttribution {
     pub(crate) session_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodexRestoreEvidence {
+    Observed,
+    MissingRolloutFd,
+    Blocked,
+}
+
 #[derive(Default)]
 pub(crate) struct ProviderSessionLookup {
     pub attributions: HashMap<String, Option<String>>,
     pub failed_terminal_ids: HashSet<String>,
-    /// Present only after observing a Codex candidate. True means exact WSL
-    /// process with no rollout FD; false is not eligible for restore fallback.
-    pub rollout_absence: HashMap<String, bool>,
+    pub codex_restore: HashMap<String, CodexRestoreEvidence>,
     pub fresh_sessions: HashMap<String, String>,
 }
 
@@ -204,10 +209,21 @@ fn unknown_attribution(generation: u64) -> TerminalSessionAttribution {
 fn apply_unconsumed_restore(
     mut attribution: TerminalSessionAttribution,
     handle: &crate::pty::PtyHandle,
-    missing_rollout: Option<bool>,
+    evidence: Option<CodexRestoreEvidence>,
 ) -> TerminalSessionAttribution {
     if handle.terminal_generation() != attribution.generation {
         return unknown_attribution(attribution.generation);
+    }
+    // 전환 또는 모호성을 실제 관찰한 경우에는 초기 실행 유예와 DB의 이전
+    // 대화 보존을 모두 차단한다. 이후 확인한 프로세스 종료는 그대로 둔다.
+    if evidence == Some(CodexRestoreEvidence::Blocked) {
+        handle.consume_session_restore();
+        if attribution.state != SessionAttributionState::NoAgent {
+            attribution.state = SessionAttributionState::ActiveButUnidentified;
+            attribution.provider = None;
+            attribution.session_id = None;
+        }
+        return attribution;
     }
     let Some((provider, session_id)) = handle.unconsumed_session_restore() else {
         return attribution;
@@ -215,11 +231,12 @@ fn apply_unconsumed_restore(
     match attribution.state {
         SessionAttributionState::NoAgent => {}
         SessionAttributionState::ActiveButUnidentified
-            if attribution.provider == Some(provider) && missing_rollout == Some(true) => {}
+            if attribution.provider == Some(provider)
+                && evidence == Some(CodexRestoreEvidence::MissingRolloutFd) => {}
         SessionAttributionState::ActiveButUnidentified
             if provider == "codex"
                 && attribution.provider == Some(provider)
-                && missing_rollout.is_none() =>
+                && evidence.is_none() =>
         {
             return unknown_attribution(attribution.generation);
         }
@@ -455,16 +472,11 @@ pub(crate) fn get_terminal_session_attributions_scoped(
     let mut attributions = observations
         .into_iter()
         .map(|(terminal_id, generation, liveness)| {
-            let lookup_failed =
-                provider_lookup_failed_for_terminal(&terminal_id, &[&claude, &codex, &grok]);
-            let attribution = classify_attribution(
+            let attribution = liveness::classify_lookups(
                 generation,
                 &terminal_id,
-                &claude.attributions,
-                &codex.attributions,
-                &grok.attributions,
+                [&claude, &codex, &grok],
                 liveness,
-                lookup_failed,
             );
             let attribution = apply_fresh(attribution, codex.fresh_sessions.get(&terminal_id));
             let attribution = require_current_generation(
@@ -477,7 +489,7 @@ pub(crate) fn get_terminal_session_attributions_scoped(
                 Some(handle) => apply_unconsumed_restore(
                     attribution,
                     handle,
-                    codex.rollout_absence.get(&terminal_id).copied(),
+                    codex.codex_restore.get(&terminal_id).copied(),
                 ),
                 None => attribution,
             };

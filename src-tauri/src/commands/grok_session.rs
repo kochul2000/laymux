@@ -312,7 +312,7 @@ pub(crate) fn get_grok_session_records_scoped(
                 result, "Grok",
             ),
             failed_terminal_ids,
-            rollout_absence: HashMap::new(),
+            codex_restore: HashMap::new(),
             fresh_sessions: HashMap::new(),
         },
         directories,

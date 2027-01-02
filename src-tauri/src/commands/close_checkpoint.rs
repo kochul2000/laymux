@@ -2,7 +2,10 @@
 use crate::lock_ext::MutexExt;
 use crate::state::AppState;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::State;
+
+const RECEIPT_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,11 +39,15 @@ async fn begin(state: &Arc<AppState>, receipt: Option<String>) -> Result<CloseCh
     // 파일이나 DB를 확인하지 못하면 일반 저장 절차를 다시 수행한다.
     let reused_checkpoint = if let Some(receipt) = receipt {
         let state = Arc::clone(state);
-        tauri::async_runtime::spawn_blocking(move || {
+        let check = tauri::async_runtime::spawn_blocking(move || {
             crate::session_checkpoint::receipt::reusable(&state, &receipt).unwrap_or(false)
-        })
-        .await
-        .unwrap_or(false)
+        });
+        // WSL 파일 조회는 기한 뒤에도 끝날 수 있다. 작업은 읽기만 하고,
+        // 입력 차단과 저장 승인은 이 요청의 finish에서만 변경한다.
+        matches!(
+            tokio::time::timeout(RECEIPT_CHECK_TIMEOUT, check).await,
+            Ok(Ok(true))
+        )
     } else {
         false
     };
@@ -80,6 +87,74 @@ fn finish(state: &AppState, token: &str, committed: bool) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn observing_and_finalizing_never_write_to_the_pty() {
+        let state = Arc::new(AppState::new());
+        let id = "terminal-idle";
+        let handle =
+            crate::pty::PtyHandle::from_test_writer_for_generation(Box::new(std::io::sink()), 1);
+        let before = handle.checkpoint_input_revision();
+        state
+            .pty_handles
+            .lock()
+            .unwrap()
+            .insert(id.into(), handle.clone());
+        let close = begin(&state, None).await.unwrap();
+        for _ in 0..2 {
+            let observations = crate::commands::get_terminal_session_attributions_scoped(
+                None,
+                None,
+                None,
+                &state,
+                crate::wsl_probe::snapshot::GuestObservation::starting_now(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(observations[id].generation, 1);
+        }
+        finish(&state, &close.token, true).unwrap();
+        assert_eq!(handle.checkpoint_input_revision(), before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_receipt_falls_back_without_releasing_the_close_fence() {
+        let state = Arc::new(AppState::new());
+        let runtime = &state.session_checkpoint;
+        let (locked, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let blocked = Arc::clone(&state);
+        let holder = std::thread::spawn(move || {
+            let _guard = blocked.session_checkpoint.receipts.lock().unwrap();
+            locked.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        ready.recv().unwrap();
+        let close =
+            tokio::time::timeout(Duration::from_secs(3), begin(&state, Some("slow".into())))
+                .await
+                .expect("저장 증거 확인이 멈춰도 일반 저장으로 전환해야 한다")
+                .unwrap();
+        assert!(!close.reused_checkpoint);
+        assert!(!runtime.close_cleanup_allowed());
+        assert!(runtime.ensure_mutations_allowed().is_err());
+        finish(&state, &close.token, false).unwrap();
+        let next = begin(&state, None).await.unwrap();
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        // 이전 조회의 AppState 참조가 사라질 때까지 기다린 뒤 새 요청을 확인한다.
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while Arc::strong_count(&state) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(runtime.ensure_mutations_allowed().is_err());
+        assert!(!runtime.close_cleanup_allowed());
+        finish(&state, &next.token, false).unwrap();
+    }
 
     #[tokio::test]
     async fn failed_close_releases_input_and_only_current_save_can_allow_cleanup() {

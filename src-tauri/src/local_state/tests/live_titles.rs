@@ -4,6 +4,51 @@ const PREVIOUS: &str = "01a0ec06-451a-7e61-ac51-bd98fab4ed82";
 const OTHER: &str = "01a0ec07-451a-7e61-ac51-bd98fab4ed83";
 
 #[test]
+fn live_switch_vetoes_even_an_earlier_positive_observation() {
+    for state in ["identified", "restorePending", "fresh"] {
+        let (_temp, store, mut snapshot) = fixture();
+        snapshot.workspaces[0].panes[0].content_views_mut()[0].extra["lastCodexSession"] =
+            PREVIOUS.into();
+        snapshot.coverage[0].session_id = Some(PREVIOUS.into());
+        store.commit_session(&snapshot).unwrap();
+        snapshot.coverage[0].state = state.into();
+        snapshot
+            .live_codex_titles
+            .insert("native".into(), OTHER[..29].into());
+        let commit = store.commit_session(&snapshot).unwrap();
+        assert!(commit.needs_retry, "{state}");
+        let saved = store.load_session().unwrap().unwrap();
+        let proof = &saved.coverage[0];
+        assert!(proof.unresolved() && proof.provider.is_none() && proof.session_id.is_none());
+        assert!(
+            saved.workspaces[0].panes[0].content_views()[0].1.extra["lastCodexSession"].is_null()
+        );
+    }
+}
+
+#[test]
+fn one_positive_observation_may_only_preserve_the_same_previous_conversation() {
+    for (id, keep) in [("old", true), ("new", false)] {
+        let (_temp, store, mut snapshot) = fixture();
+        let mut views = snapshot.workspaces[0].panes[0].content_views_mut();
+        let extra = &mut views[0].extra;
+        extra.as_object_mut().unwrap().remove("lastCodexSession");
+        extra["lastClaudeSession"] = "old".into();
+        snapshot.coverage[0].provider = Some("claude".into());
+        snapshot.coverage[0].session_id = Some("old".into());
+        store.commit_session(&snapshot).unwrap();
+        snapshot.coverage[0].state = "unknown".into();
+        snapshot.coverage[0].session_id = Some(id.into());
+        let commit = store.commit_session(&snapshot).unwrap();
+        assert!(commit.needs_retry);
+        let saved = store.load_session().unwrap().unwrap();
+        let extra = &saved.workspaces[0].panes[0].content_views()[0].1.extra;
+        assert_eq!(extra["lastClaudeSession"].as_str(), keep.then_some("old"));
+        assert!(saved.coverage[0].session_id.is_none());
+    }
+}
+
+#[test]
 fn unresolved_or_failed_lookups_cannot_restore_an_id_contradicted_by_a_live_title() {
     for state in ["unknown", "activeButUnidentified", "global"] {
         for (title, keep) in [

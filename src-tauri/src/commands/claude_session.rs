@@ -190,7 +190,7 @@ pub(crate) fn get_claude_session_records_scoped(
         lookup: ProviderSessionLookup {
             attributions,
             failed_terminal_ids,
-            rollout_absence: HashMap::new(),
+            codex_restore: HashMap::new(),
             fresh_sessions: HashMap::new(),
         },
         statuses,

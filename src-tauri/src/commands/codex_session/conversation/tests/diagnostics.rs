@@ -7,6 +7,56 @@ fn missing_rows() -> Result<SelectionProbe, ProbeFailure> {
 }
 
 #[test]
+fn native_hook_and_resume_validate_the_indexed_rollout_and_title_uniqueness() {
+    for f in [Fixture::new(), resume_fixture()] {
+        let store = f.store();
+        let lookup =
+            ConversationLookup::new(&f.state, true, GuestObservation::starting_now()).unwrap();
+        let resolve = || lookup.resolve_probe("pane", &store, None, missing_rows(), false);
+        let indexed = f.home.path().join("rollout-without-id.jsonl");
+        std::fs::rename(f.rollout(ID, "cli".into()), &indexed).unwrap();
+        let db = rusqlite::Connection::open(f.home.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL);")
+            .unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES (?1, ?2)",
+            (ID, indexed.to_str().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(resolve().unwrap().unwrap().id, ID);
+        let other = "01a0ec06-451a-7e61-ac51-bd98fab4ed83";
+        let collision = f.rollout(other, "cli".into());
+        assert!(resolve().is_err());
+        std::fs::remove_file(collision).unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES (?1, ?2)",
+            (other, "other.jsonl"),
+        )
+        .unwrap();
+        assert!(resolve().is_err());
+    }
+}
+
+#[test]
+fn native_hook_rejects_a_conflicting_index_even_if_one_filename_matches() {
+    let f = Fixture::new();
+    f.rollout(ID, "cli".into());
+    let indexed = f.rollout(OTHER, "cli".into());
+    let db = rusqlite::Connection::open(f.home.path().join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL);")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1, ?2)",
+        (ID, indexed.to_str().unwrap()),
+    )
+    .unwrap();
+    let lookup = ConversationLookup::new(&f.state, true, GuestObservation::starting_now()).unwrap();
+    assert!(lookup
+        .resolve_probe("pane", &f.store(), None, missing_rows(), false)
+        .is_err());
+}
+
+#[test]
 fn broken_native_logs_do_not_hide_a_valid_hook_or_mask_a_storage_error() {
     let f = Fixture::new();
     let store = f.store();
