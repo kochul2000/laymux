@@ -21,7 +21,7 @@ use portable_pty::{
 };
 
 use super::client_queue::{DaemonReader, DaemonReaderControl, Shared};
-use super::control::{connect_authenticated, terminate_by_id};
+use super::control::{connect_authenticated, terminate_by_id, while_refused};
 use super::transport::{self, Stream};
 use super::wire::{
     read_frame, write_control, write_input, AttachSize, ClientMessage, DaemonMessage, Frame,
@@ -152,8 +152,13 @@ impl DaemonPtySystem {
 
 impl PtySystem for DaemonPtySystem {
     fn openpty(&self, size: PtySize) -> anyhow::Result<PtyPair> {
-        let (writer, reader) = connect_authenticated(&self.endpoint)
-            .map_err(|error| anyhow!("PTY daemon unavailable: {error}"))?;
+        let connected = match &self.target {
+            DaemonTarget::Spawn { .. } => connect_authenticated(&self.endpoint),
+            // Giving up here leaves running work behind, unseen.
+            DaemonTarget::Adopt(_) => while_refused(|| connect_authenticated(&self.endpoint)),
+        };
+        let (writer, reader) =
+            connected.map_err(|error| anyhow!("PTY daemon unavailable: {error}"))?;
         self.reconnect_control.bind(&writer)?;
         let connection = Arc::new(Connection {
             reconnect_control: Arc::clone(&self.reconnect_control),

@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::control::connect_authenticated;
+use super::control::{connect_authenticated, is_refusal};
 use super::discovery::{read_discovery, DaemonPaths, DaemonRoot};
 use super::wire::PROTOCOL_VERSION;
 use super::DaemonEndpoint;
@@ -35,6 +35,8 @@ enum Probe {
     /// A daemon holds the lock but did not complete an authenticated
     /// handshake: still starting, or stuck. Launching another is pointless.
     Unreachable,
+    /// Alive but turning connections away at its limit (ADR-0418).
+    Refusing(DaemonEndpoint),
     /// A live daemon that speaks another protocol. It may own running work,
     /// so it is neither replaced nor killed.
     Incompatible(u32),
@@ -72,7 +74,7 @@ fn launch_and_wait(paths: &DaemonPaths) -> Result<DaemonEndpoint, String> {
         Probe::Absent => spawn_daemon_process(paths)?,
         // Maybe another GUI's daemon that is still starting: wait for it,
         // but a second instance would only exit on the lock.
-        Probe::Unreachable => {}
+        Probe::Unreachable | Probe::Refusing(_) => {}
         Probe::Incompatible(protocol) => return Err(incompatible(protocol)),
     }
     let deadline = Instant::now() + Duration::from_millis(PTY_DAEMON_LAUNCH_TIMEOUT_MS);
@@ -80,7 +82,7 @@ fn launch_and_wait(paths: &DaemonPaths) -> Result<DaemonEndpoint, String> {
         match probe(paths)? {
             Probe::Ready(endpoint) => return Ok(endpoint),
             Probe::Incompatible(protocol) => return Err(incompatible(protocol)),
-            Probe::Absent | Probe::Unreachable => {}
+            Probe::Absent | Probe::Unreachable | Probe::Refusing(_) => {}
         }
         if Instant::now() >= deadline {
             return Err(format!(
@@ -102,7 +104,7 @@ fn incompatible(protocol: u32) -> String {
 pub fn find_running(paths: &DaemonPaths) -> Result<Option<DaemonEndpoint>, String> {
     match probe(paths)? {
         Probe::Ready(endpoint) => Ok(Some(endpoint)),
-        Probe::Absent | Probe::Unreachable => Ok(None),
+        Probe::Absent | Probe::Unreachable | Probe::Refusing(_) => Ok(None),
         Probe::Incompatible(protocol) => Err(incompatible(protocol)),
     }
 }
@@ -115,6 +117,7 @@ pub fn find_reachable(paths: &DaemonPaths) -> Result<Option<DaemonEndpoint>, Str
         Probe::Ready(endpoint) => Ok(Some(endpoint)),
         Probe::Absent => Ok(None),
         Probe::Unreachable => Err("PTY daemon is running but does not answer".to_string()),
+        Probe::Refusing(_) => Err("PTY daemon is running but refuses connections".to_string()),
         Probe::Incompatible(protocol) => Err(incompatible(protocol)),
     }
 }
@@ -136,6 +139,9 @@ pub enum GenerationState {
     /// Holds its instance lock without answering. Reporting it as absent
     /// would hide sessions that are still running.
     Unreachable,
+    /// Turned this look away, most likely at its connection limit. Its
+    /// sessions are still running, and it may have room again in a moment.
+    Refusing(DaemonEndpoint),
     /// Speaks another protocol: its sessions can be neither listed nor
     /// adopted, and it ends by itself once they are gone.
     Incompatible(u32),
@@ -156,6 +162,7 @@ pub fn live_generations(
             Probe::Absent => continue,
             Probe::Ready(endpoint) => GenerationState::Ready(endpoint),
             Probe::Unreachable => GenerationState::Unreachable,
+            Probe::Refusing(endpoint) => GenerationState::Refusing(endpoint),
             Probe::Incompatible(protocol) => GenerationState::Incompatible(protocol),
         };
         live.push(LiveGeneration {
@@ -258,6 +265,7 @@ fn probe(paths: &DaemonPaths) -> Result<Probe, String> {
     }
     Ok(match connect_authenticated(&endpoint) {
         Ok(_) => Probe::Ready(endpoint),
+        Err(error) if is_refusal(&error) => Probe::Refusing(endpoint),
         Err(_) => Probe::Unreachable,
     })
 }

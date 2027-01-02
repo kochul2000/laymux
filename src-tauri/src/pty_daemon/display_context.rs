@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::control::connect_authenticated;
+use super::control::{connect_authenticated, is_refusal};
 use super::wire::{read_frame, write_control, ClientMessage, DaemonMessage, Frame};
 use super::DaemonEndpoint;
 use crate::lock_ext::MutexExt;
@@ -59,13 +59,25 @@ impl std::fmt::Debug for DisplayContextOwner {
     }
 }
 
+/// What became of a display context handed to the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextSave {
+    Stored,
+    /// The daemon does not know the extension, or the session has a newer
+    /// owner. Sending more is pointless.
+    NotTaken,
+    /// The daemon is at its connection limit (ADR-0418). The next change may
+    /// get through. Until then only this GUI and the disk checkpoint have it.
+    Refused,
+}
+
 impl DisplayContextOwner {
-    pub fn save(&self, context: DisplayContext) -> Result<bool, String> {
+    pub fn save(&self, context: DisplayContext) -> Result<ContextSave, String> {
         if context.0.len() > MAX_CONTEXT_BYTES {
             return Err("terminal display context exceeds its size limit".into());
         }
         if self.unsupported.load(Ordering::Acquire) {
-            return Ok(false);
+            return Ok(ContextSave::NotTaken);
         }
         let epoch = self
             .epoch
@@ -73,7 +85,12 @@ impl DisplayContextOwner {
             .ok_or("PTY daemon is not attached")?;
         let result = update_context(&self.endpoint, &self.session_id, epoch, context);
         match result {
-            Ok(accepted) => Ok(accepted),
+            Ok(true) => Ok(ContextSave::Stored),
+            Ok(false) => Ok(ContextSave::NotTaken),
+            Err(error) if is_refusal(&error) => {
+                tracing::warn!(session_id = %self.session_id, daemon = self.endpoint.generation(), %error, "PTY daemon refused a display context; continuing without it");
+                Ok(ContextSave::Refused)
+            }
             Err(error)
                 if matches!(
                     error.kind(),
@@ -83,12 +100,17 @@ impl DisplayContextOwner {
                 // An older daemon rejects this extension on the independent
                 // control connection. Its terminal connection is untouched.
                 self.unsupported.store(true, Ordering::Release);
-                Ok(false)
+                Ok(ContextSave::NotTaken)
             }
-            Err(error) => Err(format!(
-                "PTY daemon display context transfer failed: {}",
-                error.kind()
-            )),
+            Err(error) => {
+                // The caller shows one message for all terminals; only this
+                // line says which session and daemon it was.
+                tracing::warn!(session_id = %self.session_id, daemon = self.endpoint.generation(), %error, "PTY daemon display context transfer failed");
+                Err(format!(
+                    "PTY daemon display context transfer failed: {}",
+                    error.kind()
+                ))
+            }
         }
     }
 }

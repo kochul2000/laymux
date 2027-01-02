@@ -134,15 +134,18 @@ export function validDisplayContext(value: unknown): value is TerminalDisplayCon
   );
 }
 
-/** Daemon and disk can be saved at different times; submitted input has its own clock. */
+/**
+ * Daemon and disk can be saved at different times; submitted input has its own clock.
+ * A daemon that refused transfers holds an older context than the disk (ADR-0418).
+ */
 function mergeHistory(
   previous: TerminalDisplayContext | undefined,
   next: TerminalDisplayContext,
 ): TerminalDisplayContext {
   if (!previous || previous.profile !== next.profile) return next;
+  const previousIsNewer = (previous.lastActivityAt ?? 0) > (next.lastActivityAt ?? Infinity);
   return {
-    ...previous,
-    ...next,
+    ...(previousIsNewer ? { ...next, ...previous } : { ...previous, ...next }),
     lastInputClearedAt:
       Math.max(previous.lastInputClearedAt ?? 0, next.lastInputClearedAt ?? 0) || undefined,
     ...((previous.lastUserInputAt ?? 0) > (next.lastUserInputAt ?? 0)
@@ -150,7 +153,9 @@ function mergeHistory(
           lastUserInput: previous.lastUserInput,
           lastUserInputAt: previous.lastUserInputAt,
         }
-      : {}),
+      : next.lastUserInputAt !== undefined
+        ? { lastUserInput: next.lastUserInput, lastUserInputAt: next.lastUserInputAt }
+        : {}),
   };
 }
 

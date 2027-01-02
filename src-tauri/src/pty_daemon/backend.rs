@@ -1,11 +1,12 @@
 //! Backend selection for new terminals and the daemon endpoint identity.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::client::MissedOutput;
-use super::control::{list_sessions, terminate_by_id};
+use super::control::{list_sessions, terminate_by_id, while_refused};
 use super::discovery::DaemonRoot;
 use super::launcher;
 use super::wire::SessionInfo;
@@ -21,6 +22,17 @@ use crate::pty::PtyBackend;
 pub struct DaemonEndpoint {
     pub(crate) endpoint: String,
     pub(crate) token: String,
+}
+
+impl DaemonEndpoint {
+    /// The daemon generation, for logs: the directory its socket is in.
+    pub(crate) fn generation(&self) -> &str {
+        std::path::Path::new(&self.endpoint)
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+    }
 }
 
 impl std::fmt::Debug for DaemonEndpoint {
@@ -64,6 +76,28 @@ pub struct DaemonAdoption {
     pub missed_output: Arc<MissedOutput>,
 }
 
+/// Terminals that may have a running session this GUI could not see or take
+/// when it created them, and that therefore got a new one (ADR-0418).
+static OBSCURED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Keep the periodic cleanup away from whatever this terminal left behind.
+pub(crate) fn mark_obscured(terminal_id: &str) {
+    match OBSCURED.lock_or_err() {
+        Ok(mut obscured) => {
+            obscured
+                .get_or_insert_with(HashSet::new)
+                .insert(terminal_id.to_owned());
+        }
+        // The cleanup reads the same lock and ends nothing without it.
+        Err(error) => tracing::warn!(terminal_id, %error, "cannot protect an unseen session"),
+    }
+}
+
+/// An error must stop the cleanup: without the set it could end that work.
+pub(crate) fn obscured_terminals() -> Result<HashSet<String>, String> {
+    Ok(OBSCURED.lock_or_err()?.clone().unwrap_or_default())
+}
+
 /// ADR-0409. A WebView hint must never spawn a replacement, retire a different
 /// child or pick the newest of conflicting candidates.
 fn quick_adoption(
@@ -101,22 +135,24 @@ pub(crate) fn resume_quick_backend(terminal_id: &str, profile: &str) -> Result<P
         return Err("Quick terminal handoff requires the PTY daemon".into());
     }
     let root = DaemonRoot::for_current_build()?;
-    let mut live = Vec::new();
-    for generation in launcher::live_generations(&root, |_| true)? {
-        if let launcher::GenerationState::Ready(endpoint) = generation.state {
-            if let Ok(sessions) = list_sessions(&endpoint) {
-                live.push((endpoint, sessions));
-            }
-        }
-    }
+    let Listing {
+        catalogs: mut live,
+        complete,
+    } = list_generations(&root, |_| true)?;
     let listings: Vec<_> = live
         .iter()
         .map(|(_, sessions)| sessions.as_slice())
         .collect();
-    let (index, session_id) = quick_adoption(&listings, terminal_id, profile)
-        .ok_or("No detached quick terminal matches this handoff")?;
+    let Some((index, session_id)) = quick_adoption(&listings, terminal_id, profile) else {
+        if complete {
+            return Err("No detached quick terminal matches this handoff".into());
+        }
+        // No pane or hint leads back to it, so the session list in the
+        // settings is where the user finds it.
+        mark_obscured(terminal_id);
+        return Err("A PTY daemon that may run this quick terminal did not answer".into());
+    };
     let endpoint = live.swap_remove(index).0;
-    super::presence::keep(&endpoint);
     Ok(PtyBackend::Daemon {
         endpoint: endpoint.clone(),
         adopt: Some(DaemonAdoption {
@@ -153,6 +189,9 @@ pub fn terminal_backend(terminal_id: &str, profile: &str, allow_adopt: bool) -> 
         Ok(started) => started,
         Err(error) => {
             tracing::warn!(terminal_id, %error, "PTY daemon unavailable; using an in-process PTY");
+            if allow_adopt {
+                mark_obscured(terminal_id);
+            }
             return PtyBackend::Local;
         }
     };
@@ -161,12 +200,22 @@ pub fn terminal_backend(terminal_id: &str, profile: &str, allow_adopt: bool) -> 
     collect_unused_generations_once(&root, &current);
     let adopt = if allow_adopt {
         match catalogs(&root, &current, &endpoint) {
-            Ok(catalogs) => {
+            Ok(Listing { catalogs, complete }) => {
                 let listings: Vec<&[SessionInfo]> = catalogs
                     .iter()
                     .map(|(_, sessions)| sessions.as_slice())
                     .collect();
                 let choice = choose_adoption(&listings, terminal_id, profile);
+                if !complete || !choice.kept.is_empty() {
+                    mark_obscured(terminal_id);
+                }
+                if !choice.kept.is_empty() {
+                    tracing::warn!(
+                        terminal_id,
+                        sessions = ?choice.kept,
+                        "other PTY daemon generations still run sessions of this terminal; leaving them running"
+                    );
+                }
                 end_stale_sessions(&catalogs, choice.stale);
                 choice.adopt.map(|(catalog, session_id)| {
                     super::presence::keep(&catalogs[catalog].0);
@@ -181,6 +230,7 @@ pub fn terminal_backend(terminal_id: &str, profile: &str, allow_adopt: bool) -> 
                 // Without the catalog the safe choice is a new child:
                 // adopting blindly could take over the wrong work.
                 tracing::warn!(terminal_id, %error, "PTY daemon catalog unavailable; spawning new session");
+                mark_obscured(terminal_id);
                 None
             }
         }
@@ -192,22 +242,34 @@ pub fn terminal_backend(terminal_id: &str, profile: &str, allow_adopt: bool) -> 
 
 /// The current generation's sessions first, then those of every other live
 /// generation of this protocol. A current catalog that cannot be read is an
-/// error; another generation that cannot be read is skipped, since none of
-/// its sessions could be adopted anyway.
+/// error; another generation that cannot be read is skipped and leaves the
+/// listing incomplete.
 fn catalogs(
     root: &DaemonRoot,
     current: &str,
     endpoint: &DaemonEndpoint,
-) -> Result<Vec<(DaemonEndpoint, Vec<SessionInfo>)>, String> {
+) -> Result<Listing, String> {
     let mut catalogs = vec![(
         endpoint.clone(),
-        list_sessions(endpoint).map_err(|error| error.to_string())?,
+        while_refused(|| list_sessions(endpoint)).map_err(|error| error.to_string())?,
     )];
-    catalogs.extend(other_generations(root, current)?);
-    Ok(catalogs)
+    let others = other_generations(root, current)?;
+    catalogs.extend(others.catalogs);
+    Ok(Listing {
+        catalogs,
+        complete: others.complete,
+    })
 }
 
 type Catalog = (DaemonEndpoint, Vec<SessionInfo>);
+
+#[derive(Clone)]
+struct Listing {
+    catalogs: Vec<Catalog>,
+    /// Every live generation of this protocol answered. Otherwise a session
+    /// missing here may still be running.
+    complete: bool,
+}
 
 /// The other live generations' sessions, newest generation first, listed
 /// at most once per `PTY_DAEMON_OTHER_GENERATIONS_TTL_MS`. A restored layout
@@ -215,30 +277,52 @@ type Catalog = (DaemonEndpoint, Vec<SessionInfo>);
 /// without answering would otherwise cost every pane the handshake timeout.
 /// A listing that went stale is safe: adoption is claimed atomically, and a
 /// stale session is ended only with the epoch it was listed with.
-fn other_generations(root: &DaemonRoot, current: &str) -> Result<Vec<Catalog>, String> {
-    static LISTED: Mutex<Option<(Instant, Vec<Catalog>)>> = Mutex::new(None);
+fn other_generations(root: &DaemonRoot, current: &str) -> Result<Listing, String> {
+    static LISTED: Mutex<Option<(Instant, Listing)>> = Mutex::new(None);
     let mut listed = LISTED.lock_or_err()?;
-    if let Some((at, catalogs)) = listed.as_ref() {
+    if let Some((at, listing)) = listed.as_ref() {
         if at.elapsed() < Duration::from_millis(PTY_DAEMON_OTHER_GENERATIONS_TTL_MS) {
-            return Ok(catalogs.clone());
+            return Ok(listing.clone());
         }
     }
+    let listing = list_generations(root, |generation| generation != current)?;
+    *listed = Some((Instant::now(), listing.clone()));
+    Ok(listing)
+}
+
+fn list_generations(root: &DaemonRoot, include: impl Fn(&str) -> bool) -> Result<Listing, String> {
     let mut catalogs = Vec::new();
-    for live in launcher::live_generations(root, |generation| generation != current)? {
-        let launcher::GenerationState::Ready(endpoint) = live.state else {
-            continue;
+    let mut complete = true;
+    for live in launcher::live_generations(root, include)? {
+        let endpoint = match live.state {
+            launcher::GenerationState::Ready(endpoint)
+            | launcher::GenerationState::Refusing(endpoint) => endpoint,
+            launcher::GenerationState::Unreachable => {
+                tracing::warn!(generation = %live.generation, "PTY daemon generation does not answer; its sessions cannot be taken over");
+                complete = false;
+                continue;
+            }
+            launcher::GenerationState::Incompatible(_) => continue,
         };
+        // Taking a refusal for "no sessions" opens new shells next to running
+        // work, so a daemon that is full is asked again for a moment.
+        let sessions = while_refused(|| list_sessions(&endpoint));
         // Its sessions may wait for a pane this GUI has not mounted yet.
         super::presence::keep(&endpoint);
-        match list_sessions(&endpoint) {
+        match sessions {
             Ok(sessions) => catalogs.push((endpoint, sessions)),
             Err(error) => {
-                tracing::warn!(generation = %live.generation, %error, "PTY daemon generation did not list its sessions");
+                tracing::warn!(generation = %live.generation, %error, "PTY daemon generation did not list its sessions; they cannot be taken over");
+                complete = false;
             }
         }
     }
-    *listed = Some((Instant::now(), catalogs.clone()));
-    Ok(catalogs)
+    Ok(Listing { catalogs, complete })
+}
+
+#[cfg(test)]
+pub(super) fn listing_is_complete(root: &DaemonRoot) -> bool {
+    list_generations(root, |_| true).unwrap().complete
 }
 
 /// Collect generations no daemon uses, once per GUI process and off the
@@ -262,17 +346,24 @@ fn collect_unused_generations_once(root: &DaemonRoot, current: &str) {
 struct AdoptionChoice {
     /// (catalog index, session id)
     adopt: Option<(usize, String)>,
-    /// Other detached sessions of this terminal. A pane shows one session,
-    /// so these could never be adopted and would only keep running unseen.
-    /// (catalog index, session id, attach epoch when listed)
+    /// Other detached sessions of this terminal in the same generation. A
+    /// pane shows one session, so these could never be adopted and would only
+    /// keep running unseen. (catalog index, session id, attach epoch when
+    /// listed)
     stale: Vec<(usize, String, u64)>,
+    /// Detached sessions of this terminal in other generations. An earlier GUI
+    /// may have opened a new shell only because that daemon turned it away, so
+    /// the user never gave this work up (ADR-0418). The session list in the
+    /// settings shows them and can end them.
+    kept: Vec<String>,
 }
 
 /// A session is a candidate when it belongs to this terminal, no GUI holds
 /// it, and it is neither exiting nor being terminated. The first candidate
 /// wins: catalogs are in preference order (the current generation first),
 /// and within one the newest by that daemon's creation order. It is adopted
-/// if it was started with the same profile; every other candidate is stale.
+/// if it was started with the same profile; every other candidate of its
+/// generation is stale, and those of other generations are kept.
 fn choose_adoption(
     catalogs: &[&[SessionInfo]],
     terminal_id: &str,
@@ -299,14 +390,24 @@ fn choose_adoption(
                 .is_some_and(|started_with| started_with == profile)
         })
         .map(|(catalog, first)| (*catalog, first.session_id.clone()));
-    let stale = candidates
-        .iter()
+    let preferred = candidates.first().map(|(catalog, _)| *catalog);
+    let (same, other): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
         .filter(|(catalog, session)| {
             adopt.as_ref() != Some(&(*catalog, session.session_id.clone()))
         })
-        .map(|(catalog, session)| (*catalog, session.session_id.clone(), session.attach_epoch))
-        .collect();
-    AdoptionChoice { adopt, stale }
+        .partition(|(catalog, _)| Some(*catalog) == preferred);
+    AdoptionChoice {
+        adopt,
+        stale: same
+            .into_iter()
+            .map(|(catalog, session)| (catalog, session.session_id.clone(), session.attach_epoch))
+            .collect(),
+        kept: other
+            .into_iter()
+            .map(|(_, session)| session.session_id.clone())
+            .collect(),
+    }
 }
 
 /// Each request carries the epoch the session was listed with, so one that
@@ -374,7 +475,8 @@ mod tests {
             ),
             AdoptionChoice {
                 adopt: None,
-                stale: vec![]
+                stale: vec![],
+                kept: vec![]
             }
         );
         assert_eq!(
@@ -421,7 +523,9 @@ mod tests {
         let earlier = [info("old", "pane-a", 50, "PS")];
         let choice = choose_adoption(&[&current, &earlier], "pane-a", "PS");
         assert_eq!(choice.adopt, Some((0, "new".into())));
-        assert_eq!(choice.stale, vec![(1, "old".to_owned(), 1)]);
+        // The earlier one may be work the user lost sight of, not a leftover.
+        assert!(choice.stale.is_empty());
+        assert_eq!(choice.kept, ["old"]);
     }
 
     #[test]

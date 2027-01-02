@@ -247,6 +247,35 @@ describe("daemon display context", () => {
       stop();
     }
   });
+  it("prefers the newer disk history over a context the daemon kept while refusing", async () => {
+    const daemon = { ...history, title: "old", lastCommand: "old", lastActivityAt: 100 };
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "get_terminal_display_context" ? daemon : true,
+    );
+    for (const [diskAt, expected] of [
+      [200, "new"],
+      [50, "old"],
+    ] as const) {
+      useTerminalStore.setState(useTerminalStore.getInitialState());
+      useTerminalDisplayStore.getState().setContext("t", {
+        ...daemon,
+        title: "new",
+        lastCommand: "new",
+        lastActivityAt: diskAt,
+      });
+      register();
+      const stop = startTerminalDisplayContextSync();
+      try {
+        await flushTerminalDisplayContexts();
+        expect(useTerminalDisplayStore.getState().contexts.t).toMatchObject({
+          lastCommand: expected,
+          lastUserInput: "private question",
+        });
+      } finally {
+        stop();
+      }
+    }
+  });
   it("hydrates the adopted input, mirrors only display changes, and flushes pending transfers", async () => {
     const store = register();
     const stop = startTerminalDisplayContextSync();

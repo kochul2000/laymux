@@ -1050,7 +1050,7 @@
     },
     "ptySessions": {
       "title": "PTY sessions",
-      "description": "Shells and agents run in the PTY daemon so they survive a GUI crash. A session no pane holds and the saved layout will not restore — left behind when the app crashed before its layout was saved — keeps running until it is ended here. Sessions of workspaces not opened yet are kept for their panes.",
+      "description": "Shells and agents run in the PTY daemon so they survive a GUI crash. A session no pane holds and the saved layout will not restore — left behind when the app crashed before its layout was saved — is ended automatically after a while. If a pane opened with a new session because the daemon refused connections, its earlier session may still hold work and keeps running as \"Detached\" until it is ended here. Sessions of workspaces not opened yet are kept for their panes.",
       "loading": "Loading…",
       "notRunning": "The PTY daemon is not running.",
       "unavailable": "Could not list PTY sessions: {{error}}",
