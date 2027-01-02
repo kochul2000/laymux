@@ -20,6 +20,7 @@ fn fixture() -> (tempfile::TempDir, LocalStateStore, LocalSessionSnapshot) {
             generation: Some(2),
             provider: Some("codex".into()),
             session_id: Some("conversation-a".into()),
+            ..Default::default()
         }],
         ..Default::default()
     };

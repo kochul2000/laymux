@@ -72,13 +72,18 @@ export function compareCheckpointObservations(
         b.sessionId
       )
         continue;
+      const sessionId = conflict ? undefined : (a?.sessionId ?? b?.sessionId);
+      // 빈 대화의 임시 ID를 기록이 있는 대화의 ID와 구분해야 DB가 빈 세션 표시를 유지한다.
+      const freshOnly =
+        sessionId !== undefined &&
+        [a, b].every((entry) => entry?.sessionId === undefined || entry.state === "fresh");
       unknown.set(id, {
         terminalId: id,
         generation: b?.generation ?? a?.generation,
         state: conflict ? "activeButUnidentified" : "unknown",
         provider: conflict ? undefined : providers.values().next().value,
-        ...(!conflict &&
-          (a?.sessionId || b?.sessionId) && { sessionId: a?.sessionId ?? b?.sessionId }),
+        ...(sessionId !== undefined && { sessionId }),
+        ...(freshOnly && { freshOnly }),
       });
     }
   }

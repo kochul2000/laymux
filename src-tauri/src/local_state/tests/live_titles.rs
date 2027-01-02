@@ -118,6 +118,85 @@ fn a_known_conversation_cannot_fall_back_to_a_saved_fresh_marker() {
     assert!(view.extra["lastCodexSession"].is_null());
 }
 
+/// UI의 `compareCheckpointObservations`가 넘기는 두 관측의 네 조합 (#1410).
+/// 같은 입력을 persist-session.test.ts 가 저장 함수의 출력으로 고정한다.
+#[test]
+fn a_blank_conversation_seen_once_keeps_the_saved_fresh_marker() {
+    for (case, coverage, marker, retry) in [
+        (
+            "fresh/fresh",
+            serde_json::json!({"state": "fresh", "provider": "codex", "sessionId": PREVIOUS}),
+            true,
+            false,
+        ),
+        (
+            "fresh/unknown, unknown/fresh",
+            serde_json::json!({"state": "unknown", "provider": "codex", "sessionId": PREVIOUS, "freshOnly": true}),
+            true,
+            true,
+        ),
+        (
+            "unknown/unknown",
+            serde_json::json!({"state": "unknown"}),
+            true,
+            true,
+        ),
+        (
+            "기록이 확인된 대화",
+            serde_json::json!({"state": "unknown", "provider": "codex", "sessionId": PREVIOUS}),
+            false,
+            true,
+        ),
+        (
+            "전환·종료·충돌",
+            serde_json::json!({"state": "activeButUnidentified"}),
+            false,
+            true,
+        ),
+    ] {
+        let (_temp, store, mut snapshot) = fixture();
+        let fresh = serde_json::json!({"lastAgentFresh": "codex"});
+        snapshot.workspaces[0].panes[0].content_views_mut()[0].extra = fresh.clone();
+        snapshot.coverage[0].state = "fresh".into();
+        store.commit_session(&snapshot).unwrap();
+
+        let mut entry = coverage;
+        entry["terminalId"] = "terminal-native".into();
+        entry["generation"] = 2.into();
+        snapshot.coverage = vec![serde_json::from_value(entry).unwrap()];
+        if retry {
+            snapshot.workspaces[0].panes[0].content_views_mut()[0].extra = serde_json::json!({});
+        }
+        let commit = store.commit_session(&snapshot).unwrap();
+        assert_eq!(commit.needs_retry, retry, "{case}");
+        let echoed = serde_json::to_value(&commit.snapshot.coverage[0]).unwrap();
+        assert!(echoed.get("freshOnly").is_none(), "{case}");
+
+        let saved = store.load_session().unwrap().unwrap();
+        let extra = &saved.workspaces[0].panes[0].content_views()[0].1.extra;
+        assert_eq!(
+            extra["lastAgentFresh"].as_str(),
+            marker.then_some("codex"),
+            "{case}"
+        );
+        assert!(extra["lastCodexSession"].is_null(), "{case}");
+    }
+}
+
+#[test]
+fn a_blank_conversation_seen_once_cannot_reopen_the_previous_recorded_one() {
+    let (_temp, store, mut snapshot) = fixture();
+    store.commit_session(&snapshot).unwrap();
+    snapshot.coverage[0].state = "unknown".into();
+    snapshot.coverage[0].session_id = Some(OTHER.into());
+    snapshot.coverage[0].fresh_only = true;
+    assert!(store.commit_session(&snapshot).unwrap().needs_retry);
+    let saved = store.load_session().unwrap().unwrap();
+    let extra = &saved.workspaces[0].panes[0].content_views()[0].1.extra;
+    assert!(extra["lastCodexSession"].is_null());
+    assert!(extra["lastAgentFresh"].is_null());
+}
+
 #[test]
 fn a_matching_title_alone_cannot_override_a_process_conflict() {
     let (_temp, store, mut snapshot) = fixture();

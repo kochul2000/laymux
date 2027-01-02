@@ -26,6 +26,10 @@ pub struct AttributionCoverage {
     pub generation: Option<u64>,
     pub provider: Option<String>,
     pub session_id: Option<String>,
+    /// 미확인 상태에 딸린 `session_id`가 기록이 없는 빈 대화로만 관측됐다는 뜻이다.
+    /// 이번 저장의 보존 판정에만 쓰고 DB에는 남기지 않는다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_only: bool,
 }
 
 impl AttributionCoverage {

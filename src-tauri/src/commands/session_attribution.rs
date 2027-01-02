@@ -145,8 +145,18 @@ fn classify_attribution(
                 session_id: None,
             };
         }
-        if liveness != PtyAppLiveness::Running(expected_app) {
+        if liveness == PtyAppLiveness::Unknown {
             return unknown_attribution(generation);
+        }
+        // 다른 제공자가 살아 있으면 조회 불능이 아니라 전환을 확인한 것이다. 일반
+        // Unknown으로 낮추면 DB가 이전 제공자의 ID를 보존하므로 충돌로 남긴다 (#1410).
+        if liveness != PtyAppLiveness::Running(expected_app) {
+            return TerminalSessionAttribution {
+                generation,
+                state: SessionAttributionState::ActiveButUnidentified,
+                provider: None,
+                session_id: None,
+            };
         }
         if let Some(session_id) = session.clone() {
             return TerminalSessionAttribution {

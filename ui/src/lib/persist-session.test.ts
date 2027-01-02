@@ -2364,6 +2364,72 @@ describe("saveBeforeClose", () => {
     },
   );
 
+  // DB 재조회 결과는 local_state/tests/live_titles.rs 가 같은 coverage로 확인한다 (#1410).
+  it.each([
+    { first: "fresh", second: "fresh", expected: "fresh" },
+    { first: "fresh", second: "unknown", expected: "blank" },
+    { first: "unknown", second: "fresh", expected: "blank" },
+    { first: "unknown", second: "unknown", expected: "unknown" },
+    { first: "identified", second: "unknown", expected: "recorded" },
+    { first: "unknown", second: "identified", expected: "identified" },
+    { first: "identified", second: "fresh", expected: "recorded" },
+    { first: "fresh", second: "noAgent", expected: "conflict" },
+  ] as const)(
+    "종료 시 빈 Codex 관측을 기록이 있는 대화와 구분해 넘긴다 ($first → $second)",
+    async ({ first, second, expected }) => {
+      const ws = useWorkspaceStore.getState();
+      const id = "terminal-" + ws.workspaces[0].panes[0].id;
+      ws.setPaneView(0, { type: "TerminalView", lastAgentFresh: "codex" });
+      const known = { generation: 3, provider: "codex" as const, sessionId: "blank" };
+      const observe = (state: typeof first | typeof second) =>
+        state === "unknown" || state === "noAgent" ? { generation: 3, state } : { ...known, state };
+      vi.mocked(getTerminalSessionAttributions)
+        .mockResolvedValueOnce({ [id]: observe(first) })
+        .mockResolvedValueOnce({ [id]: observe(second) });
+      await saveBeforeClose();
+      const coverage = vi
+        .mocked(saveLocalSession)
+        .mock.calls[0][1].find((entry) => entry.terminalId === id);
+      expect(coverage).toEqual(
+        {
+          fresh: { terminalId: id, ...known, state: "fresh" },
+          identified: { terminalId: id, ...known, state: "identified" },
+          blank: { terminalId: id, ...known, state: "unknown", freshOnly: true },
+          recorded: { terminalId: id, ...known, state: "unknown" },
+          unknown: { terminalId: id, generation: 3, state: "unknown" },
+          conflict: { terminalId: id, generation: 3, state: "activeButUnidentified" },
+        }[expected],
+      );
+    },
+  );
+
+  it.each(["handover", "identified"] as const)(
+    "첫 관측이 제공자 전환의 증거이면 새 대화가 확인돼도 어느 ID도 저장하지 않는다 (%s)",
+    async (first) => {
+      const ws = useWorkspaceStore.getState();
+      const id = "terminal-" + ws.workspaces[0].panes[0].id;
+      ws.setPaneView(0, { type: "TerminalView", lastClaudeSession: "previous" });
+      vi.mocked(getTerminalSessionAttributions)
+        .mockResolvedValueOnce({
+          [id]:
+            first === "handover"
+              ? { generation: 3, state: "activeButUnidentified" }
+              : { generation: 3, state: "identified", provider: "claude", sessionId: "previous" },
+        })
+        .mockResolvedValueOnce({
+          [id]: { generation: 3, state: "identified", provider: "codex", sessionId: "next" },
+        });
+      await saveBeforeClose();
+      const [snapshot, coverage] = vi.mocked(saveLocalSession).mock.calls[0];
+      expect(snapshot.workspaces[0].panes[0].view).toEqual({ type: "TerminalView" });
+      expect(coverage.find((entry) => entry.terminalId === id)).toEqual({
+        terminalId: id,
+        generation: 3,
+        state: "activeButUnidentified",
+      });
+    },
+  );
+
   it("종료 시 관측 사이에 바뀐 새 대화는 보류하고 다른 pane의 확정값을 저장한다", async () => {
     const ws = useWorkspaceStore.getState();
     ws.setPaneView(0, { type: "TerminalView", lastCodexSession: "previous" });
