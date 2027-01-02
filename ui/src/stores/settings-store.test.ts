@@ -675,11 +675,22 @@ describe("settings-store", () => {
     expect(codex.statusMessageDelimiter).toBe(" · ");
   });
 
-  it("preserves an explicit opt-out of Codex exit verification", () => {
+  it("Codex 세션 복원을 바꿔도 호환용 종료 확인 값은 유지한다", () => {
     useSettingsStore.getState().loadFromSettings({
-      codex: { ...useSettingsStore.getState().codex, verifySessionOnExit: false },
+      codex: {
+        ...useSettingsStore.getState().codex,
+        stateDetection: "hooks",
+        verifySessionOnExit: false,
+        restoreSession: true,
+      },
     });
-    expect(useSettingsStore.getState().codex.verifySessionOnExit).toBe(false);
+    expect(useSettingsStore.getState().codex.restoreSession).toBe(true);
+    useSettingsStore.getState().setCodex({ restoreSession: false });
+    expect(useSettingsStore.getState().codex).toMatchObject({
+      stateDetection: "hooks",
+      verifySessionOnExit: false,
+      restoreSession: false,
+    });
   });
 
   it("defaults truecolor capability advertising to enabled", () => {

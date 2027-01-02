@@ -132,11 +132,14 @@ pub(super) fn preserve_unresolved(
         }
         // 미식별 에이전트에는 같은 공급자의 직전 기록만 허용한다.
         // 공급자 충돌(None)은 세션을 추정할 근거가 되지 않는다.
+        // 현재 제목은 이전 대화와의 불일치만 판정한다. 제목으로 ID를 만들지 않는다.
+        let live_title = snapshot.live_codex_titles.get(id);
         let compatible = |provider: &str| {
-            pending.is_none_or(|entry| {
-                (entry.state == "unknown" && entry.provider.is_none())
-                    || entry.provider.as_deref() == Some(provider)
-            })
+            (live_title.is_none() || provider == "codex")
+                && pending.is_none_or(|entry| {
+                    (entry.state == "unknown" && entry.provider.is_none())
+                        || entry.provider.as_deref() == Some(provider)
+                })
         };
         for (_, field) in SESSION_FIELDS {
             fields.remove(field);
@@ -151,6 +154,7 @@ pub(super) fn preserve_unresolved(
             }
         } else if let Some((provider, field, session)) = previous.and_then(unique_session) {
             if compatible(provider)
+                && live_title.is_none_or(|prefix| session.starts_with(prefix))
                 && !reserved.contains(&(provider.to_owned(), session.to_owned()))
             {
                 fields.insert(field.into(), session.into());

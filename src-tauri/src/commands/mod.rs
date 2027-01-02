@@ -8,6 +8,7 @@ mod archive_listing;
 mod automation_server;
 mod claude_session;
 mod claude_turn_result;
+mod close_checkpoint;
 mod close_diagnostic;
 mod codex_session;
 mod codex_usage;
@@ -52,6 +53,7 @@ pub use archive_listing::*;
 pub use automation_server::*;
 pub use claude_session::*;
 pub use claude_turn_result::*;
+pub use close_checkpoint::*;
 pub use close_diagnostic::*;
 pub use codex_session::turns::*;
 pub use codex_session::*;
@@ -94,6 +96,10 @@ pub use wsl_client::*;
 mod main_thread_io {
     /// Commands that must use the async runtime or the sync threadpool.
     const OFF_MAIN_THREAD: &[(&str, &[&str])] = &[
+        (
+            include_str!("close_checkpoint.rs"),
+            &["begin_close_checkpoint"],
+        ),
         (
             include_str!("terminal_output_surface.rs"),
             &["repair_terminal_output_envelope"],

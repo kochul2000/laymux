@@ -1,15 +1,11 @@
 {
   "common": {
     "paneRestartFailed": "Restart stopped because the current session could not be verified or saved. Please try again shortly.",
-    "codexCheckpoint": {
-      "failed": "Close/update preparation stopped because the Codex conversation could not be verified.",
-      "retry": "Please manually end the work in the indicated pane(s), then try again. If the error persists, close the indicated pane(s) and try again.",
-      "dock": {
-        "top": "Top Dock",
-        "bottom": "Bottom Dock",
-        "left": "Left Dock",
-        "right": "Right Dock"
-      }
+    "closeDock": {
+      "top": "Top Dock",
+      "bottom": "Bottom Dock",
+      "left": "Left Dock",
+      "right": "Right Dock"
     },
     "spreadsheet": {
       "sheet": "Sheet",
@@ -732,8 +728,6 @@
     },
     "codex": {
       "title": "Codex",
-      "verifySessionOnExit": "Verify session with /status before exit",
-      "verifySessionOnExitDesc": "Clear unsent input and read the /status screen before closing. With terminal interruption on, stop a running Codex task first. Requires Codex's default keymap. Terminal size changes briefly. Supported model and permissions menus are dismissed with Esc. Preparation stops for tasks that are still running, attachments, unsupported dialogs, or failed verification. Runtime keymap changes and switching to a conversation with different key settings are unsupported.",
       "groupSessionRestore": "Session Restore",
       "groupTranscript": "Transcript",
       "groupStatusMessage": "Status Message",
@@ -741,7 +735,7 @@
       "commandDesc": "Command used to start the Codex CLI, flags included",
       "commandInvalid": "Only an executable name/path and flags are allowed — shell metacharacters (; & | $ ` \" ' < >) and line breaks are rejected. \"{{command}}\" is used instead.",
       "restoreSession": "Restore Session",
-      "restoreSessionDesc": "Automatically restore Codex sessions on app restart",
+      "restoreSessionDesc": "When the app restarts, resume Codex with the conversation ID saved for each terminal.",
       "sessionMaxAge": "Session Max Age",
       "sessionMaxAgeDesc": "Ignore older rollouts only for Codex versions without current-session lifecycle records (0 = unlimited)",
       "transcriptScroll": "Transcript Scroll",

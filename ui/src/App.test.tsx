@@ -229,7 +229,6 @@ describe("App", () => {
     await waitFor(() => expect(appWindow.onCloseRequested).toHaveBeenCalled());
     await screen.findByTestId("workspace-area");
     useSettingsStore.setState({
-      codex: { ...useSettingsStore.getState().codex, verifySessionOnExit: false },
       exit: {
         ...useSettingsStore.getState().exit,
         confirmBeforeExit: false,

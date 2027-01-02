@@ -52,6 +52,31 @@ fn read_claude_session_files_valid_json() {
 }
 
 #[test]
+fn interactive_pid_rebinds_after_resume_and_ignores_background_agents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write_session = |pid: u32, kind: &str, id: &str| {
+        let record = serde_json::json!({
+            "pid": pid, "kind": kind, "sessionId": id, "startedAt": 1_798_701_000_000u64,
+            "status": "idle", "cwd": "/same-repo"
+        });
+        std::fs::write(tmp.path().join(format!("{pid}.json")), record.to_string()).unwrap();
+    };
+    let pids = HashSet::from([100, 200]);
+    let selected = || {
+        let (sessions, failed) =
+            read_claude_session_files_for_pids_checked(tmp.path(), None, Some(&pids));
+        assert!(!failed);
+        assert!(find_session_by_pids(&sessions, &HashSet::from([200])).is_none());
+        find_session_by_pids(&sessions, &HashSet::from([100]))
+    };
+    write_session(100, "interactive", "old");
+    write_session(200, "background", "elsewhere");
+    assert_eq!(selected().as_deref(), Some("old"));
+    write_session(100, "interactive", "resumed");
+    assert_eq!(selected().as_deref(), Some("resumed"));
+}
+
+#[test]
 fn read_claude_session_files_reads_the_reported_status() {
     let tmp = tempfile::tempdir().unwrap();
     for (pid, status) in [(1, "busy"), (2, "idle"), (3, "waiting"), (4, "sleeping")] {

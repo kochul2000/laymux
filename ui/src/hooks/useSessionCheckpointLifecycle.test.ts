@@ -7,11 +7,6 @@ const unlisten = vi.fn();
 vi.mock("./useWindowGeometry", () => ({
   captureWindowGeometry: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock("@/lib/codex-status-probe", () => ({
-  withCodexStatusCheckpoint: vi.fn(
-    (_enabled: boolean, _request: number, checkpoint: () => Promise<unknown>) => checkpoint(),
-  ),
-}));
 let deferListenerRegistration = false;
 let finishListenerRegistration: (() => void) | undefined;
 let nativeListener:
@@ -89,7 +84,6 @@ import { useUiStore } from "@/stores/ui-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { claimHiddenEvictionEligibility } from "@/lib/hidden-eviction-eligibility";
 import { useSessionCheckpointLifecycle } from "./useSessionCheckpointLifecycle";
-import { withCodexStatusCheckpoint } from "@/lib/codex-status-probe";
 import { captureWindowGeometry } from "./useWindowGeometry";
 import { useTerminalDisplayStore } from "@/stores/terminal-display-store";
 import { flushTerminalDisplayContexts } from "@/lib/terminal-display-context";
@@ -223,7 +217,6 @@ describe("useSessionCheckpointLifecycle", () => {
     await vi.waitFor(() => expect(onSessionCheckpointRequested).toHaveBeenCalledTimes(1));
     nativeListener?.({ requestId: 51, reason: "update", requireConclusive: true });
     await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(51, 17));
-    expect(withCodexStatusCheckpoint).not.toHaveBeenCalled();
     expect(flushSessionCheckpoint).toHaveBeenCalledOnce();
     expect(cacheTerminalOutputs).toHaveBeenCalledOnce();
     vi.mocked(getReusableSessionCheckpointCommit).mockReturnValue(undefined);
@@ -330,7 +323,7 @@ describe("useSessionCheckpointLifecycle", () => {
 
   it("never probes Codex during update even when exit verification is enabled", async () => {
     useSettingsStore.setState((state) => ({
-      codex: { ...state.codex, restoreSession: true, verifySessionOnExit: true },
+      codex: { ...state.codex, restoreSession: true },
     }));
     renderHook(() => useSessionCheckpointLifecycle(true));
     await vi.waitFor(() => expect(onSessionCheckpointRequested).toHaveBeenCalledTimes(1));
@@ -341,7 +334,6 @@ describe("useSessionCheckpointLifecycle", () => {
       terminalIds: [],
     });
     expect(setPreparingUpdate).toHaveBeenCalledWith(true);
-    expect(withCodexStatusCheckpoint).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(42, 17));
     expect(flushSessionCheckpoint).toHaveBeenCalledWith({
       reason: "update",
@@ -353,13 +345,12 @@ describe("useSessionCheckpointLifecycle", () => {
 
   it("does not inject status for a watchdog request even with the option enabled", async () => {
     useSettingsStore.setState((state) => ({
-      codex: { ...state.codex, restoreSession: true, verifySessionOnExit: true },
+      codex: { ...state.codex, restoreSession: true },
     }));
     renderHook(() => useSessionCheckpointLifecycle(true));
     await vi.waitFor(() => expect(onSessionCheckpointRequested).toHaveBeenCalledTimes(1));
     nativeListener?.({ requestId: 43, reason: "watchdog", requireConclusive: false });
     await vi.waitFor(() => expect(acknowledgeSessionCheckpoint).toHaveBeenCalledWith(43, 17));
-    expect(withCodexStatusCheckpoint).not.toHaveBeenCalled();
   });
 
   it("error-acks a request delivered to a listener cancelled during StrictMode registration", async () => {

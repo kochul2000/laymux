@@ -208,10 +208,6 @@ import { heuristicTask } from "@/lib/terminal-task-detection";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { loadTerminalOutputCache, setComposerStarredEntry } from "@/lib/tauri-api";
 import {
-  registerCheckpointGeometry,
-  type CheckpointGeometry,
-} from "@/lib/terminal-checkpoint-geometry";
-import {
   registerTerminalSerializer,
   unregisterTerminalSerializer,
   registerTerminalRenderCheckpointProvider,
@@ -3988,8 +3984,6 @@ export function TerminalView({
       | undefined;
     const pendingStabilizerParsedCallbacks = new DeferredParsedCallbackQueue();
     let suppressBackendResizeDuringFit = false;
-    let checkpointGeometry: CheckpointGeometry | undefined;
-    let restoringCheckpointGeometry = false;
     const clearOutputStabilizerDeadlineTimer = () => {
       if (outputStabilizerDeadlineTimer !== undefined) {
         clearTimeout(outputStabilizerDeadlineTimer);
@@ -4246,33 +4240,18 @@ export function TerminalView({
     const performTerminalFit = (request: TerminalFitRequest) => {
       recordTerminalOutputPipeline(instanceId, "fits");
       const syncBackendResize = request.syncBackendResize || remoteReturnResizeDirtyRef.current;
-      suppressBackendResizeDuringFit = syncBackendResize || Boolean(checkpointGeometry);
+      suppressBackendResizeDuringFit = syncBackendResize;
       try {
-        if (checkpointGeometry) terminal.resize(checkpointGeometry.cols, checkpointGeometry.rows);
-        else fitAddon.fit();
+        fitAddon.fit();
         lastWebglFit =
-          !checkpointGeometry && webglRef.current?.state === "active"
+          webglRef.current?.state === "active"
             ? { cols: terminal.cols, rows: terminal.rows }
             : undefined;
       } finally {
         suppressBackendResizeDuringFit = false;
       }
 
-      if (syncBackendResize && !checkpointGeometry) startRemoteResizeSync();
-      if (restoringCheckpointGeometry) {
-        checkpointGeometry = undefined;
-        restoringCheckpointGeometry = false;
-        // An OS window resize can arrive while the grid is pinned. Once the
-        // original grid is restored, reconcile the current DOM dimensions via
-        // the existing acknowledged resize path (it retries while fenced).
-        const proposed = fitAddon.proposeDimensions();
-        if (proposed && (proposed.cols !== terminal.cols || proposed.rows !== terminal.rows)) {
-          queueMicrotask(() => {
-            if (!cancelled && !checkpointGeometry)
-              requestGuardedTerminalFit({ syncBackendResize: true });
-          });
-        }
-      }
+      if (syncBackendResize) startRemoteResizeSync();
 
       if (request.rebuildAtlas || reflowDirtyRef.current) {
         rebuildTerminalRenderer();
@@ -4324,7 +4303,7 @@ export function TerminalView({
       performTerminalFit(request);
     };
     const requestGuardedTerminalFit = (request: TerminalFitRequest) => {
-      if (isContainerHiddenRef.current && !checkpointGeometry) {
+      if (isContainerHiddenRef.current) {
         if (request.rebuildAtlas) reflowDirtyRef.current = true;
         if (request.syncBackendResize) remoteReturnResizeDirtyRef.current = true;
         return;
@@ -4341,15 +4320,6 @@ export function TerminalView({
       flushDeferredTerminalFit();
     };
     guardedTerminalFitRef.current = requestGuardedTerminalFit;
-    const unregisterCheckpointGeometry = registerCheckpointGeometry(
-      instanceId,
-      (geometry, restore) => {
-        if (cancelled) return;
-        checkpointGeometry = geometry;
-        restoringCheckpointGeometry = restore;
-        requestGuardedTerminalFit({});
-      },
-    );
     const isXtermWriteBackpressure = (error: unknown) =>
       error instanceof Error && error.message.includes("write data discarded");
     const clearTerminalWriteRetryTimer = () => {
@@ -6626,7 +6596,6 @@ export function TerminalView({
             webglRef.current?.state === "waiting" &&
             lastWebglFit?.cols === terminal.cols &&
             lastWebglFit.rows === terminal.rows &&
-            !checkpointGeometry &&
             !pendingRendererFitRequestRef.current &&
             !deferredTerminalFit &&
             localTerminalControlAllowed();
@@ -6806,7 +6775,6 @@ export function TerminalView({
         unregisterTerminalScroller(paneId);
       }
       unregisterTerminalSerializer(instanceId);
-      unregisterCheckpointGeometry();
       unregisterTerminalRenderCheckpointProvider(instanceId);
       unregisterTerminalInspector(instanceId);
       unregisterTerminalPtyInspector(instanceId);

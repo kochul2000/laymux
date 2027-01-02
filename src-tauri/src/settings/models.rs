@@ -597,7 +597,7 @@ pub enum CodexStatusMessageMode {
 pub struct CodexSettings {
     #[serde(default)]
     pub state_detection: AgentStateDetection,
-    /// Discard unsent Codex text and query /status before close/update (default: true).
+    /// 이전 설정과의 호환을 위해 값만 보존합니다. 종료 및 세션 복원 동작에는 영향을 주지 않습니다.
     #[serde(default = "default_true")]
     pub verify_session_on_exit: bool,
     /// Command that launches the Codex CLI (default: "codex").

@@ -343,7 +343,7 @@ const ENTRIES: &[MetadataEntry] = &[
     },
     MetadataEntry {
         path: "/codex/verifySessionOnExit",
-        description: "종료·업데이트 전에 기본 키맵의 대기 중인 Codex 입력을 지우고 /status로 복원 세션을 확인합니다. 미전송 초안이 삭제되고 터미널 크기가 잠시 바뀝니다. 기본값은 켜짐입니다.",
+        description: "이전 설정과의 호환을 위해 값만 보존합니다. 종료 및 세션 복원 동작에는 영향을 주지 않습니다. 세션 복원은 codex.restoreSession으로 설정합니다.",
         sensitive: false,
         apply_mode: ApplyMode::NextUse,
     },

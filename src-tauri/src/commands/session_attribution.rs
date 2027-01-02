@@ -10,7 +10,6 @@ use crate::state::AppState;
 use crate::wsl_probe::snapshot::GuestObservation;
 
 mod liveness;
-mod status;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,12 +46,6 @@ pub(crate) struct ProviderSessionLookup {
 pub(crate) struct ProviderTerminalDomains {
     pub native_roots: Vec<(String, u32)>,
     pub wsl_terminal_ids: HashSet<String>,
-}
-
-pub(crate) fn provider_terminal_domains(
-    state: &AppState,
-) -> Result<ProviderTerminalDomains, crate::error::AppError> {
-    provider_terminal_domains_scoped(state, None)
 }
 
 pub(crate) fn provider_terminal_domains_scoped(
@@ -98,9 +91,6 @@ fn classify_attribution(
     liveness: PtyAppLiveness,
     lookup_failed: bool,
 ) -> TerminalSessionAttribution {
-    if lookup_failed {
-        return unknown_attribution(generation);
-    }
     let claims = [
         ("claude", claude.get(terminal_id)),
         ("codex", codex.get(terminal_id)),
@@ -110,6 +100,29 @@ fn classify_attribution(
         .into_iter()
         .filter_map(|(provider, session)| session.map(|session| (provider, session)))
         .collect();
+    if lookup_failed {
+        // A failed read is not proof of exit. Keep compatible history only
+        // when providers agree, including the independently observed live app.
+        let live = match liveness {
+            PtyAppLiveness::Running("Claude") => Some("claude"),
+            PtyAppLiveness::Running("Codex") => Some("codex"),
+            PtyAppLiveness::Running("Grok") => Some("grok"),
+            _ => None,
+        };
+        let provider = live.or_else(|| active.first().map(|(name, _)| *name));
+        let conflict = liveness == PtyAppLiveness::Ambiguous
+            || active.iter().any(|(name, _)| Some(*name) != provider);
+        return TerminalSessionAttribution {
+            generation,
+            state: if conflict {
+                SessionAttributionState::ActiveButUnidentified
+            } else {
+                SessionAttributionState::Unknown
+            },
+            provider: if conflict { None } else { provider },
+            session_id: None,
+        };
+    }
     // The fresh tree may have become ambiguous after an earlier provider lookup.
     // Its conflict must not be hidden by a previously exact session claim.
     if active.len() == 1 && liveness != PtyAppLiveness::Ambiguous {
@@ -352,7 +365,7 @@ pub(crate) fn get_terminal_session_attributions_scoped(
     // Capture generations before provider I/O. A terminal can be closed and
     // recreated under the same id while those lookups run; the second catalog
     // snapshot below rejects any result that crossed that boundary.
-    let mut terminals: HashMap<String, u64> = state
+    let terminals: HashMap<String, u64> = state
         .pty_handles
         .lock_or_err()?
         .iter()
@@ -393,7 +406,7 @@ pub(crate) fn get_terminal_session_attributions_scoped(
         )
     };
     #[cfg(windows)]
-    let ((claude, mut codex, grok), guest) = std::thread::scope(|scope| {
+    let ((claude, codex, grok), guest) = std::thread::scope(|scope| {
         let ids = terminals.keys().cloned().collect();
         let guest = (selected.is_none() && !observation.is_reusable()).then(|| {
             scope.spawn(move || {
@@ -409,16 +422,9 @@ pub(crate) fn get_terminal_session_attributions_scoped(
         result.map(|lookups| (lookups, guest))
     })?;
     #[cfg(not(windows))]
-    let (claude, mut codex, grok) = lookup()?;
+    let (claude, codex, grok) = lookup()?;
     #[cfg(not(windows))]
     let guest: Option<(crate::wsl_liveness::WslLivenessSnapshot, std::time::Instant)> = None;
-    let unverified_codex = if selected.is_none() {
-        status::merge(state, observation, &mut terminals, &mut codex)?
-    } else {
-        HashSet::new()
-    };
-    codex.attributions =
-        crate::process_tree::reject_duplicate_session_attributions(codex.attributions, "Codex");
     let observed_handles = state
         .pty_handles
         .lock_or_err()?
@@ -467,7 +473,7 @@ pub(crate) fn get_terminal_session_attributions_scoped(
                     .get(&terminal_id)
                     .map(|handle| handle.terminal_generation()),
             );
-            let mut attribution = match current_handles.get(&terminal_id) {
+            let attribution = match current_handles.get(&terminal_id) {
                 Some(handle) => apply_unconsumed_restore(
                     attribution,
                     handle,
@@ -475,17 +481,6 @@ pub(crate) fn get_terminal_session_attributions_scoped(
                 ),
                 None => attribution,
             };
-            if attribution.state == SessionAttributionState::Unknown
-                && unverified_codex.contains(&terminal_id)
-            {
-                status::constrain_failed_codex(
-                    &mut attribution,
-                    &terminal_id,
-                    liveness,
-                    &claude,
-                    &grok,
-                );
-            }
             (terminal_id, attribution)
         })
         .collect();

@@ -1,5 +1,5 @@
 //! Current conversation evidence shared by ordinary and final checkpoints.
-use super::store::{CodexSessionStore, ResolvedSession, SelectionProbe};
+use super::store::{CodexSessionStore, ProbeFailure, ResolvedSession, SelectionProbe};
 use crate::agent_hooks::title::TitleBinding;
 use crate::constants::CODEX_TITLE_SELECTION_PREFIX;
 use crate::lock_ext::MutexExt;
@@ -40,6 +40,37 @@ pub(super) struct ConversationLookup<'a> {
 }
 
 impl<'a> ConversationLookup<'a> {
+    pub(super) fn resolve_probe(
+        &self,
+        terminal: &str,
+        store: &CodexSessionStore,
+        distro: Option<&str>,
+        probe: Result<SelectionProbe, ProbeFailure>,
+        task_state: bool,
+    ) -> Result<Option<ResolvedSession>, String> {
+        let selected = match probe {
+            // An observed transition, multiple surviving threads or an
+            // ownership mismatch must never revive the previous conversation.
+            Ok(SelectionProbe::Blocked) => return Ok(None),
+            Err(ProbeFailure::Rejected(error)) => return Err(error),
+            Err(ProbeFailure::Unavailable(error)) => {
+                // A shared server may own all PID logs. The current process
+                // and its store are already known. Only a proven hook/resume
+                // binding can override the diagnostic error, never title alone.
+                return self
+                    .resolve(terminal, store, distro, None)?
+                    .map(Some)
+                    .ok_or(error);
+            }
+            Ok(selected) => selected,
+        };
+        if task_state {
+            self.resolve_task(terminal, store, distro, selected)
+        } else {
+            self.resolve(terminal, store, distro, selected.into_session())
+        }
+    }
+
     /// Task recovery needs live identity, not just a saved resume request. A GUI
     /// restart loses hook memory, but the current OSC title and unique top-level
     /// rollout still identify the live TUI within its already proven process domain.
@@ -149,12 +180,12 @@ impl<'a> ConversationLookup<'a> {
             .before
             .get(terminal)
             .ok_or("Codex terminal disappeared")?;
-        let identity = before
+        let title = before
             .title
             .as_ref()
             .filter(|title| title.generation == before.generation)
-            .and_then(|title| title.identity.as_deref());
-        let Some(identity) = identity else {
+            .and_then(|title| title.identity.as_deref().map(|id| (title, id)));
+        let Some((title, identity)) = title else {
             if selected.is_none() && before.resume_id.is_some() {
                 return Err("Codex resume is awaiting its current live title".into());
             }
@@ -178,8 +209,10 @@ impl<'a> ConversationLookup<'a> {
         };
         // A hook can arrive before rollout creation, or the user can delete a
         // saved conversation. Neither proves an empty, safe-to-replace thread.
-        if store.verify_status_session(id)? {
-            return Err("Codex current conversation has no resumable rollout yet".into());
+        // Check the full set matching the *displayed* prefix to also reject
+        // two different IDs with the same abbreviated OSC title.
+        if store.session_for_live_title(identity)?.as_ref() != Some(id) {
+            return Err("Codex current conversation has no unique resumable rollout".into());
         }
         self.require_unchanged(terminal)?;
         if hook_id.is_some()
@@ -190,7 +223,10 @@ impl<'a> ConversationLookup<'a> {
         Ok(Some(ResolvedSession {
             id: id.clone(),
             fresh: false,
-            selection_key: None,
+            selection_key: Some(format!(
+                "{CODEX_TITLE_SELECTION_PREFIX}{}:{}",
+                title.generation, title.revision
+            )),
         }))
     }
 

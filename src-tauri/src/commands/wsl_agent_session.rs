@@ -154,14 +154,6 @@ impl WslAgentProcess {
 /// The scan itself is provider-agnostic, so every provider reads the same
 /// shared per-distribution run; `observation` is the caller's freshness
 /// contract for it (ADR-0335).
-pub(super) fn resolve_wsl_agent_processes(
-    state: &AppState,
-    provider: WslAgentProvider,
-    observation: GuestObservation,
-) -> Result<WslAgentProcessLookup, AppError> {
-    resolve_wsl_agent_processes_scoped(state, provider, observation, None)
-}
-
 pub(super) fn resolve_wsl_agent_processes_scoped(
     state: &AppState,
     provider: WslAgentProvider,

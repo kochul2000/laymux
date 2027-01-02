@@ -2,7 +2,8 @@
 // LAYMUX_CODEX_WORKSPACE, LAYMUX_DEV_URL, LAYMUX_CDP_URL을 지정한다.
 // 각 CLI는 /tmp/laymux-codex* 또는 OS temp/laymux-codex* CODEX_HOME을 사용하고
 // 훅을 신뢰한 뒤 한 번의 응답을 완료해야 한다. 사용자 CLI에 실행하지 않는다.
-import { chromium } from "../../ui/node_modules/playwright-core/index.mjs";
+import { connectDevPage } from "./dev-cdp.mjs";
+import { codexCloseFixture } from "./codex-close-fixture.mjs";
 import assert from "node:assert/strict";
 import path from "node:path";
 import os from "node:os";
@@ -35,26 +36,20 @@ assert.equal(
     encoding: "utf8",
   }).trim(),
 );
-const browser = await chromium.connectOverCDP(
+const page = await connectDevPage(
   process.env.LAYMUX_CDP_URL || "http://127.0.0.1:9342",
+  process.env.LAYMUX_DEV_URL || "http://localhost:1439",
 );
-const page = browser
-  .contexts()
-  .flatMap((c) => c.pages())
-  .find((p) =>
-    p.url().startsWith(process.env.LAYMUX_DEV_URL || "http://localhost:1439"),
-  );
-assert.ok(page, "dev WebView가 필요하다");
-const invoke = (command, args) =>
-  page.evaluate(
-    ({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args),
-    { command, args },
-  );
-const originalSettings = await invoke("load_settings");
 const terminals = (await api("/terminals")).instances.filter(
   (t) => t.workspaceId === workspace,
 );
 const ids = terminals.map((t) => t.id);
+const { invoke, mode, checkAutomaticSave, checkClose } = codexCloseFixture(
+  page,
+  workspace,
+  ids,
+);
+const originalSettings = await invoke("load_settings");
 const connections = (await api("/agent-hooks/connections")).data.filter((c) =>
   ids.includes(c.terminalId),
 );
@@ -82,59 +77,19 @@ const manage = (c, operation) =>
     distro: c.distro,
     operation,
   });
-const mode = (stateDetection) =>
-  invoke("save_settings", {
-    settings: {
-      ...originalSettings,
-      codex: { ...originalSettings.codex, stateDetection },
-    },
-  });
-let activeToken;
-const begin = async () => {
-  const result = await invoke("begin_codex_status_checkpoint", {});
-  activeToken = result.token;
-  return result;
-};
-const finish = async () => {
-  if (!activeToken) return;
-  const token = activeToken;
-  activeToken = undefined;
-  await invoke("finish_codex_status_checkpoint", { token });
-};
+const expected = ids.map(
+  (id) => connections.find((c) => c.terminalId === id)?.sessionId,
+);
+assert.ok(expected.every(Boolean), "각 테스트 터미널의 대화 ID가 필요하다");
 const results = [];
 try {
   await api("/workspaces/active", { id: workspace });
   await mode("hooks");
-  for (const c of connections)
-    await api(`/terminals/${c.terminalId}/write`, {
-      data: "lifecycle-draft-preserved",
-    });
-  await pause(300);
-  let checkpoint = await begin();
-  assert.deepEqual(
-    checkpoint.targets,
-    [],
-    "훅으로 확인한 pane에는 입력·resize가 없어야 한다",
+  await checkAutomaticSave(expected);
+  await checkClose(expected);
+  results.push(
+    "Windows와 WSL의 훅 대화가 자동 저장되며 종료 확인 중 입력이 없다",
   );
-  const sessions = await invoke("get_terminal_session_attributions", {});
-  for (const c of connections) {
-    assert.equal(sessions[c.terminalId].sessionId, c.sessionId);
-    assert.equal(sessions[c.terminalId].state, "identified");
-    await assert.rejects(
-      invoke("codex_status_checkpoint_input", {
-        token: checkpoint.token,
-        terminalId: c.terminalId,
-        step: "clear",
-      }),
-      /hooks/,
-    );
-    const buffer = await api(`/terminals/${c.terminalId}/buffer?limit=40`);
-    assert.ok(
-      buffer.lines.some((l) => l.text.includes("lifecycle-draft-preserved")),
-    );
-  }
-  await finish();
-  results.push("Windows·WSL: 훅 ID 귀속, 입력 거부, 초안 보존");
 
   // phase 기한 경과와 다른 대화 수신 뒤에도 lifecycle 메타데이터를 유지한다.
   const newest = Math.max(...connections.map((c) => c.receivedAtMs));
@@ -152,84 +107,26 @@ try {
     distro: null,
     configDir: connections.find((c) => c.distro === null).configDir,
   });
-  checkpoint = await begin();
-  assert.deepEqual(checkpoint.targets, []);
-  await finish();
-  results.push("작업 phase 만료 후에도 훅 종료 복원점 유지");
-
-  // fence 안에서도 외부 설정 제거를 저장용 조회에서 재검증한다.
-  checkpoint = await begin();
-  const native = connections.find((c) => c.distro === null);
-  try {
-    await manage(native, "remove");
-    await assert.rejects(
-      invoke("get_terminal_session_attributions", {}),
-      /hook conversation changed/,
-    );
-  } finally {
-    await finish();
-    await manage(native, "install");
-  }
-  results.push("검증 후 훅 제거는 저장 차단");
+  await checkClose(expected);
+  results.push(
+    "작업 상태가 만료되고 무관한 훅이 도착해도 대화 귀속이 유지된다",
+  );
 
   for (const c of connections) {
     try {
-      await manage(c, "remove");
-      checkpoint = await begin();
-      assert.deepEqual(
-        checkpoint.targets.map((t) => t.terminalId),
-        [c.terminalId],
-      );
+      await checkClose(expected, () => manage(c, "remove"));
+      await checkClose(expected);
     } finally {
-      await finish();
       await manage(c, "install");
     }
   }
-  results.push("Windows·WSL: 미설치 pane만 /status fallback 대상으로 선택");
+  results.push("현재 대화는 훅 설치 파일을 제거해도 유효하다");
 
   await mode("heuristic");
-  checkpoint = await begin();
-  assert.deepEqual(
-    checkpoint.targets.map((t) => t.terminalId).sort(),
-    [...ids].sort(),
-  );
-  await finish();
-  const fallback = await page.evaluate(async (ids) => {
-    const original = window.__TAURI_INTERNALS__.invoke;
-    let verified;
-    try {
-      const probe = await import("/src/lib/codex-status-probe.ts");
-      await probe.withCodexStatusCheckpoint(true, undefined, async () => {
-        const sessions = await original(
-          "get_terminal_session_attributions",
-          {},
-        );
-        for (const id of ids)
-          if (!sessions[id]?.sessionId) throw Error("missing session");
-        verified = ids.map((id) => ({
-          terminalId: id,
-          sessionId: sessions[id].sessionId,
-        }));
-        throw Error("fixture-checkpoint-cancel");
-      });
-      throw Error("fixture must cancel without closing dev");
-    } catch (error) {
-      if (!String(error).includes("fixture-checkpoint-cancel")) throw error;
-    }
-    return verified;
-  }, ids);
-  for (const c of connections)
-    assert.ok(
-      fallback.some(
-        (r) => r.terminalId === c.terminalId && r.sessionId === c.sessionId,
-      ),
-    );
-  results.push("Windows·WSL Codex 0.160: 실제 /status fallback 화면 검증");
+  await checkClose();
+  results.push("휴리스틱 모드에서도 입력 없이 종료 저장을 마친다");
   console.log(JSON.stringify({ results }, null, 2));
-  if (process.env.LAYMUX_CAPTURE_SCREENSHOT === "1")
-    console.log(JSON.stringify(await api("/screenshot", {}), null, 2));
 } finally {
-  await finish();
-  await invoke("save_settings", { settings: originalSettings });
-  await browser.close();
+  await mode(originalSettings.codex.stateDetection);
+  await page.close();
 }

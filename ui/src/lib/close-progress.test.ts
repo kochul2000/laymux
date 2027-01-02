@@ -8,13 +8,11 @@ describe("명시적 종료 진단", () => {
     const close = createCloseProgress(display, write);
     const progress = { stage: "checkpoint" as const, completed: 0, total: 2 };
     const slow = {
-      action: "clear" as const,
+      action: "closing" as const,
       terminalId: "private-terminal",
-      round: 2,
-      marker: "double" as const,
     };
     close.report({ ...progress, detail: slow });
-    const other = { action: "response" as const, terminalId: "private-other" };
+    const other = { action: "closing" as const, terminalId: "private-other" };
     close.report({ ...progress, detail: other });
     close.report({ ...progress, completed: 1, detail: { ...other, outcome: "ok" } });
     expect(display).toHaveBeenLastCalledWith(
@@ -26,17 +24,15 @@ describe("명시적 종료 진단", () => {
     expect(JSON.stringify(write.mock.calls)).not.toContain("private");
     expect(write).toHaveBeenCalledWith(
       expect.objectContaining({
-        action: "clear",
+        action: "closing",
         target: 1,
-        round: 2,
-        marker: "double",
         outcome: "timeout",
       }),
     );
     expect(write).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "response", target: 2, outcome: "ok" }),
+      expect.objectContaining({ action: "closing", target: 2, outcome: "ok" }),
     );
-    expect(display.mock.lastCall?.[0].detail.action).toBe("clear");
+    expect(display.mock.lastCall?.[0].detail.action).toBe("closing");
   });
 
   it("진단 쓰기가 실패하거나 멈춰도 UI와 종료가 진행된다", async () => {

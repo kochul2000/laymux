@@ -1895,6 +1895,7 @@ describe("SettingsView", () => {
 
     await user.click(screen.getByTestId("nav-codex"));
     const restoreToggle = screen.getByTestId("codex-restore-session-toggle") as HTMLInputElement;
+    expect(screen.queryByTestId("codex-verify-session-on-exit-toggle")).not.toBeInTheDocument();
     expect(restoreToggle.checked).toBe(true);
     expect((screen.getByTestId("codex-session-max-age-input") as HTMLInputElement).value).toBe(
       "24",
@@ -1909,6 +1910,7 @@ describe("SettingsView", () => {
     expect(useSettingsStore.getState().codex).toMatchObject({
       restoreSession: false,
       sessionMaxAgeHours: 72,
+      verifySessionOnExit: true,
     });
   });
 

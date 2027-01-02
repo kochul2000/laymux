@@ -1,6 +1,6 @@
 // 실제 빈 Codex가 실행 중인 격리 dev에서만 실행한다. 모델 요청·앱 종료는 하지 않는다.
 // LAYMUX_CODEX_WORKSPACE, LAYMUX_CDP_URL(기본 9342), LAYMUX_DEV_URL(기본 1420).
-// node scripts/tests/codex-empty-close.e2e.mjs [--expect-failure] [--delay-ms=26000] [--expect-session-tab]
+// node scripts/tests/codex-empty-close.e2e.mjs [--delay-ms=26000]
 import assert from "node:assert/strict";
 import path from "node:path";
 import { connectDevPage } from "./dev-cdp.mjs";
@@ -12,7 +12,6 @@ const delayMs = Number(
     26000,
 );
 assert.ok(Number.isFinite(delayMs) && delayMs >= 0 && delayMs <= 35000);
-const expectFailure = process.argv.includes("--expect-failure");
 const health = await (
   await fetch("http://127.0.0.1:19281/api/v1/health")
 ).json();
@@ -46,125 +45,39 @@ try {
       );
       const { flushSessionCheckpoint } =
         await import("/src/lib/persist-session.ts");
-      const { withCodexStatusCheckpoint } =
-        await import("/src/lib/codex-status-probe.ts");
       const before = await invoke("get_terminal_session_attributions");
-      const unresolved = ids.filter(
-        (id) => before[id]?.state === "activeButUnidentified",
+      const unresolved = ids.filter((id) =>
+        ["activeButUnidentified", "unknown"].includes(before[id]?.state),
       );
-      if (!unresolved.length)
-        throw Error("읽기만으로 식별되지 않는 빈 Codex가 필요하다");
-      let unverifiedError;
-      try {
-        await flushSessionCheckpoint({
-          reason: "close",
-          requireConclusive: true,
-        });
-      } catch (error) {
-        unverifiedError = String(error);
-      }
-      if (!unverifiedError?.includes("Session attribution is not conclusive"))
-        throw Error("미확인 귀속의 기존 차단이 유지되어야 한다");
+      if (!unresolved.length) throw Error("미확인 상태의 빈 대화가 필요하다");
       await invoke("begin_app_close", { interruptTerminals: false });
-      const steps = [];
-      const started = performance.now();
-      let saved, error, disk, sealedInputError;
       try {
-        const save = async () => {
-          const acquiring = await invoke("get_terminal_session_attributions");
-          for (const id of unresolved) {
-            if (acquiring[id]?.state !== "fresh")
-              throw Error(
-                `빈 대화 확인 실패: ${id} ${JSON.stringify(acquiring[id])}`,
-              );
-          }
-          // 확인 성공 뒤 저장 지연만 유발한다. 실제 proof·조회·DB 저장은 그대로다.
+        const { token } = await invoke("begin_close_checkpoint");
+        let committed = false;
+        try {
           await new Promise((resolve) => setTimeout(resolve, delayMs));
-          try {
-            await invoke("write_terminal_input", {
-              id: unresolved[0],
-              text: "blocked-during-empty-close",
-              submit: false,
-            });
-          } catch (error) {
-            sealedInputError = String(error);
-          }
-          if (!sealedInputError) throw Error("저장 지연 중 입력 차단이 풀렸다");
-          return await flushSessionCheckpoint({
-            reason: "close",
-            requireConclusive: true,
-          });
-        };
-        saved = await withCodexStatusCheckpoint(
-          true,
-          undefined,
-          save,
-          undefined,
-          undefined,
-          ({ detail }) => {
-            if (detail?.terminalId && !detail.outcome)
-              steps.push([detail.terminalId, detail.action]);
-          },
-        );
-        disk = await invoke("load_settings");
-      } catch (caught) {
-        error = String(caught);
+          const saved = await flushSessionCheckpoint({ reason: "close" });
+          committed = true;
+          return {
+            unresolved,
+            revision: saved.checkpointCommitId,
+            retry: saved.needsRetry,
+          };
+        } finally {
+          await invoke("finish_close_checkpoint", { token, committed });
+        }
       } finally {
         await invoke("cancel_app_close");
       }
-      return {
-        ids,
-        steps,
-        unresolved,
-        before,
-        unverifiedError,
-        delayMs,
-        saved,
-        error,
-        sealedInputError,
-        disk: disk?.workspaces,
-        ms: Math.round(performance.now() - started),
-      };
     },
     { workspace, delayMs },
   );
+  assert.ok(result.revision > 0);
+  assert.equal(result.retry, true);
   console.log(
-    JSON.stringify({ instance: health.instance, ...result }, null, 2),
+    "미확인 대화가 있어도 레이아웃을 저장하고 종료를 승인함",
+    result.revision,
   );
-  if (expectFailure) {
-    assert.match(
-      result.error ?? "",
-      /Session attribution is not conclusive.*activeButUnidentified/,
-    );
-    assert.equal(result.saved, undefined);
-  } else {
-    assert.equal(result.error, undefined);
-    assert.equal(result.saved.needsRetry, false);
-    for (const id of result.unresolved) {
-      if (process.argv.includes("--expect-session-tab")) {
-        const actions = result.steps
-          .filter(([target]) => target === id)
-          .map(([, action]) => action);
-        assert.deepEqual(
-          actions.filter((step) =>
-            ["submit", "response", "sessionTab"].includes(step),
-          ),
-          ["submit", "response", "sessionTab"],
-        );
-      }
-      assert.equal(
-        result.saved.coverage.find((c) => c.terminalId === id)?.state,
-        "fresh",
-      );
-      const layer = result.disk
-        .flatMap((w) =>
-          w.panes.flatMap((p) => p.layers ?? [{ id: p.id, view: p.view }]),
-        )
-        .find((l) => `terminal-${l.id}` === id);
-      assert.equal(layer.view.lastAgentFresh, "codex");
-      assert.equal(layer.view.lastCodexSession, undefined);
-    }
-  }
 } finally {
   page.close();
 }

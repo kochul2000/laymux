@@ -21,15 +21,9 @@ pub fn begin_app_close(
 
 #[tauri::command]
 pub fn cancel_app_close(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    if state
-        .session_checkpoint
-        .codex_status
-        .lock_or_err()?
-        .is_some()
-    {
-        let error = "Wait for Codex status preparation to settle before cancelling close";
-        tracing::warn!(target: crate::app_log::LIFECYCLE, error, "app close cancel refused");
-        return Err(error.into());
+    let token = state.session_checkpoint.close_token.lock_or_err()?;
+    if token.is_some() {
+        return Err("Wait for the close checkpoint to finish before cancelling".into());
     }
     if state.app_update.cancel_close() {
         tracing::info!(target: crate::app_log::LIFECYCLE, "app close cancelled");

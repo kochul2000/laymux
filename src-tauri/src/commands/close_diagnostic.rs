@@ -9,17 +9,6 @@ use tauri::State;
 #[serde(rename_all = "camelCase")]
 enum Action {
     Geometry,
-    Discover,
-    Inspect,
-    Interrupt,
-    Dismiss,
-    Resize,
-    Clear,
-    Select,
-    Submit,
-    Response,
-    SessionTab,
-    Seal,
     Reuse,
     Partial,
     Save,
@@ -27,7 +16,6 @@ enum Action {
     Recheck,
     Write,
     Complete,
-    Release,
     Interrupting,
     Settling,
     Caching,
@@ -49,24 +37,6 @@ enum Outcome {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Marker {
-    Single,
-    Double,
-    Missing,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Composer {
-    Empty,
-    Draft,
-    Continuation,
-    Blocked,
-    Missing,
-}
-
-#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CloseDiagnostic {
     attempt: u64,
@@ -76,12 +46,6 @@ pub struct CloseDiagnostic {
     outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    round: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    marker: Option<Marker>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    composer: Option<Composer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     completed: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,8 +86,8 @@ mod tests {
     fn event(seq: u32) -> CloseDiagnostic {
         serde_json::from_value(serde_json::json!({
             "attempt": 123456789, "seq": seq, "elapsedMs": 391,
-            "action": "clear", "outcome": "timeout", "target": 1, "round": 2,
-            "marker": "double", "composer": "draft", "completed": 0, "total": 1
+            "action": "closing", "outcome": "timeout", "target": 1,
+            "completed": 0, "total": 1
         }))
         .unwrap()
     }
@@ -131,7 +95,7 @@ mod tests {
     #[test]
     fn log_rejects_untrusted_text_and_preserves_diagnostic_fields() {
         let value = serde_json::to_value(event(1)).unwrap();
-        assert_eq!(value["marker"], "double");
+        assert_eq!(value["action"], "closing");
         for key in [
             "action",
             "outcome",

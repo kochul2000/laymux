@@ -1709,7 +1709,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_exit_verification_defaults_on_but_preserves_explicit_choice() {
+    fn codex_restoration_ignores_obsolete_exit_verification() {
         assert!(Settings::default().codex.verify_session_on_exit);
         for json in [r#"{}"#, r#"{ "codex": {} }"#] {
             let settings: Settings = serde_json::from_str(json).unwrap();
@@ -1717,12 +1717,12 @@ mod tests {
         }
         for enabled in [false, true] {
             let settings: Settings = serde_json::from_value(serde_json::json!({
-                "codex": { "verifySessionOnExit": enabled }
+                "codex": { "verifySessionOnExit": !enabled, "restoreSession": enabled }
             }))
             .unwrap();
             let serialized = serde_json::to_value(&settings).unwrap();
-            assert_eq!(settings.codex.verify_session_on_exit, enabled);
-            assert_eq!(serialized["codex"]["verifySessionOnExit"], enabled);
+            assert_eq!(serialized["codex"]["restoreSession"], enabled);
+            assert_eq!(serialized["codex"]["verifySessionOnExit"], !enabled);
         }
     }
 

@@ -38,9 +38,8 @@ const savedSessions = (settings) =>
   Object.fromEntries(
     settings.workspaces
       .find((w) => w.id === workspace)
-      .panes.filter(
-        (p) => p.view.type === "TerminalView" && p.view.lastCodexSession,
-      )
+      .panes.flatMap((p) => (p.layers?.length ? p.layers : [p]))
+      .filter((p) => p.view.type === "TerminalView" && p.view.lastCodexSession)
       .map((p) => [`terminal-${p.id}`, p.view.lastCodexSession]),
   );
 try {
@@ -58,12 +57,21 @@ try {
       const { saveBeforeClose } = await import("/src/lib/persist-session.ts");
       const stages = [];
       const started = performance.now();
-      await saveBeforeClose((stage) => {
-        stages.push(stage);
+      await window.__TAURI_INTERNALS__.invoke("begin_app_close", {
+        interruptTerminals: false,
       });
+      await saveBeforeClose(
+        (stage) => {
+          stages.push(stage);
+        },
+        { interruptTerminals: false },
+      );
       return { ms: Math.round(performance.now() - started), stages };
     });
-    assert.deepEqual(savedSessions(await invoke("load_settings")), sessions);
+    assert.deepEqual(
+      savedSessions(await invoke("load_session_checkpoint")),
+      sessions,
+    );
     const snapshot = { appPid: health.instance.pid, sessions, preparation };
     writeFileSync(file, JSON.stringify(snapshot, null, 2) + "\n");
     console.log(JSON.stringify(snapshot, null, 2));
@@ -79,7 +87,7 @@ try {
     const deadline = Date.now() + 30_000;
     do {
       live = await invoke("get_terminal_session_attributions");
-      saved = savedSessions(await invoke("load_settings"));
+      saved = savedSessions(await invoke("load_session_checkpoint"));
       if (
         Object.entries(before.sessions).every(
           ([id, session]) =>

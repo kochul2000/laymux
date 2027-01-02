@@ -1363,9 +1363,12 @@ pub fn write_terminal_bootstrap_protocol_reply_inner(
 /// client holds the control lease or a claim reservation — which would silently
 /// drop the kill-on-exit interrupt. On app exit the local process legitimately
 /// interrupts its own child processes regardless of remote ownership, so this
-/// path is intentionally unguarded. It can only ever send ETX.
+/// path requires the confirmed close setting. It can only ever send ETX.
 #[tauri::command]
 pub fn interrupt_terminal_on_exit(id: String, state: State<Arc<AppState>>) -> Result<(), String> {
+    if !state.app_update.close_interrupts_terminals() || !state.session_checkpoint.is_finalizing() {
+        return Err("Exit interrupt requires a confirmed close".into());
+    }
     let handle = state
         .pty_handles
         .lock_or_err()?

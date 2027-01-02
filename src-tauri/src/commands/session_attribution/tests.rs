@@ -375,6 +375,48 @@ fn provider_lookup_failure_is_not_collapsed_to_destructive_absence() {
 }
 
 #[test]
+fn failed_lookup_does_not_preserve_an_unrelated_provider() {
+    let failed = HashMap::from([("t".into(), None)]);
+    let empty = HashMap::new();
+    for (live, other, expected, provider) in [
+        (
+            PtyAppLiveness::Running("Codex"),
+            &empty,
+            SessionAttributionState::Unknown,
+            Some("codex"),
+        ),
+        (
+            PtyAppLiveness::Unknown,
+            &empty,
+            SessionAttributionState::Unknown,
+            Some("codex"),
+        ),
+        (
+            PtyAppLiveness::Running("Claude"),
+            &empty,
+            SessionAttributionState::ActiveButUnidentified,
+            None,
+        ),
+        (
+            PtyAppLiveness::Ambiguous,
+            &empty,
+            SessionAttributionState::ActiveButUnidentified,
+            None,
+        ),
+        (
+            PtyAppLiveness::Unknown,
+            &failed,
+            SessionAttributionState::ActiveButUnidentified,
+            None,
+        ),
+    ] {
+        let result = classify_attribution(3, "t", other, &failed, &empty, live, true);
+        assert_eq!((result.state, result.provider), (expected, provider));
+        assert!(result.session_id.is_none());
+    }
+}
+
+#[test]
 fn provider_lookup_failure_is_scoped_to_the_affected_terminal() {
     let failed = ProviderSessionLookup {
         attributions: HashMap::from([("terminal-b".into(), None)]),
@@ -459,7 +501,7 @@ fn provider_domains_include_live_ptys_without_activity_cache_entries() {
     assert!(state.known_codex_terminals.lock().unwrap().is_empty());
     assert!(state.known_grok_terminals.lock().unwrap().is_empty());
 
-    let domains = provider_terminal_domains(&state).unwrap();
+    let domains = provider_terminal_domains_scoped(&state, None).unwrap();
     assert_eq!(domains.native_roots, vec![("uncached-native".into(), 101)]);
     assert_eq!(
         domains.wsl_terminal_ids,
@@ -484,7 +526,7 @@ fn provider_domains_keep_wsl_terminals_out_of_native_snapshot_failures() {
         ),
     ]);
 
-    let domains = provider_terminal_domains(&state).unwrap();
+    let domains = provider_terminal_domains_scoped(&state, None).unwrap();
 
     assert_eq!(domains.native_roots, vec![("terminal-native".into(), 101)]);
     assert_eq!(

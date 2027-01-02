@@ -264,7 +264,7 @@ try {
     );
     // Exercise backend SIGTERM independently of optional frontend Ctrl+C.
     await evaluate(
-      `gracefulCheck.s.setState({exit:{...gracefulCheck.s.getState().exit,interruptTerminals:false},codex:{...gracefulCheck.s.getState().codex,verifySessionOnExit:false}});true`,
+      `gracefulCheck.s.setState({exit:{...gracefulCheck.s.getState().exit,interruptTerminals:false}});true`,
     );
     context = {
       directory,

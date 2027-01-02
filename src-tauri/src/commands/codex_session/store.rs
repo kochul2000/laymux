@@ -11,7 +11,7 @@ mod floor;
 mod retained;
 mod selection;
 mod title;
-pub(super) use selection::SelectionProbe;
+pub(super) use selection::{ProbeFailure, SelectionProbe};
 
 use crate::commands::claude_session::is_valid_session_id;
 use crate::constants::{
@@ -37,21 +37,6 @@ pub(super) struct ResolvedSession {
 impl CodexSessionStore {
     pub(super) fn codex_home(&self) -> &Path {
         &self.codex_home
-    }
-
-    pub(super) fn verify_status_session(&self, id: &str) -> Result<bool, String> {
-        match self.validate_session_checked(id, None)? {
-            Some(true) => Ok(false),
-            Some(false) => Err("Codex status belongs to an auxiliary thread".into()),
-            None => {
-                let paths = self.rollout_matches(id)?;
-                if paths.is_empty() {
-                    Ok(true)
-                } else {
-                    Err("Codex status rollout is ambiguous or invalid".into())
-                }
-            }
-        }
     }
 
     pub(super) fn new(codex_home: PathBuf, sqlite_home: PathBuf) -> Self {
@@ -111,7 +96,8 @@ impl CodexSessionStore {
         max_age_hours: Option<u64>,
     ) -> Result<Option<ResolvedSession>, String> {
         Ok(self
-            .probe_selection_for_pid_checked(pid, max_age_hours, false)?
+            .probe_selection_for_pid_checked(pid, max_age_hours, false)
+            .map_err(|error| error.to_string())?
             .into_session())
     }
 

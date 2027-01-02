@@ -265,14 +265,12 @@ pub fn accept(state: &AppState, event: HookEvent) -> Result<bool, AppError> {
         crate::commands::receive_hook_observation(state, &event);
     }
     if recorded
-        && event.provider == "codex"
         && (identity_changed || matches!(event.event.as_str(), "SessionStart" | "SessionEnd"))
     {
-        state.session_checkpoint.hints.request();
-    }
-    if recorded
-        && (identity_changed || matches!(event.event.as_str(), "SessionStart" | "SessionEnd"))
-    {
+        // 훅은 재조회만 요청한다. 실제 세션 ID는 해당 PTY의 현재 프로세스로 검증한다.
+        if matches!(event.provider.as_str(), "codex" | "claude") {
+            state.session_checkpoint.hints.request();
+        }
         state
             .activity_reconcile
             .request(std::iter::once(event.terminal_id.clone()));

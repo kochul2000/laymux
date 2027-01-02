@@ -1,9 +1,7 @@
 mod conversation;
 mod lifecycle;
-mod status_probe;
+mod process_context;
 mod store;
-pub(crate) use status_probe::verified_status_sessions;
-pub use status_probe::*;
 pub(crate) mod turns;
 mod wsl;
 
@@ -96,16 +94,6 @@ fn lookup_with_observer(
         observation,
     )
     .map_err(crate::error::AppError::Other)?;
-    let resolve = |terminal: &str,
-                   store: &CodexSessionStore,
-                   distro: Option<&str>,
-                   selected: store::SelectionProbe| {
-        if task_state {
-            conversations.resolve_task(terminal, store, distro, selected)
-        } else {
-            conversations.resolve(terminal, store, distro, selected.into_session())
-        }
-    };
     let domains = provider_terminal_domains_scoped(state, scope)?;
     let terminal_roots = domains.native_roots;
     let native_terminal_ids: HashSet<String> = terminal_roots
@@ -137,8 +125,8 @@ fn lookup_with_observer(
     let mut candidates = Vec::new();
     for (terminal_id, pid) in &terminal_codex_pids {
         // A user can select CODEX_HOME for one CLI without changing Laymux's
-        // environment. Read the actual TUI's roots, as the exit verifier does.
-        let store = match status_probe::process_context::read(*pid) {
+        // environment. Read the actual TUI's roots.
+        let store = match process_context::read(*pid) {
             Ok(context) => CodexSessionStore::new(context.codex_home, context.sqlite_home),
             Err(error) => {
                 failed_terminal_ids.insert(terminal_id.clone());
@@ -148,14 +136,12 @@ fn lookup_with_observer(
         };
         // Native candidates are observed, but have no WSL missing-FD evidence.
         rollout_absence.insert(terminal_id.clone(), false);
-        match store
-            .probe_selection_for_pid_checked(
-                *pid,
-                session_max_age_hours,
-                task_state && observation.is_reusable(),
-            )
-            .and_then(|selected| resolve(terminal_id, &store, None, selected))
-        {
+        let probe = store.probe_selection_for_pid_checked(
+            *pid,
+            session_max_age_hours,
+            task_state && observation.is_reusable(),
+        );
+        match conversations.resolve_probe(terminal_id, &store, None, probe, task_state) {
             Ok(Some(session)) => {
                 conversations.remember_checkpoint(terminal_id, &store, &session);
                 observe(terminal_id, &store, &session);
@@ -197,13 +183,10 @@ fn lookup_with_observer(
                 );
                 let session_id = match process {
                     Some(process) => {
-                        let selection = process_rows
-                            .remove(&terminal_id)
-                            .unwrap_or_else(|| Err("WSL Codex diagnostics missing".into()))
-                            .and_then(|rows| {
-                                let home = process
-                                    .codex_home_dir()
-                                    .ok_or_else(|| "invalid WSL Codex home".to_owned())?;
+                        let selection = process
+                            .codex_home_dir()
+                            .ok_or_else(|| "invalid WSL Codex home".to_owned())
+                            .and_then(|home| {
                                 let fresh;
                                 let store = if task_state
                                     && matches!(observation, GuestObservation::Reusable)
@@ -213,9 +196,18 @@ fn lookup_with_observer(
                                     fresh = CodexSessionStore::for_guest(home);
                                     &fresh
                                 };
-                                let session = store.probe_process_rows(&rows)?;
-                                let session =
-                                    resolve(&terminal_id, store, Some(&process.distro), session)?;
+                                let probe = match process_rows.remove(&terminal_id) {
+                                    Some(Ok(rows)) => Ok(store.probe_process_rows(&rows)?),
+                                    Some(Err(error)) => Err(error),
+                                    None => return Err("WSL Codex diagnostics missing".into()),
+                                };
+                                let session = conversations.resolve_probe(
+                                    &terminal_id,
+                                    store,
+                                    Some(&process.distro),
+                                    probe,
+                                    task_state,
+                                )?;
                                 if let Some(session) = &session {
                                     conversations.remember_checkpoint(&terminal_id, store, session);
                                     observe(&terminal_id, store, session);

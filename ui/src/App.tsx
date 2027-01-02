@@ -159,11 +159,7 @@ export function App() {
           },
           // Widen the base save timeout by the kill-on-exit budget (issue #451)
           // so the confirmed Ctrl+C settle delay is not cut off.
-          timeoutMs: () =>
-            5000 +
-            TERMINAL_CLOSE_BUDGET_MS +
-            exitInterruptBudgetMs(exitSettings) +
-            (useSettingsStore.getState().codex.verifySessionOnExit ? 30_000 : 0),
+          timeoutMs: () => 5000 + TERMINAL_CLOSE_BUDGET_MS + exitInterruptBudgetMs(exitSettings),
         });
         appWindow
           .onCloseRequested(handler)
