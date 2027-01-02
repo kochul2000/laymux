@@ -164,8 +164,9 @@ pub(super) fn preserve_unresolved(
             fields.remove(field);
         }
         let fresh = fields.remove(FRESH).filter(Value::is_string).or_else(|| {
-            // 직전의 빈 세션으로 이미 확인했던 대화 기록을 덮지 않는다.
-            if pending.is_some_and(|entry| entry.session_id.is_some()) {
+            // 직전의 빈 세션으로 이미 확인했던 대화 기록을 덮지 않는다. 빈 대화의
+            // 임시 ID는 기록이 있다는 증거가 아니므로 표시를 지우지 않는다 (#1410).
+            if pending.is_some_and(|entry| entry.session_id.is_some() && !entry.fresh_only) {
                 return None;
             }
             previous?.get(FRESH).filter(|v| v.is_string()).cloned()
@@ -190,6 +191,7 @@ pub(super) fn preserve_unresolved(
     *snapshot = serde_json::from_value(value)?;
     // 한 번만 확인된 ID는 이전 값의 보존 조건으로만 쓰고 DB에는 확정값으로 남기지 않는다.
     for entry in &mut snapshot.coverage {
+        entry.fresh_only = false;
         if entry.unresolved() {
             entry.session_id = None;
         }

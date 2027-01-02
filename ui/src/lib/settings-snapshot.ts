@@ -48,6 +48,8 @@ export interface TerminalAttributionCoverage {
   generation?: number;
   provider?: "claude" | "codex" | "grok";
   sessionId?: string;
+  /** 미확인 상태의 `sessionId`가 기록이 없는 빈 대화로만 관측됐다. 저장 요청에만 쓴다. */
+  freshOnly?: true;
 }
 
 export interface CollectedSessionCheckpoint {

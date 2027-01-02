@@ -8,11 +8,11 @@ fn an_earlier_session_claim_cannot_override_fresh_exit_or_provider_handover() {
         (PtyAppLiveness::Unknown, SessionAttributionState::Unknown),
         (
             PtyAppLiveness::Running("Claude"),
-            SessionAttributionState::Unknown,
+            SessionAttributionState::ActiveButUnidentified,
         ),
         (
             PtyAppLiveness::Running("Grok"),
-            SessionAttributionState::Unknown,
+            SessionAttributionState::ActiveButUnidentified,
         ),
     ] {
         let result = classify_attribution(
@@ -25,7 +25,77 @@ fn an_earlier_session_claim_cannot_override_fresh_exit_or_provider_handover() {
             false,
         );
         assert_eq!(result.state, expected, "{liveness:?}");
+        assert!(result.provider.is_none());
         assert!(result.session_id.is_none());
+    }
+}
+
+/// 분류 결과를 실제 SQLite에 커밋하고 다시 읽는다. 분류 직후에 ID가 없다는 것만으로는
+/// DB의 보존 규칙이 과거 ID를 되살리지 않는다는 보장이 없다 (#1410).
+#[test]
+fn a_provider_handover_never_restores_the_previous_providers_id_from_disk() {
+    use crate::local_state::{LocalSessionSnapshot, LocalStateStore};
+
+    for (previous, field, live, keep) in [
+        (
+            "claude",
+            "lastClaudeSession",
+            PtyAppLiveness::Running("Codex"),
+            false,
+        ),
+        (
+            "codex",
+            "lastCodexSession",
+            PtyAppLiveness::Running("Claude"),
+            false,
+        ),
+        // 생존 앱 자체를 모르는 조회 불능은 전환의 증거가 아니다.
+        ("claude", "lastClaudeSession", PtyAppLiveness::Unknown, true),
+        ("codex", "lastCodexSession", PtyAppLiveness::Unknown, true),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = LocalStateStore::new(temp.path().join("state.db"));
+        let mut settings = crate::settings::Settings::default();
+        settings.workspaces[0].panes[0].id = "native".into();
+        settings.workspaces[0].panes[0].content_views_mut()[0].extra[field] = "a".into();
+        let snapshot = |attribution: &TerminalSessionAttribution| {
+            let mut coverage = serde_json::to_value(attribution).unwrap();
+            coverage["terminalId"] = "terminal-native".into();
+            LocalSessionSnapshot {
+                workspaces: settings.workspaces.clone(),
+                docks: settings.docks.clone(),
+                coverage: vec![serde_json::from_value(coverage).unwrap()],
+                ..Default::default()
+            }
+        };
+        let claim = HashMap::from([("t".into(), Some("a".into()))]);
+        let empty = HashMap::new();
+        let classify = |live| {
+            let (claude, codex) = if previous == "claude" {
+                (&claim, &empty)
+            } else {
+                (&empty, &claim)
+            };
+            classify_attribution(7, "t", claude, codex, &empty, live, false)
+        };
+        let owner = if previous == "claude" {
+            "Claude"
+        } else {
+            "Codex"
+        };
+        store
+            .commit_session(&snapshot(&classify(PtyAppLiveness::Running(owner))))
+            .unwrap();
+        let commit = store.commit_session(&snapshot(&classify(live))).unwrap();
+        assert!(commit.needs_retry);
+
+        let saved = store.load_session().unwrap().unwrap();
+        let view = saved.workspaces[0].panes[0].content_views()[0].1;
+        assert_eq!(
+            view.extra[field].as_str(),
+            keep.then_some("a"),
+            "{previous} {live:?}"
+        );
     }
 }
 

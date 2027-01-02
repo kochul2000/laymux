@@ -345,6 +345,7 @@ fn load_session(conn: &Connection) -> Result<Option<LocalSessionSnapshot>, AppEr
                 generation: r.get(2)?,
                 provider: r.get(3)?,
                 session_id: r.get(4)?,
+                fresh_only: false,
             })
         })?
         .collect::<Result<_, _>>()?;
