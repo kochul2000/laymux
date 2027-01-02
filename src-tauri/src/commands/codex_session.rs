@@ -23,10 +23,10 @@ use self::store::CodexSessionStore;
 
 fn restore_evidence(
     missing_rollout: bool,
-    probe: &Result<store::SelectionProbe, store::ProbeFailure>,
+    resolution: &Result<Option<store::ResolvedSession>, store::ProbeFailure>,
 ) -> CodexRestoreEvidence {
-    match probe {
-        Ok(store::SelectionProbe::Blocked) => CodexRestoreEvidence::Blocked,
+    match resolution {
+        Err(store::ProbeFailure::Conflict(_)) => CodexRestoreEvidence::Blocked,
         _ if missing_rollout => CodexRestoreEvidence::MissingRolloutFd,
         _ => CodexRestoreEvidence::Observed,
     }
@@ -153,8 +153,9 @@ fn lookup_with_observer(
             session_max_age_hours,
             task_state && observation.is_reusable(),
         );
-        codex_restore.insert(terminal_id.clone(), restore_evidence(false, &probe));
-        match conversations.resolve_probe(terminal_id, &store, None, probe, task_state) {
+        let resolution = conversations.resolve_probe(terminal_id, &store, None, probe, task_state);
+        codex_restore.insert(terminal_id.clone(), restore_evidence(false, &resolution));
+        match resolution {
             Ok(Some(session)) => {
                 conversations.remember_checkpoint(terminal_id, &store, &session);
                 observe(terminal_id, &store, &session);
@@ -173,7 +174,7 @@ fn lookup_with_observer(
             }
         }
     }
-    let exact = remove_duplicate_candidates(candidates);
+    let exact = candidates.into_iter().collect();
     let observed: Vec<String> = terminal_codex_pids
         .iter()
         .map(|(id, _)| id.clone())
@@ -209,17 +210,18 @@ fn lookup_with_observer(
                                     Some(Err(error)) => Err(error),
                                     None => return Err("WSL Codex diagnostics missing".into()),
                                 };
-                                codex_restore.insert(
-                                    terminal_id.clone(),
-                                    restore_evidence(process.rollout_paths.is_empty(), &probe),
-                                );
-                                let session = conversations.resolve_probe(
+                                let resolution = conversations.resolve_probe(
                                     &terminal_id,
                                     store,
                                     Some(&process.distro),
                                     probe,
                                     task_state,
-                                )?;
+                                );
+                                codex_restore.insert(
+                                    terminal_id.clone(),
+                                    restore_evidence(process.rollout_paths.is_empty(), &resolution),
+                                );
+                                let session = resolution.map_err(|e| e.to_string())?;
                                 if let Some(session) = &session {
                                     conversations.remember_checkpoint(&terminal_id, store, session);
                                     observe(&terminal_id, store, session);
@@ -251,18 +253,22 @@ fn lookup_with_observer(
             tracing::warn!(%error, "WSL Codex attribution failed");
         }
     }
+    reject_duplicate_candidates(&mut result, &mut codex_restore);
     Ok(ProviderSessionLookup {
-        attributions: crate::process_tree::reject_duplicate_session_attributions(result, "Codex"),
+        attributions: result,
         failed_terminal_ids,
         codex_restore,
         fresh_sessions,
     })
 }
 
-fn remove_duplicate_candidates(candidates: Vec<(String, String)>) -> HashMap<String, String> {
+fn reject_duplicate_candidates(
+    candidates: &mut HashMap<String, Option<String>>,
+    evidence: &mut HashMap<String, CodexRestoreEvidence>,
+) {
     let mut unique = HashSet::new();
     let mut duplicates = HashSet::new();
-    for (_, session_id) in &candidates {
+    for session_id in candidates.values().flatten() {
         if !unique.insert(session_id.clone()) {
             duplicates.insert(session_id.clone());
         }
@@ -273,10 +279,12 @@ fn remove_duplicate_candidates(candidates: Vec<(String, String)>) -> HashMap<Str
             "Codex session attribution collision; skipping restore"
         );
     }
-    candidates
-        .into_iter()
-        .filter(|(_, session_id)| !duplicates.contains(session_id))
-        .collect()
+    for (terminal, session) in candidates {
+        if session.as_ref().is_some_and(|id| duplicates.contains(id)) {
+            *session = None;
+            evidence.insert(terminal.clone(), CodexRestoreEvidence::Blocked);
+        }
+    }
 }
 
 /// Build a one-to-one terminal/session assignment and reject any collision.
@@ -287,13 +295,17 @@ fn assign_exact_sessions(
     terminals: &[(String, u32)],
     mut find_session: impl FnMut(u32) -> Option<String>,
 ) -> HashMap<String, String> {
-    let candidates: Vec<(String, String)> = terminals
+    let mut candidates = terminals
         .iter()
         .filter_map(|(terminal_id, pid)| {
-            find_session(*pid).map(|session_id| (terminal_id.clone(), session_id))
+            find_session(*pid).map(|session_id| (terminal_id.clone(), Some(session_id)))
         })
         .collect();
-    remove_duplicate_candidates(candidates)
+    reject_duplicate_candidates(&mut candidates, &mut HashMap::new());
+    candidates
+        .into_iter()
+        .filter_map(|(terminal, id)| id.map(|id| (terminal, id)))
+        .collect()
 }
 
 /// Accept only the exact `<configured codex command> resume <safe-id>` form.
@@ -321,9 +333,25 @@ mod tests {
     fn blocked_selection_vetoes_a_missing_rollout_fd() {
         for missing in [true, false] {
             assert_eq!(
-                restore_evidence(missing, &Ok(store::SelectionProbe::Blocked)),
+                restore_evidence(missing, &Err(store::ProbeFailure::Conflict("blocked"))),
                 CodexRestoreEvidence::Blocked
             );
+        }
+    }
+
+    #[test]
+    fn duplicate_candidates_cannot_restore_prior_ids() {
+        let mut candidates = HashMap::from([
+            ("a".into(), Some("shared".into())),
+            ("b".into(), Some("shared".into())),
+            ("c".into(), Some("different".into())),
+        ]);
+        let mut evidence = HashMap::new();
+        reject_duplicate_candidates(&mut candidates, &mut evidence);
+        assert_eq!(candidates["c"].as_deref(), Some("different"));
+        for pane in ["a", "b"] {
+            assert_eq!(evidence[pane], CodexRestoreEvidence::Blocked);
+            assert_eq!(candidates[pane], None);
         }
     }
 

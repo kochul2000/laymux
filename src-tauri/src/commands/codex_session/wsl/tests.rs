@@ -124,7 +124,7 @@ fn a_failing_pane_inside_a_batch_stays_with_that_pane() {
         matches!(rows["pane-2"].as_ref(), Err(ProbeFailure::Rejected(message)) if message == "WSL Codex probe exited with 1")
     );
     assert!(
-        matches!(rows["pane-3"].as_ref(), Err(ProbeFailure::Rejected(message)) if message.contains("identity mismatch"))
+        matches!(rows["pane-3"].as_ref(), Err(ProbeFailure::Conflict(message)) if message.contains("identity mismatch"))
     );
 }
 

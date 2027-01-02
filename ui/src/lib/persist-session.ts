@@ -19,7 +19,7 @@ import {
   type TerminalAttributionCoverage,
 } from "@/lib/settings-snapshot";
 import { interruptTerminalsOnExit } from "@/lib/interrupt-terminals-on-exit";
-import { isSettingsWriteBlocked } from "@/lib/settings-write-guard";
+import { assertSettingsWriteAllowed, isSettingsWriteBlocked } from "@/lib/settings-write-guard";
 import type { ExitProgress, ProgressReporter } from "@/lib/lifecycle-progress";
 import { checkpointDetail } from "./close-progress";
 import type { UpdateObserver } from "./update-activity";
@@ -346,6 +346,9 @@ async function persistSessionCore(
     if (error instanceof CheckpointStageTimeoutError) lastCommittedCheckpoint = undefined;
     throw error;
   });
+  if (!partial && durable.needsRetry) {
+    options.closeReport?.(checkpointDetail({ action: "partial" }));
+  }
   // 저장 직전 새 제목이 관측되면 SQLite가 대화 확정을 철회할 수 있다.
   // 실제 저장 결과를 기준으로 엄격한 검증 대상만 거절한다.
   if (options.requireConclusive && !errors.length) {
@@ -564,15 +567,14 @@ export async function saveBeforeClose(
     );
     let completed = false;
     try {
-      if (!isSettingsWriteBlocked()) {
-        if (reusedCheckpoint && committed && committed === getReusableSessionCheckpointCommit()) {
-          track(checkpointDetail({ action: "reuse" }));
-        } else {
-          await flushSessionCheckpoint({
-            reason: "close",
-            closeReport: track,
-          });
-        }
+      assertSettingsWriteAllowed();
+      if (reusedCheckpoint && committed && committed === getReusableSessionCheckpointCommit()) {
+        track(checkpointDetail({ action: "reuse" }));
+      } else {
+        await flushSessionCheckpoint({
+          reason: "close",
+          closeReport: track,
+        });
       }
       cleanupStarted = true;
       await prepareTerminalExit(report && track, exit);
@@ -639,8 +641,7 @@ async function saveAllTerminalOutputs(
   const progress = send && ((value: ExitProgress) => withStageDeadline("progress", send(value)));
   await progress?.({ stage: "caching", completed: 0, total: null });
 
-  // When settings had a parse error, don't overwrite the user's original file with defaults.
-  // Terminal output caching is still safe — only settings.json persistence is blocked.
+  // 로드가 끝나지 않은 기본 레이아웃으로 기존 터미널 기록을 정리하지 않는다.
   if (isSettingsWriteBlocked()) return;
 
   const activePaneIds = activeOutputIds();

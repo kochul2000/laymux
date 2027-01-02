@@ -56,12 +56,17 @@ export function compareCheckpointObservations(
         a?.state === "noAgent" ||
         b?.state === "noAgent" ||
         [a, b].some((entry) => entry?.state === "activeButUnidentified" && !entry.provider);
-      // 종료 시 첫 조회만 실패했다면 실제로 확인한 최신 값을 가리지 않는다.
+      // 첫 조회가 실패했거나 같은 대화의 기록이 생성된 경우에는 마지막 확정을 사용한다.
+      const confirmedSameThread =
+        (a?.state === "fresh" || a?.state === "restorePending") &&
+        a.generation === b?.generation &&
+        a.provider === b?.provider &&
+        a.sessionId === b?.sessionId;
       // 반대로 마지막 조회가 실패하면 앞선 ID는 과거 값의 보존을 제한하는 데만 쓴다.
       if (
         allowPartialClose &&
         !conflict &&
-        (a?.state === "unknown" || first.attributionLookupFailed) &&
+        ((a && unresolved(a)) || first.attributionLookupFailed || confirmedSameThread) &&
         b?.state === "identified" &&
         b.provider &&
         b.sessionId

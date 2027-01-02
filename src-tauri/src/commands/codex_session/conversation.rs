@@ -47,13 +47,14 @@ impl<'a> ConversationLookup<'a> {
         distro: Option<&str>,
         probe: Result<SelectionProbe, ProbeFailure>,
         task_state: bool,
-    ) -> Result<Option<ResolvedSession>, String> {
+    ) -> Result<Option<ResolvedSession>, ProbeFailure> {
         let selected = match probe {
             // An observed transition, multiple surviving threads or an
             // ownership mismatch must never revive the previous conversation.
-            Ok(SelectionProbe::Blocked) => return Ok(None),
-            Err(ProbeFailure::Rejected(error)) => return Err(error),
-            Err(ProbeFailure::Unavailable(error)) => {
+            Ok(SelectionProbe::Blocked) => {
+                return Err(ProbeFailure::Conflict("Codex process selection blocked"))
+            }
+            Err(error @ ProbeFailure::Unavailable(_)) => {
                 // A shared server may own all PID logs. The current process
                 // and its store are already known. Only a proven hook/resume
                 // binding can override the diagnostic error, never title alone.
@@ -62,6 +63,7 @@ impl<'a> ConversationLookup<'a> {
                     .map(Some)
                     .ok_or(error);
             }
+            Err(error) => return Err(error),
             Ok(selected) => selected,
         };
         if task_state {
@@ -80,7 +82,7 @@ impl<'a> ConversationLookup<'a> {
         store: &CodexSessionStore,
         distro: Option<&str>,
         selected: SelectionProbe,
-    ) -> Result<Option<ResolvedSession>, String> {
+    ) -> Result<Option<ResolvedSession>, ProbeFailure> {
         if matches!(selected, SelectionProbe::Blocked) {
             return Ok(None);
         }
@@ -103,7 +105,9 @@ impl<'a> ConversationLookup<'a> {
         let recovered = store.session_for_live_title(identity)?;
         let Some(id) = recovered else { return Ok(None) };
         if selected.as_ref().is_some_and(|s| s.id != id) {
-            return Err("Codex live title conflicts with attributed conversation".into());
+            return Err(ProbeFailure::Conflict(
+                "Codex live title conflicts with attributed conversation",
+            ));
         }
         self.require_unchanged(terminal)?;
         Ok(Some(ResolvedSession {
@@ -171,7 +175,7 @@ impl<'a> ConversationLookup<'a> {
         store: &CodexSessionStore,
         distro: Option<&str>,
         selected: Option<ResolvedSession>,
-    ) -> Result<Option<ResolvedSession>, String> {
+    ) -> Result<Option<ResolvedSession>, ProbeFailure> {
         if !self.enabled {
             return Ok(selected);
         }
@@ -179,7 +183,7 @@ impl<'a> ConversationLookup<'a> {
         let before = self
             .before
             .get(terminal)
-            .ok_or("Codex terminal disappeared")?;
+            .ok_or_else(|| "Codex terminal disappeared".to_owned())?;
         let title = before
             .title
             .as_ref()
@@ -187,15 +191,17 @@ impl<'a> ConversationLookup<'a> {
             .and_then(|title| title.identity.as_deref().map(|id| (title, id)));
         let Some((title, identity)) = title else {
             if selected.is_none() && before.resume_id.is_some() {
-                return Err("Codex resume is awaiting its current live title".into());
+                return Err(ProbeFailure::Rejected(
+                    "Codex resume is awaiting its current live title".into(),
+                ));
             }
             return Ok(selected);
         };
         if let Some(session) = selected {
             if !session.id.starts_with(identity) {
-                return Err(
-                    "Codex live title conflicts with the current process conversation".into(),
-                );
+                return Err(ProbeFailure::Conflict(
+                    "Codex live title conflicts with the current process conversation",
+                ));
             }
             return Ok(Some(session));
         }
@@ -211,14 +217,26 @@ impl<'a> ConversationLookup<'a> {
         // saved conversation. Neither proves an empty, safe-to-replace thread.
         // Check the full set matching the *displayed* prefix to also reject
         // two different IDs with the same abbreviated OSC title.
-        if store.session_for_live_title(identity)?.as_ref() != Some(id) {
-            return Err("Codex current conversation has no unique resumable rollout".into());
+        match store.session_for_live_title(identity)? {
+            Some(found) if found != *id => {
+                return Err(ProbeFailure::Conflict(
+                    "Codex rollout disagrees with the live conversation",
+                ))
+            }
+            None => {
+                return Err(ProbeFailure::Rejected(
+                    "Codex current conversation has no resumable rollout yet".into(),
+                ))
+            }
+            _ => {}
         }
         self.require_unchanged(terminal)?;
         if hook_id.is_some()
             && self.hook_id(identity, store, distro)?.as_deref() != Some(id.as_str())
         {
-            return Err("Codex hook conversation changed during attribution".into());
+            return Err(ProbeFailure::Rejected(
+                "Codex hook conversation changed during attribution".into(),
+            ));
         }
         Ok(Some(ResolvedSession {
             id: id.clone(),

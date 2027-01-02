@@ -1,4 +1,66 @@
+use super::super::super::{restore_evidence, CodexRestoreEvidence};
 use super::*;
+
+fn evidence_after_lookup(
+    f: &Fixture,
+    guest: bool,
+    probe: Result<SelectionProbe, ProbeFailure>,
+) -> CodexRestoreEvidence {
+    let store = if guest {
+        CodexSessionStore::for_guest(f.home.path().into())
+    } else {
+        f.store()
+    };
+    let lookup = ConversationLookup::new(&f.state, true, GuestObservation::starting_now()).unwrap();
+    let resolution = lookup.resolve_probe("pane", &store, None, probe, false);
+    assert!(resolution.is_err());
+    restore_evidence(guest, &resolution)
+}
+
+#[test]
+fn resolved_process_title_conflict_blocks_old_restore_on_both_platforms() {
+    let f = Fixture::new();
+    f.rollout(ID, "cli".into());
+    f.rollout(OTHER, "cli".into());
+    for guest in [false, true] {
+        let probe = Ok(SelectionProbe::Selected(selected(OTHER, false).unwrap()));
+        assert_eq!(
+            evidence_after_lookup(&f, guest, probe),
+            CodexRestoreEvidence::Blocked
+        );
+    }
+}
+
+#[test]
+fn resolved_title_collision_blocks_old_restore_on_both_platforms() {
+    let f = Fixture::new();
+    f.rollout(ID, "cli".into());
+    f.rollout("01a0ec06-451a-7e61-ac51-bd98fab4ed83", "cli".into());
+    for guest in [false, true] {
+        assert_eq!(
+            evidence_after_lookup(&f, guest, missing_rows()),
+            CodexRestoreEvidence::Blocked
+        );
+    }
+}
+
+#[test]
+fn unresolved_rollout_or_io_failure_is_not_a_conflicting_conversation() {
+    let f = Fixture::new();
+    for guest in [false, true] {
+        assert_ne!(
+            evidence_after_lookup(&f, guest, missing_rows()),
+            CodexRestoreEvidence::Blocked
+        );
+    }
+    std::fs::write(f.home.path().join("sessions"), "unreadable directory").unwrap();
+    for guest in [false, true] {
+        assert_ne!(
+            evidence_after_lookup(&f, guest, missing_rows()),
+            CodexRestoreEvidence::Blocked
+        );
+    }
+}
 
 fn missing_rows() -> Result<SelectionProbe, ProbeFailure> {
     Err(ProbeFailure::Unavailable(
@@ -182,14 +244,13 @@ fn blocked_or_conflicting_process_selection_vetoes_even_a_valid_hook() {
         assert!(lookup
             .resolve_probe("pane", &f.store(), None, Ok(conflict), task)
             .is_err());
-        let invalid =
-            ProbeFailure::Rejected("WSL Codex diagnostic process identity mismatch".into());
+        let invalid = ProbeFailure::Conflict("WSL Codex diagnostic process identity mismatch");
         assert!(lookup
             .resolve_probe("pane", &f.store(), None, Err(invalid), task)
             .is_err());
-        assert!(lookup
-            .resolve_probe("pane", &f.store(), None, Ok(SelectionProbe::Blocked), task)
-            .unwrap()
-            .is_none());
+        assert!(matches!(
+            lookup.resolve_probe("pane", &f.store(), None, Ok(SelectionProbe::Blocked), task),
+            Err(ProbeFailure::Conflict(_))
+        ));
     }
 }

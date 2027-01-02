@@ -99,3 +99,42 @@ fn a_webview_cannot_provide_or_observe_live_title_vetoes() {
     let incoming: LocalSessionSnapshot = serde_json::from_value(value).unwrap();
     assert!(incoming.live_codex_titles.is_empty());
 }
+
+#[test]
+fn a_known_conversation_cannot_fall_back_to_a_saved_fresh_marker() {
+    let (_temp, store, mut snapshot) = fixture();
+    snapshot.workspaces[0].panes[0].content_views_mut()[0].extra =
+        serde_json::json!({"lastAgentFresh": "codex"});
+    snapshot.coverage[0].state = "fresh".into();
+    store.commit_session(&snapshot).unwrap();
+    snapshot.workspaces[0].panes[0].content_views_mut()[0].extra = serde_json::json!({});
+    snapshot.coverage[0].state = "unknown".into();
+    snapshot.coverage[0].session_id = Some(PREVIOUS.into());
+    let commit = store.commit_session(&snapshot).unwrap();
+    assert!(commit.needs_retry);
+    let saved = store.load_session().unwrap().unwrap();
+    let view = saved.workspaces[0].panes[0].content_views()[0].1;
+    assert!(view.extra["lastAgentFresh"].is_null());
+    assert!(view.extra["lastCodexSession"].is_null());
+}
+
+#[test]
+fn a_matching_title_alone_cannot_override_a_process_conflict() {
+    let (_temp, store, mut snapshot) = fixture();
+    snapshot.workspaces[0].panes[0].content_views_mut()[0].extra["lastCodexSession"] =
+        PREVIOUS.into();
+    snapshot.coverage[0].session_id = Some(PREVIOUS.into());
+    store.commit_session(&snapshot).unwrap();
+    // 프로세스가 다른 대화를 선택했지만 OSC는 아직 직전 ID인 상황.
+    snapshot
+        .live_codex_titles
+        .insert("native".into(), PREVIOUS[..29].into());
+    snapshot.coverage[0].state = "activeButUnidentified".into();
+    snapshot.coverage[0].provider = None;
+    snapshot.coverage[0].session_id = None;
+    let commit = store.commit_session(&snapshot).unwrap();
+    assert!(commit.needs_retry);
+    let saved = store.load_session().unwrap().unwrap();
+    let view = saved.workspaces[0].panes[0].content_views()[0].1;
+    assert!(view.extra["lastCodexSession"].is_null());
+}

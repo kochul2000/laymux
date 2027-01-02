@@ -245,8 +245,8 @@ fn parse_batch_output(
 
 fn require_identity(rows: ProcessRows, pid: u32) -> Result<ProcessRows, ProbeFailure> {
     if !rows.process_uuid.starts_with(&format!("pid:{pid}:")) {
-        return Err(ProbeFailure::Rejected(
-            "WSL Codex diagnostic process identity mismatch".into(),
+        return Err(ProbeFailure::Conflict(
+            "WSL Codex diagnostic process identity mismatch",
         ));
     }
     Ok(rows)

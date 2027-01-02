@@ -17,6 +17,9 @@ pub(in crate::commands::codex_session) enum ProbeFailure {
     Unavailable(String),
     #[error("{0}")]
     Rejected(String),
+    /// 확인된 전환·중복·모순은 미소비 요청과 이전 대화 복원도 거부한다.
+    #[error("{0}")]
+    Conflict(&'static str),
 }
 
 impl From<String> for ProbeFailure {

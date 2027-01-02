@@ -163,10 +163,13 @@ pub(super) fn preserve_unresolved(
         for (_, field) in SESSION_FIELDS {
             fields.remove(field);
         }
-        let fresh = fields
-            .remove(FRESH)
-            .filter(Value::is_string)
-            .or_else(|| previous?.get(FRESH).filter(|v| v.is_string()).cloned());
+        let fresh = fields.remove(FRESH).filter(Value::is_string).or_else(|| {
+            // 직전의 빈 세션으로 이미 확인했던 대화 기록을 덮지 않는다.
+            if pending.is_some_and(|entry| entry.session_id.is_some()) {
+                return None;
+            }
+            previous?.get(FRESH).filter(|v| v.is_string()).cloned()
+        });
         if let Some(fresh) = fresh {
             if fresh.as_str().is_some_and(compatible) {
                 fields.insert(FRESH.into(), fresh);

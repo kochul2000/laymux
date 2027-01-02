@@ -92,6 +92,7 @@ import {
   markSessionCheckpointMutation,
   markSessionDisplayMutation,
   saveBeforeClose,
+  setBlockPersist,
   cacheTerminalOutputs,
   getCheckpointRunPasses,
   _resetClosingDown,
@@ -2027,6 +2028,46 @@ describe("saveBeforeClose", () => {
     vi.mocked(getTerminalSessionAttributions).mockResolvedValue({});
   });
 
+  it("설정 복구가 끝나지 않으면 저장 없이 작업 정리를 승인하지 않는다", async () => {
+    setBlockPersist(true);
+    try {
+      await expect(saveBeforeClose()).rejects.toThrow(/blocked/);
+      expect(interruptTerminalsOnExit).not.toHaveBeenCalled();
+      expect(saveLocalSession).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledWith("finish_close_checkpoint", {
+        token: "close-proof",
+        committed: false,
+      });
+    } finally {
+      setBlockPersist(false);
+    }
+  });
+
+  it("저장 도중 철회된 대화는 종료 진행에도 부분 저장으로 남긴다", async () => {
+    const id = "terminal-switched";
+    const known = {
+      generation: 5,
+      state: "identified" as const,
+      provider: "codex" as const,
+      sessionId: "old",
+    };
+    vi.mocked(getTerminalSessionAttributions).mockResolvedValue({ [id]: known });
+    vi.mocked(saveLocalSession).mockImplementationOnce(async (settings) => ({
+      ...makeLocalCommit(settings, [
+        { terminalId: id, generation: 5, state: "activeButUnidentified" },
+      ]),
+      needsRetry: true,
+      unresolvedTerminalIds: [id],
+    }));
+    const actions: (string | undefined)[] = [];
+    await saveBeforeClose((progress) => {
+      actions.push(progress.detail?.action);
+    });
+    expect(actions.filter((action) => action === "partial")).toHaveLength(1);
+    expect(actions.at(-1)).toBe("complete");
+    expect(commitSessionReceipt).not.toHaveBeenCalled();
+  });
+
   it("종료는 상태창을 열지 않고 입력 차단 뒤 저장하고 마지막에 정리를 승인한다", async () => {
     await saveBeforeClose();
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
@@ -2277,6 +2318,49 @@ describe("saveBeforeClose", () => {
       ).toBe("latest-b");
       expect(commitSessionReceipt).not.toHaveBeenCalled();
       expect(interruptTerminalsOnExit).toHaveBeenCalledTimes(reason === "close" ? 1 : 0);
+    },
+  );
+
+  it("처음에는 프로세스만 확인되고 두 번째에 같은 제공자의 대화가 확인되면 저장한다", async () => {
+    const id = "terminal-starting";
+    const known = {
+      generation: 4,
+      provider: "claude" as const,
+      state: "identified" as const,
+      sessionId: "current",
+    };
+    vi.mocked(getTerminalSessionAttributions)
+      .mockResolvedValueOnce({
+        [id]: { generation: 4, provider: "claude", state: "activeButUnidentified" },
+      })
+      .mockResolvedValueOnce({ [id]: known });
+    await saveBeforeClose();
+    expect(vi.mocked(saveLocalSession).mock.calls[0][1]).toContainEqual({
+      terminalId: id,
+      ...known,
+    });
+  });
+
+  it.each(["fresh", "restorePending"] as const)(
+    "종료 중 %s에서 같은 대화의 기록이 확인되면 ID를 저장한다",
+    async (state) => {
+      const ws = useWorkspaceStore.getState();
+      const id = "terminal-" + ws.workspaces[0].panes[0].id;
+      ws.setPaneView(0, { type: "TerminalView", lastAgentFresh: "codex" });
+      const known = {
+        generation: 1,
+        provider: "codex" as const,
+        sessionId: "current",
+        state: "identified" as const,
+      };
+      vi.mocked(getTerminalSessionAttributions)
+        .mockResolvedValueOnce({ [id]: { ...known, state } })
+        .mockResolvedValueOnce({ [id]: known });
+      await saveBeforeClose();
+      const [settings, coverage] = vi.mocked(saveLocalSession).mock.calls[0];
+      expect(settings.workspaces[0].panes[0].view).toMatchObject({ lastCodexSession: "current" });
+      expect(settings.workspaces[0].panes[0].view).not.toHaveProperty("lastAgentFresh");
+      expect(coverage).toContainEqual({ ...known, terminalId: id });
     },
   );
 

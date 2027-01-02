@@ -1,4 +1,4 @@
-use super::{parse_rollout_identity_checked, CodexSessionStore, RolloutIdentity};
+use super::{parse_rollout_identity_checked, CodexSessionStore, ProbeFailure, RolloutIdentity};
 use std::path::PathBuf;
 
 impl CodexSessionStore {
@@ -7,14 +7,16 @@ impl CodexSessionStore {
     pub(in crate::commands::codex_session) fn session_for_live_title(
         &self,
         identity: &str,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, ProbeFailure> {
+        const COLLISION: ProbeFailure =
+            ProbeFailure::Conflict("Codex title has multiple rollout candidates");
         let paths = self.rollout_matches(identity)?;
         if paths.len() > 1 {
-            return Ok(None);
+            return Err(COLLISION);
         }
         // 네이티브 DB에는 파일명에 ID가 없는 롤아웃도 있다. 다른 ID 또는
         // 다른 경로가 같은 축약 제목에 대응하면 어떤 후보도 채택하지 않는다.
-        if let Some(state) = self.native_state()? {
+        let indexed = if let Some(state) = self.native_state()? {
             let indexed = (|| -> rusqlite::Result<_> {
                 let mut query = state
                     .prepare("SELECT id, rollout_path FROM threads WHERE id GLOB ?1 LIMIT 2")?;
@@ -28,33 +30,37 @@ impl CodexSessionStore {
             })()
             .map_err(|e| format!("failed to query Codex title: {e}"))?;
             if indexed.len() > 1 {
-                return Ok(None);
+                return Err(COLLISION);
             }
-            if let Some((id, path)) = indexed.first() {
-                if let Some(candidate) = paths.first() {
+            indexed.into_iter().next()
+        } else {
+            None
+        };
+        let (expected, path) = match (indexed, paths.into_iter().next()) {
+            (Some((id, path)), candidate) => {
+                if let Some(candidate) = candidate {
                     if candidate != path
                         && std::fs::canonicalize(candidate).map_err(|e| e.to_string())?
-                            != std::fs::canonicalize(path).map_err(|e| e.to_string())?
+                            != std::fs::canonicalize(&path).map_err(|e| e.to_string())?
                     {
-                        return Ok(None);
+                        return Err(COLLISION);
                     }
                 }
-                return Ok(match parse_rollout_identity_checked(path, None)? {
-                    RolloutIdentity::TopLevel(found)
-                        if found == *id && id.starts_with(identity) =>
-                    {
-                        Some(found)
-                    }
-                    _ => None,
-                });
+                (Some(id), path)
             }
-        }
-        let Some(path) = paths.first() else {
-            return Ok(None);
+            (None, Some(path)) => (None, path),
+            (None, None) => return Ok(None),
         };
-        match parse_rollout_identity_checked(path, None)? {
-            RolloutIdentity::TopLevel(id) if id.starts_with(identity) => Ok(Some(id)),
-            _ => Ok(None),
+        match parse_rollout_identity_checked(&path, None)? {
+            RolloutIdentity::TopLevel(id)
+                if id.starts_with(identity) && expected.as_ref().is_none_or(|db| *db == id) =>
+            {
+                Ok(Some(id))
+            }
+            RolloutIdentity::Rejected => Ok(None),
+            _ => Err(ProbeFailure::Conflict(
+                "Codex rollout header conflicts with the title or index",
+            )),
         }
     }
 }
