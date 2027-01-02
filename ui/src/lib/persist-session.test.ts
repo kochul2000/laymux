@@ -2403,6 +2403,33 @@ describe("saveBeforeClose", () => {
     },
   );
 
+  it.each(["handover", "identified"] as const)(
+    "첫 관측이 제공자 전환의 증거이면 새 대화가 확인돼도 어느 ID도 저장하지 않는다 (%s)",
+    async (first) => {
+      const ws = useWorkspaceStore.getState();
+      const id = "terminal-" + ws.workspaces[0].panes[0].id;
+      ws.setPaneView(0, { type: "TerminalView", lastClaudeSession: "previous" });
+      vi.mocked(getTerminalSessionAttributions)
+        .mockResolvedValueOnce({
+          [id]:
+            first === "handover"
+              ? { generation: 3, state: "activeButUnidentified" }
+              : { generation: 3, state: "identified", provider: "claude", sessionId: "previous" },
+        })
+        .mockResolvedValueOnce({
+          [id]: { generation: 3, state: "identified", provider: "codex", sessionId: "next" },
+        });
+      await saveBeforeClose();
+      const [snapshot, coverage] = vi.mocked(saveLocalSession).mock.calls[0];
+      expect(snapshot.workspaces[0].panes[0].view).toEqual({ type: "TerminalView" });
+      expect(coverage.find((entry) => entry.terminalId === id)).toEqual({
+        terminalId: id,
+        generation: 3,
+        state: "activeButUnidentified",
+      });
+    },
+  );
+
   it("종료 시 관측 사이에 바뀐 새 대화는 보류하고 다른 pane의 확정값을 저장한다", async () => {
     const ws = useWorkspaceStore.getState();
     ws.setPaneView(0, { type: "TerminalView", lastCodexSession: "previous" });
