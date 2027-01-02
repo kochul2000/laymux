@@ -11,11 +11,11 @@ use serde::Serialize;
 
 use crate::app_log::Scrubber;
 use crate::constants::{
-    APP_LOG, APP_PREVIOUS_LOG, BUILD_KIND, CHECKPOINT_LOG, CHECKPOINT_PREVIOUS_LOG,
-    DIAGNOSTICS_EXPORT_APP, DIAGNOSTICS_EXPORT_DIR, DIAGNOSTICS_EXPORT_FILE_MAX_BYTES,
-    DIAGNOSTICS_EXPORT_KEEP, DIAGNOSTICS_EXPORT_PARTIAL_MAX_AGE, DIAGNOSTICS_EXPORT_PREFIX,
-    EXIT_LOG, EXIT_PREVIOUS_LOG, LIFECYCLE_LOG, LIFECYCLE_PREVIOUS_LOG, PTY_DAEMON_LOG_FILE,
-    WEBVIEW_RECOVERY_HISTORY_FILE,
+    APP_LOG, APP_PREVIOUS_LOG, BUILD_KIND, CHECKPOINT_LOG, CHECKPOINT_PREVIOUS_LOG, CRASH_LOG,
+    CRASH_PREVIOUS_LOG, DIAGNOSTICS_EXPORT_APP, DIAGNOSTICS_EXPORT_DIR,
+    DIAGNOSTICS_EXPORT_FILE_MAX_BYTES, DIAGNOSTICS_EXPORT_KEEP, DIAGNOSTICS_EXPORT_PARTIAL_MAX_AGE,
+    DIAGNOSTICS_EXPORT_PREFIX, EXIT_LOG, EXIT_PREVIOUS_LOG, LIFECYCLE_LOG, LIFECYCLE_PREVIOUS_LOG,
+    PTY_DAEMON_LOG_FILE, PTY_DAEMON_PREVIOUS_LOG_FILE, WEBVIEW_RECOVERY_HISTORY_FILE,
 };
 use crate::error::AppError;
 use crate::lock_ext::MutexExt;
@@ -83,15 +83,18 @@ impl Sources {
             }
         }
         if let Some(config_dir) = config_dir {
-            let name = crate::crash_reporter::CRASH_LOG_FILENAME;
-            add(name.to_owned(), config_dir.join(name), Kind::Text);
+            for name in [CRASH_LOG, CRASH_PREVIOUS_LOG] {
+                add(name.to_owned(), config_dir.join(name), Kind::Text);
+            }
         }
         for (generation, path) in daemon_logs {
-            add(
-                format!("daemon/{generation}/{PTY_DAEMON_LOG_FILE}"),
-                path,
-                Kind::Text,
-            );
+            for name in [PTY_DAEMON_LOG_FILE, PTY_DAEMON_PREVIOUS_LOG_FILE] {
+                add(
+                    format!("daemon/{generation}/{name}"),
+                    path.with_file_name(name),
+                    Kind::Text,
+                );
+            }
         }
         Self(sources)
     }

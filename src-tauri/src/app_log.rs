@@ -43,12 +43,12 @@ struct Shared {
 impl Shared {
     fn record(&self, event: &Event<'_>) {
         let site = Site::of(event);
-        let burst = site.burst();
+        let budget = site.budget();
         let now_ms = epoch_millis();
         let mut ended = Vec::new();
         // 잠금 실패가 기록을 막지는 않는다.
         let admitted = self.limiter.lock_or_err().map_or(true, |mut limiter| {
-            limiter.admit(&site, burst, Instant::now(), now_ms, &mut ended)
+            limiter.admit(&site, budget, Instant::now(), now_ms, &mut ended)
         });
         for skipped in ended {
             self.queue.push(Entry::skipped(skipped, now_ms));

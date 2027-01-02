@@ -87,7 +87,9 @@ fn the_bundle_holds_the_diagnostic_files_that_exist_and_nothing_else() {
     );
     install.write("config/cache/render-incidents.json", "{\"incidents\":[]}");
     install.write("config/crash.log", "panicked at src/lib.rs\n");
+    install.write("config/crash.previous.log", "panicked earlier\n");
     install.write("daemon/g7-abc/daemon.log", "INFO PTY daemon ready\n");
+    install.write("daemon/g7-abc/daemon.previous.log", "INFO earlier\n");
     // 사용자 구성과 세션, 터미널 출력은 후보가 아니다.
     install.write("state/state.db", "sqlite");
     install.write("config/settings.json", "{\"profiles\":[]}");
@@ -102,14 +104,16 @@ fn the_bundle_holds_the_diagnostic_files_that_exist_and_nothing_else() {
             .out_dir()
             .join("laymux-diagnostics-20261225-000000.zip")
     );
-    assert_eq!(exported.files, 6);
+    assert_eq!(exported.files, 8);
     let entries = entries(Path::new(&exported.path));
     assert_eq!(
         entries.keys().map(String::as_str).collect::<Vec<_>>(),
         [
             "app.jsonl",
             "crash.log",
+            "crash.previous.log",
             "daemon/g7-abc/daemon.log",
+            "daemon/g7-abc/daemon.previous.log",
             "exit.jsonl",
             "lifecycle.jsonl",
             "render-incidents.json",
@@ -124,7 +128,7 @@ fn the_bundle_holds_the_diagnostic_files_that_exist_and_nothing_else() {
     assert_eq!(summary["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(summary["exportedAtMs"], NOW_MS);
     assert_eq!(summary["os"], std::env::consts::OS);
-    assert_eq!(summary["files"].as_array().expect("files").len(), 6);
+    assert_eq!(summary["files"].as_array().expect("files").len(), 8);
     assert_eq!(summary["files"][0]["name"], "app.jsonl");
     assert_eq!(summary["files"][0]["bytes"], 26);
     assert_eq!(summary["files"][0]["truncated"], false);

@@ -6,11 +6,12 @@ use serde::Serialize;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Metadata};
 
-use super::limiter::Skipped;
+use super::limiter::{Budget, Skipped};
 use super::{FRONTEND, LIFECYCLE};
 use crate::constants::{
-    APP_LOG_CALLSITE_BURST, APP_LOG_FIELD_MAX_CHARS, APP_LOG_MAX_FIELDS, APP_LOG_MESSAGE_MAX_CHARS,
-    APP_LOG_OWN_TARGET_PREFIX, FRONTEND_LIFECYCLE_PER_MINUTE, FRONTEND_LOG_PER_MINUTE,
+    APP_LOG_CALLSITE_BURST, APP_LOG_CALLSITE_SUSTAINED, APP_LOG_FIELD_MAX_CHARS,
+    APP_LOG_MAX_FIELDS, APP_LOG_MESSAGE_MAX_CHARS, APP_LOG_OWN_TARGET_PREFIX,
+    FRONTEND_LIFECYCLE_PER_MINUTE, FRONTEND_LOG_PER_MINUTE, FRONTEND_LOG_SUSTAINED,
 };
 
 /// 기록 체계가 스스로 남기는 줄의 대상.
@@ -157,15 +158,15 @@ impl Site {
         }
     }
 
-    /// 이 지점이 한 구간에 남길 수 있는 줄 수.
-    pub(super) fn burst(&self) -> u32 {
-        if self.target != FRONTEND {
-            APP_LOG_CALLSITE_BURST
-        } else if self.lifecycle {
-            FRONTEND_LIFECYCLE_PER_MINUTE
-        } else {
-            FRONTEND_LOG_PER_MINUTE
-        }
+    /// 이 지점이 남길 수 있는 줄 수. 수명 주기 단계는 오래 이어져도 줄이지 않는다.
+    pub(super) fn budget(&self) -> Budget {
+        let (burst, sustained) = match (self.target == FRONTEND, self.lifecycle) {
+            (true, true) => (FRONTEND_LIFECYCLE_PER_MINUTE, None),
+            (true, false) => (FRONTEND_LOG_PER_MINUTE, Some(FRONTEND_LOG_SUSTAINED)),
+            (false, _) if self.target == LIFECYCLE => (APP_LOG_CALLSITE_BURST, None),
+            (false, _) => (APP_LOG_CALLSITE_BURST, Some(APP_LOG_CALLSITE_SUSTAINED)),
+        };
+        Budget { burst, sustained }
     }
 }
 

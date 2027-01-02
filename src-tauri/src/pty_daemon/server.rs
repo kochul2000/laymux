@@ -18,7 +18,7 @@ use portable_pty::{native_pty_system, PtySize};
 
 use super::handshake::authenticate;
 use super::idle::{idle_monitor, unattended_monitor};
-use super::refusals::Refusals;
+use super::refusals::{HighWater, Refusals};
 use super::screen::ScreenModel;
 use super::session::{AttachOptions, ClientLink, ConnWriter, Session};
 use super::transport::{self, Listener, Stream};
@@ -109,6 +109,7 @@ impl DaemonServer {
             thread::spawn(move || idle_monitor(server, endpoint, idle_exit));
         }
         let mut refusals = Refusals::default();
+        let mut high_water = HighWater::default();
         loop {
             let accepted = listener.accept();
             let stream = match accepted {
@@ -141,7 +142,16 @@ impl DaemonServer {
                         "PTY daemon refused connections at its limit earlier"
                     );
                 }
-                self.connections.fetch_add(1, Ordering::AcqRel);
+                let open = self.connections.fetch_add(1, Ordering::AcqRel) + 1;
+                if high_water.reached(open).is_some() {
+                    tracing::warn!(
+                        open,
+                        limit = PTY_DAEMON_MAX_CONNECTIONS,
+                        sessions = self.session_count(),
+                        presence = self.presence_connections.load(Ordering::Acquire),
+                        "PTY daemon has more open connections than before"
+                    );
+                }
                 // Allocated under the admission lock so the idle monitor can
                 // also see connections that came and went between its polls.
                 self.next_connection_id.fetch_add(1, Ordering::AcqRel)
