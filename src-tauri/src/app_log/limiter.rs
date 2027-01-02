@@ -16,6 +16,21 @@ pub(super) struct Budget {
     pub(super) sustained: Option<u32>,
 }
 
+/// 사건을 세는 자리. 프론트의 기록은 모두 한 지점을 지나므로 짧은 구간은 함께, 긴 구간은
+/// 문구마다 센다. 그러지 않으면 되풀이되는 문구 하나가 한 시간 동안 다른 오류를 막는다.
+pub(super) struct Place<'a, K> {
+    pub(super) burst: &'a K,
+    pub(super) sustained: &'a K,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Admission {
+    Recorded,
+    /// 남기지만 긴 구간의 한도를 다 썼다. 그 구간이 끝날 때까지 이 지점은 조용해진다.
+    LastOfWindow,
+    Skipped,
+}
+
 pub(super) struct Limiter<K> {
     burst: Tier<K>,
     sustained: Tier<K>,
@@ -94,21 +109,18 @@ impl<K: Hash + Eq + Clone> Tier<K> {
         }
     }
 
-    /// 한도를 다 썼으면 건너뛴 수에 더하고 참을 돌려준다.
-    fn skip_if_spent(&mut self, site: &K, limit: u32) -> bool {
-        match self.windows.get_mut(site) {
-            Some(window) if window.recorded >= limit => {
-                window.skipped = window.skipped.saturating_add(1);
-                true
-            }
-            _ => false,
-        }
+    /// 한도를 다 쓴 구간.
+    fn spent(&mut self, site: &K, limit: u32) -> Option<&mut Window> {
+        self.windows
+            .get_mut(site)
+            .filter(|window| window.recorded >= limit)
     }
 
-    fn count(&mut self, site: &K, now: Instant, now_ms: u64) {
+    /// 이 구간에 남긴 줄 수를 돌려준다.
+    fn count(&mut self, site: &K, now: Instant, now_ms: u64) -> u32 {
         if let Some(window) = self.windows.get_mut(site) {
             window.recorded = window.recorded.saturating_add(1);
-            return;
+            return window.recorded;
         }
         let window = Window {
             started: now,
@@ -117,6 +129,7 @@ impl<K: Hash + Eq + Clone> Tier<K> {
             skipped: 0,
         };
         self.windows.insert(site.clone(), window);
+        1
     }
 
     fn drain(&mut self) -> impl Iterator<Item = Skipped<K>> + '_ {
@@ -138,28 +151,33 @@ impl<K: Hash + Eq + Clone> Limiter<K> {
     ///
     /// 건너뛴 사건은 두 구간 가운데 하나에서만 센다. 긴 구간의 한도를 다 쓴 지점은 짧은
     /// 구간마다 건너뛴 수를 알리지 않는다. 그 줄도 파일을 채운다.
+    ///
+    /// `weight`는 건너뛸 때만 부르며 이 사건이 대신하는 발생 수다.
     pub(super) fn admit(
         &mut self,
-        site: &K,
+        place: Place<'_, K>,
         budget: Budget,
-        now: Instant,
-        now_ms: u64,
+        (now, now_ms): (Instant, u64),
+        weight: impl FnOnce() -> u32,
         ended: &mut Vec<Skipped<K>>,
-    ) -> bool {
-        self.burst.close_finished(site, now, ended);
-        self.sustained.close_finished(site, now, ended);
-        if budget
-            .sustained
-            .is_some_and(|limit| self.sustained.skip_if_spent(site, limit))
-            || self.burst.skip_if_spent(site, budget.burst)
-        {
-            return false;
+    ) -> Admission {
+        self.burst.close_finished(place.burst, now, ended);
+        self.sustained.close_finished(place.sustained, now, ended);
+        let spent = match budget.sustained {
+            Some(limit) => self.sustained.spent(place.sustained, limit),
+            None => None,
+        };
+        if let Some(window) = spent.or_else(|| self.burst.spent(place.burst, budget.burst)) {
+            window.skipped = window.skipped.saturating_add(weight());
+            return Admission::Skipped;
         }
-        self.burst.count(site, now, now_ms);
-        if budget.sustained.is_some() {
-            self.sustained.count(site, now, now_ms);
+        self.burst.count(place.burst, now, now_ms);
+        match budget.sustained {
+            Some(limit) if self.sustained.count(place.sustained, now, now_ms) >= limit => {
+                Admission::LastOfWindow
+            }
+            _ => Admission::Recorded,
         }
-        true
     }
 
     /// 아직 알리지 않은 수를 모두 꺼낸다. 다음 사건을 기다릴 수 없을 때 부른다.

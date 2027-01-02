@@ -54,7 +54,8 @@ fn write_line(path: &Path, previous: &str, line: &[u8], limit: u64) -> Result<()
     let restart = full && !rotate(path, &path.with_file_name(previous));
     let mut options = OpenOptions::new();
     if restart {
-        options.write(true).truncate(true);
+        // 다른 기록자가 방금 옮겨 갔으면 파일이 없다.
+        options.create(true).write(true).truncate(true);
     } else {
         options.create(true).append(true);
     }

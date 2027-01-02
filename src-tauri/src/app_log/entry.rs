@@ -1,6 +1,7 @@
 //! 파일의 한 줄과, 사건에서 그 줄을 읽어 내는 방법.
 use std::collections::BTreeMap;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::Serialize;
 use tracing::field::{Field, Visit};
@@ -11,7 +12,7 @@ use super::{FRONTEND, LIFECYCLE};
 use crate::constants::{
     APP_LOG_CALLSITE_BURST, APP_LOG_CALLSITE_SUSTAINED, APP_LOG_FIELD_MAX_CHARS,
     APP_LOG_MAX_FIELDS, APP_LOG_MESSAGE_MAX_CHARS, APP_LOG_OWN_TARGET_PREFIX,
-    FRONTEND_LIFECYCLE_PER_MINUTE, FRONTEND_LOG_PER_MINUTE, FRONTEND_LOG_SUSTAINED,
+    FRONTEND_LIFECYCLE_PER_MINUTE, FRONTEND_LOG_PER_MINUTE,
 };
 
 /// 기록 체계가 스스로 남기는 줄의 대상.
@@ -26,6 +27,9 @@ const MESSAGE_FIELD: &str = "message";
 /// 프론트의 전달 지점이 기록에 붙여 보내는 필드. 다른 대상에서는 평범한 필드다.
 const SUPPRESSED_FIELD: &str = "suppressed";
 const LIFECYCLE_FIELD: &str = "lifecycle";
+/// 한 시간 한도를 다 쓴 마지막 줄에 붙인다. 없으면 조용해진 것과 멈춘 것을 가르지 못한다.
+const HOURLY_LIMIT_FIELD: &str = "hourly_limit";
+const HOURLY_LIMIT_REACHED: &str = "reached";
 
 /// 파일의 한 줄.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -71,6 +75,13 @@ impl Entry {
         }
     }
 
+    /// 이 줄을 끝으로 그 지점은 한 시간 구간이 끝날 때까지 남지 않는다.
+    pub(super) fn last_of_window(mut self) -> Self {
+        self.fields
+            .insert(HOURLY_LIMIT_FIELD.into(), HOURLY_LIMIT_REACHED.into());
+        self
+    }
+
     /// 큐가 가득 차 버린 기록을 대신하는 줄.
     pub(super) fn dropped(count: u64, at_ms: u64) -> Self {
         Self::counted(OWN_TARGET.into(), None, DROPPED, count, at_ms, true)
@@ -87,6 +98,7 @@ impl Entry {
             target,
             src,
             lifecycle,
+            topic: _,
         } = skipped.site;
         let lifecycle = lifecycle || target == LIFECYCLE;
         let count = u64::from(skipped.count);
@@ -126,6 +138,8 @@ pub(super) struct Site {
     pub(super) src: Option<String>,
     /// 프론트가 보낸 수명 주기 단계. 콘솔 기록이 한도를 다 써도 남는다.
     pub(super) lifecycle: bool,
+    /// 프론트 콘솔 기록의 문구. 긴 구간만 문구마다 센다.
+    pub(super) topic: Option<u64>,
 }
 
 impl Site {
@@ -154,15 +168,33 @@ impl Site {
         Self {
             target,
             src,
-            lifecycle: step.0,
+            lifecycle: step.lifecycle,
+            topic: step.topic.filter(|_| !step.lifecycle),
         }
+    }
+
+    /// 문구를 가리지 않은 지점. 짧은 구간은 이것으로 센다.
+    pub(super) fn whole(&self) -> Self {
+        Self {
+            topic: None,
+            ..self.clone()
+        }
+    }
+
+    /// 건너뛸 사건이 대신하는 발생 수. 앱의 기록은 앞서 싣지 못한 수를 함께 나른다.
+    pub(super) fn weight(&self, event: &Event<'_>) -> u32 {
+        let mut carried = Carried(0);
+        if self.target == FRONTEND || self.target.starts_with(APP_LOG_OWN_TARGET_PREFIX) {
+            event.record(&mut carried);
+        }
+        carried.0.saturating_add(1)
     }
 
     /// 이 지점이 남길 수 있는 줄 수. 수명 주기 단계는 오래 이어져도 줄이지 않는다.
     pub(super) fn budget(&self) -> Budget {
         let (burst, sustained) = match (self.target == FRONTEND, self.lifecycle) {
             (true, true) => (FRONTEND_LIFECYCLE_PER_MINUTE, None),
-            (true, false) => (FRONTEND_LOG_PER_MINUTE, Some(FRONTEND_LOG_SUSTAINED)),
+            (true, false) => (FRONTEND_LOG_PER_MINUTE, Some(APP_LOG_CALLSITE_SUSTAINED)),
             (false, _) if self.target == LIFECYCLE => (APP_LOG_CALLSITE_BURST, None),
             (false, _) => (APP_LOG_CALLSITE_BURST, Some(APP_LOG_CALLSITE_SUSTAINED)),
         };
@@ -170,14 +202,44 @@ impl Site {
     }
 }
 
-/// 프론트가 보낸 기록이 수명 주기 단계인지. 문구는 여기서 만들지 않는다.
+/// 프론트가 보낸 기록이 수명 주기 단계인지와 어느 문구인지.
 #[derive(Default)]
-struct FrontendStep(bool);
+struct FrontendStep {
+    lifecycle: bool,
+    topic: Option<u64>,
+}
 
 impl Visit for FrontendStep {
     fn record_bool(&mut self, field: &Field, value: bool) {
         if field.name() == LIFECYCLE_FIELD {
-            self.0 = value;
+            self.lifecycle = value;
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if field.name() == MESSAGE_FIELD && self.topic.is_none() {
+            self.topic = Some(topic_of(&format!("{value:?}")));
+        }
+    }
+}
+
+/// 숫자가 든 토막(횟수, 식별자)만 다른 문구는 같은 문구다.
+fn topic_of(message: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    message
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty() && !word.contains(|c: char| c.is_ascii_digit()))
+        .for_each(|word| word.hash(&mut hasher));
+    hasher.finish()
+}
+
+/// 기록이 싣고 온 `suppressed`. 건너뛰는 기록과 함께 사라지면 안 된다.
+struct Carried(u32);
+
+impl Visit for Carried {
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if field.name() == SUPPRESSED_FIELD {
+            self.0 = u32::try_from(value).unwrap_or(u32::MAX);
         }
     }
 

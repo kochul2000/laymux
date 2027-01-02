@@ -12,6 +12,7 @@
 
 use std::panic::{self, PanicHookInfo};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -164,6 +165,12 @@ fn append_log(dir: &Path, report: &CrashReport) -> Result<(), AppError> {
         report.thread,
         report.to_plain_text()
     );
+    // 동시에 난 패닉이 교체 시점에 겹치면 서로의 기록을 덮는다. 오염된 잠금도 그대로 쓴다.
+    // 여기서 포기하면 패닉 기록이 사라진다.
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _guard = WRITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::diagnostic_log::append_text(
         &dir.join(CRASH_LOG_FILENAME),
         CRASH_PREVIOUS_LOG,
@@ -343,6 +350,35 @@ mod tests {
         let (log, previous) = (read(CRASH_LOG_FILENAME), read(CRASH_PREVIOUS_LOG));
         assert!(log.contains("third panic") && !log.contains("second panic"));
         assert!(previous.contains("first panic") && previous.contains("second panic"));
+    }
+
+    #[test]
+    fn panics_at_the_same_time_all_stay_in_the_log() {
+        let dir = tempdir().unwrap();
+        let mut filler = sample_report();
+        filler.backtrace = "f".repeat(CRASH_LOG_MAX_BYTES as usize - 2_000);
+        append_log(dir.path(), &filler).unwrap();
+
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let (start, dir) = (&start, dir.path());
+                scope.spawn(move || {
+                    let mut report = sample_report();
+                    report.message = format!("panic number {index}");
+                    report.backtrace = "b".repeat(4_000);
+                    start.wait();
+                    append_log(dir, &report).unwrap();
+                });
+            }
+        });
+
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let all = read(CRASH_LOG_FILENAME) + &read(CRASH_PREVIOUS_LOG);
+        for index in 0..8 {
+            assert!(all.contains(&format!("panic number {index}")), "{index}");
+        }
+        assert!(all.contains(&filler.backtrace));
     }
 
     #[test]

@@ -466,8 +466,6 @@ pub const FRONTEND_LOG_MESSAGE_MAX_CHARS: usize = 1_000;
 pub const FRONTEND_LOG_STACK_MAX_CHARS: usize = 2_000;
 /// 프론트의 기록 전체가 한 구간에 남길 수 있는 줄 수.
 pub const FRONTEND_LOG_PER_MINUTE: u32 = 120;
-/// 프론트의 콘솔 기록 전체가 긴 구간에 남길 수 있는 줄 수. 여러 호출 지점이 나눠 쓴다.
-pub const FRONTEND_LOG_SUSTAINED: u32 = 600;
 /// 프론트가 보낸 수명 주기 단계가 한 구간에 남길 수 있는 줄 수. 콘솔 기록과 따로 센다.
 pub const FRONTEND_LIFECYCLE_PER_MINUTE: u32 = 60;
 /// 프론트가 잡은 시각보다 이만큼 늦게 닿은 기록에 늦은 시간을 싣는다. IPC가 막혀 있던 시간이다.
