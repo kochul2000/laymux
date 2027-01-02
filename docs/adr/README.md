@@ -439,7 +439,7 @@ ADR 이 필요한 대표 기준:
 | [0413](0413-terminal-input-echo-latency-record.md) | 사람 입력 뒤 첫 출력이 그려지기까지의 지연을 구간별로 재고, 앱의 몫이 기준을 넘으면 진단 기록에 남긴다 | Accepted |
 | [0414](0414-unexecuted-pane-actions-and-eviction-record.md) | 실행되지 못한 pane 동작과 그 원인이 되는 터미널 회수를 진단 기록에 남긴다 | Accepted |
 | [0415](0415-ipc-fallback-binary-output-and-failure-record.md) | 터미널 출력은 Tauri IPC의 폴백 표현(숫자 배열)도 받고, 폴백을 부른 실패를 명령 단위로 기록한다 (0347·0412 확장) | Accepted |
-| [0416](0416-hook-session-rebinding.md) | 실행 중 대화 ID를 저장하고 종료 시 터미널 입력을 사용하지 않는다 | Proposed |
+| [0416](0416-hook-session-rebinding.md) | 실행 중 대화 ID를 저장하고 종료 시 터미널 입력을 사용하지 않는다 | Accepted |
 
 > **번호 계보:** PR #668이 ADR-0093을 `main`의 `d8e43df`로 병합했으며, 이 브랜치는 그 최신 `main`에 rebase해 ADR-0093/0094/0095의 번호 연속성과 충돌 부재를 다시 확인했다. ADR-0094는 미게시 로컬 `fix/659` 브랜치의 Proposed ADR-0094가 기록한 관측된 ACK 결정을 흡수·대체하며, ADR-0095는 미게시 로컬 `fix/661-output-ingress-bound` HEAD `7c47ac4`의 Proposed ADR-0093이 기록한 bounded envelope 결정을 흡수·대체한다. 두 donor 문서는 게시·병합·cherry-pick하지 않고 이 브랜치의 0094/0095만 각 결정의 단일 정본으로 사용한다.
 

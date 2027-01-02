@@ -1,8 +1,8 @@
 # 0416. 실행 중 확인한 대화를 저장하고 종료 시 터미널 입력을 사용하지 않는다
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2027-01-01
-- Source: 사용자 종료 실패 보고와 훅 기반 복원 요청, [세션 영속](../architecture/data-flow.md#135), [ADR-0296](0296-committed-checkpoint-reuse-on-finalization.md)
+- Source: 사용자 종료 실패 보고와 훅 기반 복원 요청, [세션 영속](../architecture/data-flow.md#135-체크포인트-조정과-파괴-전-barrier), [ADR-0296](0296-committed-checkpoint-reuse-on-finalization.md)
 - 관계: ADR-0278·0390의 화면 확인 절차를 폐기한다. ADR-0295·0366·0396·0400의 대화 증거, 종료 승인 및 진행 표시 결정을 일부 대체한다.
 
 ## Context
