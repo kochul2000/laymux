@@ -3,13 +3,13 @@ use std::time::{Duration, Instant};
 
 use tracing_subscriber::layer::{Layer, SubscriberExt};
 
-use super::entry::source_file;
-use super::limiter::{Limiter, Skipped};
+use super::entry::{source_file, Site};
+use super::limiter::{Admission, Budget, Limiter, Place, Skipped};
 use super::writer::{Message, Queue};
-use super::{clip, policy, subscriber, AppLogLayer, Captured, Entry, LIFECYCLE};
+use super::{clip, policy, subscriber, AppLogLayer, Captured, Entry, FRONTEND, LIFECYCLE};
 use crate::constants::{
-    APP_LOG_CALLSITE_BURST, APP_LOG_CALLSITE_WINDOW, APP_LOG_FIELD_MAX_CHARS, APP_LOG_MAX_FIELDS,
-    APP_LOG_MESSAGE_MAX_CHARS,
+    APP_LOG_CALLSITE_BURST, APP_LOG_CALLSITE_SUSTAINED_WINDOW, APP_LOG_CALLSITE_WINDOW,
+    APP_LOG_FIELD_MAX_CHARS, APP_LOG_MAX_FIELDS, APP_LOG_MESSAGE_MAX_CHARS,
 };
 
 mod frontend;
@@ -196,24 +196,76 @@ fn long_text_and_extra_fields_are_cut() {
     assert_eq!(clip("짧다!".into(), 2), "짧다…");
 }
 
+/// 한 지점의 사건 하나. 남겼는지를 돌려준다.
+fn admit(
+    limiter: &mut Limiter<&'static str>,
+    site: &'static str,
+    budget: Budget,
+    now: Instant,
+    now_ms: u64,
+    ended: &mut Vec<Skipped<&'static str>>,
+) -> bool {
+    let place = Place {
+        burst: &site,
+        sustained: &site,
+    };
+    limiter.admit(place, budget, (now, now_ms), || 1, ended) != Admission::Skipped
+}
+
+/// 긴 구간의 한도가 없는 지점.
+fn burst(burst: u32) -> Budget {
+    Budget {
+        burst,
+        sustained: None,
+    }
+}
+
 #[test]
 fn a_site_that_keeps_firing_leaves_a_burst_and_then_the_count_it_skipped() {
     let started = Instant::now();
     let mut limiter = Limiter::new();
     let mut ended = Vec::new();
     for _ in 0..3 {
-        assert!(limiter.admit(&"noisy", 3, started, 1_000, &mut ended));
+        assert!(admit(
+            &mut limiter,
+            "noisy",
+            burst(3),
+            started,
+            1_000,
+            &mut ended
+        ));
     }
     for _ in 0..7 {
         let later = started + Duration::from_secs(1);
-        assert!(!limiter.admit(&"noisy", 3, later, 2_000, &mut ended));
+        assert!(!admit(
+            &mut limiter,
+            "noisy",
+            burst(3),
+            later,
+            2_000,
+            &mut ended
+        ));
     }
     // 다른 지점은 영향을 받지 않는다.
-    assert!(limiter.admit(&"quiet", 3, started, 1_000, &mut ended));
+    assert!(admit(
+        &mut limiter,
+        "quiet",
+        burst(3),
+        started,
+        1_000,
+        &mut ended
+    ));
     assert!(ended.is_empty());
 
     let next = started + APP_LOG_CALLSITE_WINDOW;
-    assert!(limiter.admit(&"noisy", 3, next, 61_000, &mut ended));
+    assert!(admit(
+        &mut limiter,
+        "noisy",
+        burst(3),
+        next,
+        61_000,
+        &mut ended
+    ));
     let skipped = Skipped {
         site: "noisy",
         count: 7,
@@ -229,13 +281,34 @@ fn a_site_that_went_quiet_is_reported_when_any_other_site_records() {
     let started = Instant::now();
     let mut limiter = Limiter::new();
     let mut ended = Vec::new();
-    assert!(limiter.admit(&"noisy", 1, started, 1_000, &mut ended));
+    assert!(admit(
+        &mut limiter,
+        "noisy",
+        burst(1),
+        started,
+        1_000,
+        &mut ended
+    ));
     for _ in 0..4 {
-        assert!(!limiter.admit(&"noisy", 1, started, 1_000, &mut ended));
+        assert!(!admit(
+            &mut limiter,
+            "noisy",
+            burst(1),
+            started,
+            1_000,
+            &mut ended
+        ));
     }
 
     let later = started + APP_LOG_CALLSITE_WINDOW;
-    assert!(limiter.admit(&"other", 1, later, 61_000, &mut ended));
+    assert!(admit(
+        &mut limiter,
+        "other",
+        burst(1),
+        later,
+        61_000,
+        &mut ended
+    ));
 
     assert_eq!(ended.len(), 1);
     assert_eq!((ended[0].site, ended[0].count), ("noisy", 4));
@@ -247,14 +320,42 @@ fn a_site_reports_its_own_finished_window_between_sweeps() {
     let at = |seconds: u64| started + Duration::from_secs(seconds);
     let mut limiter = Limiter::new();
     let mut ended = Vec::new();
-    assert!(limiter.admit(&"first", 1, at(0), 0, &mut ended));
-    assert!(limiter.admit(&"late", 1, at(30), 30_000, &mut ended));
-    assert!(!limiter.admit(&"late", 1, at(31), 31_000, &mut ended));
+    assert!(admit(&mut limiter, "first", burst(1), at(0), 0, &mut ended));
+    assert!(admit(
+        &mut limiter,
+        "late",
+        burst(1),
+        at(30),
+        30_000,
+        &mut ended
+    ));
+    assert!(!admit(
+        &mut limiter,
+        "late",
+        burst(1),
+        at(31),
+        31_000,
+        &mut ended
+    ));
     // 거두는 때가 와도 아직 열린 구간은 남는다.
-    assert!(limiter.admit(&"first", 1, at(60), 60_000, &mut ended));
+    assert!(admit(
+        &mut limiter,
+        "first",
+        burst(1),
+        at(60),
+        60_000,
+        &mut ended
+    ));
     assert!(ended.is_empty());
 
-    assert!(limiter.admit(&"late", 1, at(90), 90_000, &mut ended));
+    assert!(admit(
+        &mut limiter,
+        "late",
+        burst(1),
+        at(90),
+        90_000,
+        &mut ended
+    ));
 
     assert_eq!(ended.len(), 1);
     assert_eq!(
@@ -263,14 +364,144 @@ fn a_site_reports_its_own_finished_window_between_sweeps() {
     );
 }
 
+/// 매초 실패하는 조회가 몇 시간 이어져도 파일을 채우지 않는다 (#1413).
+#[test]
+fn a_site_that_fires_for_hours_leaves_few_lines_and_every_skipped_count() {
+    let started = Instant::now();
+    let mut limiter = Limiter::new();
+    let mut ended = Vec::new();
+    let budget = Budget {
+        burst: 20,
+        sustained: Some(60),
+    };
+    let seconds = 5 * 60 * 60;
+
+    let recorded = (0..seconds)
+        .filter(|second| {
+            let now = started + Duration::from_secs(*second);
+            admit(
+                &mut limiter,
+                "noisy",
+                budget,
+                now,
+                second * 1_000,
+                &mut ended,
+            )
+        })
+        .count();
+    let reported = ended.len();
+    ended.extend(limiter.drain());
+
+    assert_eq!(recorded, 5 * 60);
+    // 한 시간에 짧은 구간 셋과 긴 구간 하나가 건너뛴 수를 알린다.
+    assert!(reported <= 5 * 4, "{reported} lines");
+    let skipped: u64 = ended.iter().map(|skipped| u64::from(skipped.count)).sum();
+    assert_eq!(recorded as u64 + skipped, seconds);
+}
+
+#[test]
+fn a_spent_hour_of_one_site_does_not_touch_another() {
+    let started = Instant::now();
+    let mut limiter = Limiter::new();
+    let mut ended = Vec::new();
+    let budget = Budget {
+        burst: 5,
+        sustained: Some(2),
+    };
+    for admitted in [true, true, false] {
+        assert_eq!(
+            admit(&mut limiter, "noisy", budget, started, 0, &mut ended),
+            admitted
+        );
+    }
+    assert!(admit(&mut limiter, "quiet", budget, started, 0, &mut ended));
+
+    // 조용해진 지점의 긴 구간도 다른 지점이 기록할 때 거둔다.
+    let later = started + APP_LOG_CALLSITE_SUSTAINED_WINDOW;
+    assert!(admit(&mut limiter, "quiet", budget, later, 9, &mut ended));
+    assert_eq!(
+        ended,
+        [Skipped {
+            site: "noisy",
+            count: 1,
+            since_ms: 0
+        }]
+    );
+}
+
+#[test]
+fn the_last_line_of_a_spent_hour_says_so() {
+    let started = Instant::now();
+    let mut limiter = Limiter::new();
+    let budget = Budget {
+        burst: 5,
+        sustained: Some(2),
+    };
+    let admissions: Vec<Admission> = (0..3)
+        .map(|_| {
+            let place = Place {
+                burst: &"noisy",
+                sustained: &"noisy",
+            };
+            limiter.admit(place, budget, (started, 0), || 1, &mut Vec::new())
+        })
+        .collect();
+    assert_eq!(
+        admissions,
+        [
+            Admission::Recorded,
+            Admission::LastOfWindow,
+            Admission::Skipped
+        ]
+    );
+}
+
+#[test]
+fn lifecycle_steps_have_no_hourly_limit() {
+    let site = |target: &str, lifecycle| Site {
+        target: target.into(),
+        src: None,
+        lifecycle,
+        topic: None,
+    };
+    assert_eq!(site(LIFECYCLE, false).budget().sustained, None);
+    assert_eq!(site(FRONTEND, true).budget().sustained, None);
+    assert!(site(FRONTEND, false).budget().sustained.is_some());
+    assert!(site("laymux_lib::commands", false)
+        .budget()
+        .sustained
+        .is_some());
+}
+
 #[test]
 fn counts_not_yet_reported_can_be_taken_before_the_window_ends() {
     let started = Instant::now();
     let mut limiter = Limiter::new();
     let mut ended = Vec::new();
-    assert!(limiter.admit(&"noisy", 1, started, 5, &mut ended));
-    assert!(!limiter.admit(&"noisy", 1, started, 5, &mut ended));
-    assert!(!limiter.admit(&"noisy", 1, started, 5, &mut ended));
+    assert!(admit(
+        &mut limiter,
+        "noisy",
+        burst(1),
+        started,
+        5,
+        &mut ended
+    ));
+    assert!(!admit(
+        &mut limiter,
+        "noisy",
+        burst(1),
+        started,
+        5,
+        &mut ended
+    ));
+    assert!(!admit(
+        &mut limiter,
+        "noisy",
+        burst(1),
+        started,
+        5,
+        &mut ended
+    ));
 
     let taken = limiter.drain();
 
@@ -278,7 +509,14 @@ fn counts_not_yet_reported_can_be_taken_before_the_window_ends() {
     assert_eq!((taken[0].count, taken[0].since_ms), (2, 5));
     assert!(limiter.drain().is_empty());
     // 구간은 그대로다. 한도는 다시 열리지 않는다.
-    assert!(!limiter.admit(&"noisy", 1, started, 5, &mut ended));
+    assert!(!admit(
+        &mut limiter,
+        "noisy",
+        burst(1),
+        started,
+        5,
+        &mut ended
+    ));
 }
 
 #[test]

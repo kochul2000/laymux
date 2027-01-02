@@ -1,11 +1,34 @@
-//! How often the accept loop reports the connections it refuses.
+//! What the accept loop reports about its connection limit: how full it has
+//! been, and the connections it refuses.
 //!
-//! Refused clients come back at once, and the log is only cut when a daemon
-//! starts. One line per refusal filled 170 MB in a day and a half.
+//! Refused clients come back at once. One line per refusal filled 170 MB in a
+//! day and a half, and would push everything else out of a bounded log.
 
 use std::time::{Duration, Instant};
 
-use crate::constants::PTY_DAEMON_REFUSAL_LOG_INTERVAL_MS;
+use crate::constants::{PTY_DAEMON_CONNECTION_MARKS, PTY_DAEMON_REFUSAL_LOG_INTERVAL_MS};
+
+/// Marks of `PTY_DAEMON_CONNECTION_MARKS` already reported. Each is reported
+/// once per daemon: the time between them shows how fast connections leak.
+#[derive(Default)]
+pub(super) struct HighWater {
+    passed: usize,
+}
+
+impl HighWater {
+    /// The mark `open` connections reached for the first time, if any.
+    pub(super) fn reached(&mut self, open: usize) -> Option<usize> {
+        let passed = PTY_DAEMON_CONNECTION_MARKS
+            .iter()
+            .filter(|mark| open >= **mark)
+            .count();
+        if passed <= self.passed {
+            return None;
+        }
+        self.passed = passed;
+        Some(PTY_DAEMON_CONNECTION_MARKS[passed - 1])
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Refusals {
@@ -42,6 +65,17 @@ impl Refusals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_connection_mark_is_reported_once() {
+        let mut high_water = HighWater::default();
+        let marks: Vec<usize> = (1..=crate::constants::PTY_DAEMON_MAX_CONNECTIONS)
+            .filter_map(|open| high_water.reached(open))
+            .collect();
+        assert_eq!(marks, PTY_DAEMON_CONNECTION_MARKS);
+        assert_eq!(high_water.reached(1), None);
+        assert_eq!(high_water.reached(PTY_DAEMON_CONNECTION_MARKS[2]), None);
+    }
 
     #[test]
     fn the_first_refusal_is_reported_at_once_and_a_flood_once_per_interval() {

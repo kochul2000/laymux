@@ -1,4 +1,4 @@
-//! 크기 제한이 있는 JSONL 진단 파일. 가득 차면 직전 파일 하나만 남기고 교체한다.
+//! 크기 제한이 있는 진단 파일. 가득 차면 직전 파일 하나만 남기고 교체한다.
 use crate::{error::AppError, lock_ext::MutexExt};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
@@ -29,6 +29,16 @@ pub(crate) fn append_unshared<T: Serialize>(
     write_line(path, previous, &line_of(event)?, limit)
 }
 
+/// JSON이 아닌 기록 하나를 통째로 덧붙인다. 부르는 쪽이 줄바꿈까지 담는다.
+pub(crate) fn append_text(
+    path: &Path,
+    previous: &str,
+    text: &[u8],
+    limit: u64,
+) -> Result<(), AppError> {
+    write_line(path, previous, text, limit)
+}
+
 fn line_of<T: Serialize>(event: &T) -> Result<Vec<u8>, AppError> {
     let mut line = serde_json::to_vec(event)?;
     line.push(b'\n');
@@ -44,7 +54,8 @@ fn write_line(path: &Path, previous: &str, line: &[u8], limit: u64) -> Result<()
     let restart = full && !rotate(path, &path.with_file_name(previous));
     let mut options = OpenOptions::new();
     if restart {
-        options.write(true).truncate(true);
+        // 다른 기록자가 방금 옮겨 갔으면 파일이 없다.
+        options.create(true).write(true).truncate(true);
     } else {
         options.create(true).append(true);
     }

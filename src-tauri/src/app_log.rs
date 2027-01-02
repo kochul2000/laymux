@@ -24,7 +24,7 @@ use crate::constants::{APP_LOG, APP_LOG_FLUSH_TIMEOUT, BUILD_KIND, LIFECYCLE_LOG
 use crate::frontend_health::epoch_millis;
 use crate::lock_ext::MutexExt;
 use entry::{records, Site};
-use limiter::Limiter;
+use limiter::{Admission, Limiter, Place};
 
 /// WebView가 보낸 기록. 호출 지점이 하나라 한도를 따로 둔다. 수명 주기 단계는 그 안에서 또 따로 센다.
 pub(crate) use crate::constants::APP_LOG_FRONTEND_TARGET as FRONTEND;
@@ -43,18 +43,31 @@ struct Shared {
 impl Shared {
     fn record(&self, event: &Event<'_>) {
         let site = Site::of(event);
-        let burst = site.burst();
+        let budget = site.budget();
+        let whole = site.whole();
         let now_ms = epoch_millis();
         let mut ended = Vec::new();
         // 잠금 실패가 기록을 막지는 않는다.
-        let admitted = self.limiter.lock_or_err().map_or(true, |mut limiter| {
-            limiter.admit(&site, burst, Instant::now(), now_ms, &mut ended)
-        });
+        let admission = self
+            .limiter
+            .lock_or_err()
+            .map_or(Admission::Recorded, |mut limiter| {
+                let place = Place {
+                    burst: &whole,
+                    sustained: &site,
+                };
+                let now = (Instant::now(), now_ms);
+                limiter.admit(place, budget, now, || site.weight(event), &mut ended)
+            });
         for skipped in ended {
             self.queue.push(Entry::skipped(skipped, now_ms));
         }
-        if admitted {
-            self.queue.push(Entry::from_event(event, site, now_ms));
+        match admission {
+            Admission::Skipped => {}
+            Admission::Recorded => self.queue.push(Entry::from_event(event, site, now_ms)),
+            Admission::LastOfWindow => self
+                .queue
+                .push(Entry::from_event(event, site, now_ms).last_of_window()),
         }
     }
 

@@ -3,8 +3,8 @@ use super::{capture, count};
 use crate::app_log::frontend::{emit, FrontendLog};
 use crate::app_log::{Entry, FRONTEND};
 use crate::constants::{
-    FRONTEND_LIFECYCLE_PER_MINUTE, FRONTEND_LOG_LATE_MS, FRONTEND_LOG_MESSAGE_MAX_CHARS,
-    FRONTEND_LOG_PER_MINUTE, FRONTEND_LOG_STACK_MAX_CHARS,
+    APP_LOG_CALLSITE_SUSTAINED, FRONTEND_LIFECYCLE_PER_MINUTE, FRONTEND_LOG_LATE_MS,
+    FRONTEND_LOG_MESSAGE_MAX_CHARS, FRONTEND_LOG_PER_MINUTE, FRONTEND_LOG_STACK_MAX_CHARS,
 };
 
 const NOW_MS: u64 = 1_798_156_800_000;
@@ -103,20 +103,29 @@ fn frontend_reports_are_cut_and_unknown_shapes_are_refused() {
     );
 }
 
+/// 저마다 다른 문구. 같은 문구는 1분 한도보다 먼저 한 시간 한도에 닿는다.
+fn flood(index: u32) -> String {
+    format!("flood {}", "x".repeat(index as usize + 1))
+}
+
 /// 프론트의 자체 제한이 깨져도 파일을 지킨다.
 #[test]
 fn frontend_reports_beyond_the_minute_budget_are_skipped_and_counted() {
     let entries = capture(|| {
-        for _ in 0..FRONTEND_LOG_PER_MINUTE + 3 {
+        for index in 0..FRONTEND_LOG_PER_MINUTE + 3 {
             emit(
-                frontend_log(serde_json::json!({"level": "warn", "message": "flood"}))
+                frontend_log(serde_json::json!({"level": "warn", "message": flood(index)}))
                     .expect("valid"),
                 NOW_MS,
             );
         }
     });
 
-    assert_eq!(count(&entries, "flood"), FRONTEND_LOG_PER_MINUTE as usize);
+    let recorded = entries
+        .iter()
+        .filter(|entry| entry.message.starts_with("flood"))
+        .count();
+    assert_eq!(recorded, FRONTEND_LOG_PER_MINUTE as usize);
     let skipped = entries.last().expect("a summary");
     assert_eq!(skipped.message, "records skipped");
     assert_eq!(skipped.target, FRONTEND);
@@ -133,8 +142,8 @@ fn frontend_lifecycle_steps_do_not_share_the_console_budget() {
         }));
     };
     let entries = capture(|| {
-        for _ in 0..FRONTEND_LOG_PER_MINUTE + 3 {
-            report(serde_json::json!({"level": "warn", "message": "flood"}));
+        for index in 0..FRONTEND_LOG_PER_MINUTE + 3 {
+            report(serde_json::json!({"level": "warn", "message": flood(index)}));
         }
         // 콘솔 기록이 한도를 다 써도 종료 단계는 남는다.
         for _ in 0..FRONTEND_LIFECYCLE_PER_MINUTE + 2 {
@@ -189,4 +198,47 @@ fn a_frontend_report_says_since_when_it_left_records_out() {
     );
     // 건너뛴 것이 없으면 시각도 뜻이 없다.
     assert!(entries[1].fields.is_empty());
+}
+
+/// 프론트는 같은 문구를 줄여 보내고 줄인 수를 다음 기록에 싣는다. 그 기록을 여기서 또 버려도
+/// 발생 수는 남아야 한다.
+#[test]
+fn a_repeated_frontend_warning_keeps_every_count_and_does_not_silence_other_errors() {
+    let sent = APP_LOG_CALLSITE_SUSTAINED + 10;
+    let report = |level: &str, message: String, suppressed: u32| {
+        let value = serde_json::json!({
+            "level": level, "message": message, "suppressed": suppressed,
+        });
+        emit(frontend_log(value).expect("valid"), NOW_MS);
+    };
+    let entries = capture(|| {
+        for index in 0..sent {
+            report(
+                "warn",
+                format!("[sync] retry {index} for pane-4f{index}"),
+                11,
+            );
+        }
+        report("error", "x is not a function".into(), 0);
+    });
+
+    assert_eq!(count(&entries, "x is not a function"), 1);
+    let repeated: Vec<&Entry> = entries
+        .iter()
+        .filter(|entry| entry.message.starts_with("[sync]"))
+        .collect();
+    assert_eq!(repeated.len(), APP_LOG_CALLSITE_SUSTAINED as usize);
+    // 조용해지는 이유가 마지막 줄에 있다.
+    let marked: Vec<bool> = repeated
+        .iter()
+        .map(|entry| entry.fields.contains_key("hourly_limit"))
+        .collect();
+    assert_eq!(marked.iter().filter(|marked| **marked).count(), 1);
+    assert_eq!(marked.last(), Some(&true));
+    let skipped: u32 = entries
+        .iter()
+        .filter(|entry| entry.message == "records skipped")
+        .map(|entry| entry.fields["count"].parse::<u32>().expect("a count"))
+        .sum();
+    assert_eq!(skipped, 10 * (1 + 11));
 }

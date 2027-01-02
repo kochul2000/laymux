@@ -2,7 +2,7 @@
 //!
 //! 동작:
 //! 1. 패닉 발생 → `PanicHookInfo` + `Backtrace`를 캡처
-//! 2. 설정 디렉터리의 `crash.log`에 append (항상 수행)
+//! 2. 설정 디렉터리의 `crash.log`에 append (항상 수행). 가득 차면 직전 파일 하나만 남긴다
 //! 3. `rfd::MessageDialog`로 플랫폼 네이티브 알림창 시도
 //!    (Windows TaskDialog / macOS NSAlert / Linux zenity·kdialog)
 //! 4. 다이얼로그 호출이 실패/panic하면 stderr로 fallback 출력
@@ -10,17 +10,17 @@
 //! 여러 스레드가 동시에 패닉해도 다이얼로그는 최초 1회만 표시한다
 //! (이후 스레드는 `crash.log` append만 한다).
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::panic::{self, PanicHookInfo};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::constants::{CRASH_LOG_MAX_BYTES, CRASH_PREVIOUS_LOG};
 use crate::error::AppError;
 
-pub const CRASH_LOG_FILENAME: &str = "crash.log";
+pub use crate::constants::CRASH_LOG as CRASH_LOG_FILENAME;
 
 /// 캡처한 크래시 정보.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,20 +156,27 @@ pub fn install(dir: Option<PathBuf>) {
 }
 
 fn append_log(dir: &Path, report: &CrashReport) -> Result<(), AppError> {
-    fs::create_dir_all(dir)?;
-    let log_path = dir.join(CRASH_LOG_FILENAME);
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
-    writeln!(
-        f,
-        "--- {} laymux {} ({}/{}) thread={} ---",
-        report.timestamp_unix, report.version, report.os, report.arch, report.thread
-    )?;
-    f.write_all(report.to_plain_text().as_bytes())?;
-    writeln!(f)?;
-    Ok(())
+    let record = format!(
+        "--- {} laymux {} ({}/{}) thread={} ---\n{}\n",
+        report.timestamp_unix,
+        report.version,
+        report.os,
+        report.arch,
+        report.thread,
+        report.to_plain_text()
+    );
+    // 동시에 난 패닉이 교체 시점에 겹치면 서로의 기록을 덮는다. 오염된 잠금도 그대로 쓴다.
+    // 여기서 포기하면 패닉 기록이 사라진다.
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _guard = WRITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::diagnostic_log::append_text(
+        &dir.join(CRASH_LOG_FILENAME),
+        CRASH_PREVIOUS_LOG,
+        record.as_bytes(),
+        CRASH_LOG_MAX_BYTES,
+    )
 }
 
 /// 다이얼로그에 표시할 본문. `MessageBox`가 세로로 너무 길어지지 않도록 백트레이스를
@@ -248,6 +255,7 @@ fn show_crash_dialog(report: &CrashReport) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::path::PathBuf;
     use tempfile::tempdir;
 
@@ -326,6 +334,51 @@ mod tests {
         assert!(log.contains("second panic"));
         // 두 번째 레코드가 첫 번째 뒤에 와야 한다(append 순서 보장).
         assert!(log.find("first panic").unwrap() < log.find("second panic").unwrap());
+    }
+
+    #[test]
+    fn append_log_keeps_two_bounded_files() {
+        let dir = tempdir().unwrap();
+        let mut report = sample_report();
+        report.backtrace = "f".repeat(200 * 1024);
+        for message in ["first panic", "second panic", "third panic"] {
+            report.message = message.into();
+            append_log(dir.path(), &report).unwrap();
+        }
+
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let (log, previous) = (read(CRASH_LOG_FILENAME), read(CRASH_PREVIOUS_LOG));
+        assert!(log.contains("third panic") && !log.contains("second panic"));
+        assert!(previous.contains("first panic") && previous.contains("second panic"));
+    }
+
+    #[test]
+    fn panics_at_the_same_time_all_stay_in_the_log() {
+        let dir = tempdir().unwrap();
+        let mut filler = sample_report();
+        filler.backtrace = "f".repeat(CRASH_LOG_MAX_BYTES as usize - 2_000);
+        append_log(dir.path(), &filler).unwrap();
+
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let (start, dir) = (&start, dir.path());
+                scope.spawn(move || {
+                    let mut report = sample_report();
+                    report.message = format!("panic number {index}");
+                    report.backtrace = "b".repeat(4_000);
+                    start.wait();
+                    append_log(dir, &report).unwrap();
+                });
+            }
+        });
+
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let all = read(CRASH_LOG_FILENAME) + &read(CRASH_PREVIOUS_LOG);
+        for index in 0..8 {
+            assert!(all.contains(&format!("panic number {index}")), "{index}");
+        }
+        assert!(all.contains(&filler.backtrace));
     }
 
     #[test]

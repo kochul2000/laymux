@@ -357,6 +357,13 @@ pub const PTY_DAEMON_HELLO_MAX_BYTES: usize = 4 * 1024;
 /// Concurrent daemon connections (one per terminal plus short control
 /// connections). Further connections are refused, not queued.
 pub const PTY_DAEMON_MAX_CONNECTIONS: usize = 256;
+/// Open-connection counts logged the first time a daemon reaches them, so a
+/// leak shows before the limit refuses anyone.
+pub const PTY_DAEMON_CONNECTION_MARKS: [usize; 3] = [
+    PTY_DAEMON_MAX_CONNECTIONS / 4,
+    PTY_DAEMON_MAX_CONNECTIONS / 2,
+    PTY_DAEMON_MAX_CONNECTIONS / 4 * 3,
+];
 /// Refused connections after the first are logged together once per this long.
 pub const PTY_DAEMON_REFUSAL_LOG_INTERVAL_MS: u64 = 60_000;
 /// Deadline for the authenticated handshake on a fresh daemon connection.
@@ -379,6 +386,10 @@ pub const PTY_DAEMON_TERMINATE_RETRY_MS: u64 = 200;
 pub const TERMINAL_CLOSE_GRACE_MS: u64 = 12_000;
 pub const TERMINAL_CLOSE_HELPER_TIMEOUT_MS: u64 = 14_000;
 pub const TERMINAL_CLOSE_APP_EXIT_TIMEOUT_MS: u64 = 18_000;
+/// 패닉 기록 (ADR-0417). 설정 디렉터리에 둔다.
+pub const CRASH_LOG: &str = "crash.log";
+pub const CRASH_PREVIOUS_LOG: &str = "crash.previous.log";
+pub const CRASH_LOG_MAX_BYTES: u64 = 512 * 1024;
 pub const EXIT_LOG: &str = "exit.jsonl";
 pub const EXIT_PREVIOUS_LOG: &str = "exit.previous.jsonl";
 pub const EXIT_LOG_MAX_BYTES: u64 = 512 * 1024;
@@ -391,7 +402,7 @@ pub const CHECKPOINT_LOG_ERROR_MAX_CHARS: usize = 500;
 /// 앱 본체의 경고·오류와 수명 주기 단계 (ADR-0412). `state.db` 옆에 둔다.
 pub const APP_LOG: &str = "app.jsonl";
 pub const APP_PREVIOUS_LOG: &str = "app.previous.jsonl";
-pub const APP_LOG_MAX_BYTES: u64 = 1024 * 1024;
+pub const APP_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// 수명 주기 단계만 따로 한 번 더 남긴다. 다른 기록이 밀어내지 못한다.
 pub const LIFECYCLE_LOG: &str = "lifecycle.jsonl";
 pub const LIFECYCLE_PREVIOUS_LOG: &str = "lifecycle.previous.jsonl";
@@ -435,6 +446,10 @@ pub const APP_LOG_QUEUE: usize = 256;
 /// 같은 호출 지점이 한 구간에 남길 수 있는 줄 수.
 pub const APP_LOG_CALLSITE_BURST: u32 = 20;
 pub const APP_LOG_CALLSITE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+/// 몇 시간씩 되풀이되는 기록의 한도 (ADR-0417). 수명 주기 단계에는 두지 않는다.
+pub const APP_LOG_CALLSITE_SUSTAINED: u32 = 60;
+pub const APP_LOG_CALLSITE_SUSTAINED_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(60 * 60);
 pub const APP_LOG_MESSAGE_MAX_CHARS: usize = 2_000;
 pub const APP_LOG_FIELD_MAX_CHARS: usize = 2_000;
 pub const APP_LOG_MAX_FIELDS: usize = 16;
@@ -499,14 +514,16 @@ pub const PTY_DAEMON_DETACHED_SWEEP_MS: u64 = 120_000;
 pub const PTY_DAEMON_ACCEPT_RETRY_MS: u64 = 50;
 /// Poll cadence while a freshly launched daemon publishes discovery.
 pub const PTY_DAEMON_LAUNCH_POLL_MS: u64 = 50;
-/// The daemon log starts over instead of appending past this size.
-pub const PTY_DAEMON_LOG_ROTATE_BYTES: u64 = 4 * 1024 * 1024;
+/// Size of `daemon.log` at which it becomes the previous file (ADR-0417).
+/// Checked on every line: a daemon can run for weeks.
+pub const PTY_DAEMON_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Daemon state directory under the per-build local state root, and the
 /// files inside it (data-flow §8.23).
 pub const PTY_DAEMON_DIR_NAME: &str = "pty-daemon";
 pub const PTY_DAEMON_DISCOVERY_FILE: &str = "daemon.json";
 pub const PTY_DAEMON_LOCK_FILE: &str = "daemon.lock";
 pub const PTY_DAEMON_LOG_FILE: &str = "daemon.log";
+pub const PTY_DAEMON_PREVIOUS_LOG_FILE: &str = "daemon.previous.log";
 /// Windows: private copies of the daemon executable and ConPTY runtime.
 #[cfg(windows)]
 pub const PTY_DAEMON_RUNTIME_DIR: &str = "runtime";
