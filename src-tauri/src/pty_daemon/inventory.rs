@@ -17,7 +17,8 @@ use super::launcher::{find_reachable, live_generations, GenerationState};
 use super::wire::SessionInfo;
 use super::DaemonEndpoint;
 use crate::constants::{
-    FILE_VIEWER_TERMINAL_ID_PREFIX, PTY_DAEMON_METADATA_PROFILE, TERMINAL_ID_PREFIX,
+    FILE_VIEWER_TERMINAL_ID_PREFIX, PTY_DAEMON_METADATA_PROFILE, QUICK_TERMINAL_ID_PREFIX,
+    TERMINAL_ID_PREFIX,
 };
 use crate::local_state::{LocalSessionSnapshot, LocalStateStore};
 use crate::lock_ext::MutexExt;
@@ -232,20 +233,24 @@ pub fn inventory(known: &KnownTerminals) -> Result<PtySessionInventory, String> 
     Ok(inventory)
 }
 
-/// The detached sessions the periodic cleanup may end on its own. One of
-/// another generation whose pane still exists is not among them: the pane got
-/// a new session because that daemon could not be reached, and nobody chose to
-/// give the earlier work up (ADR-0418). It stays until the user ends it or
-/// removes the pane.
-pub fn sweepable(inventory: PtySessionInventory, known: &KnownTerminals) -> Vec<ListedSession> {
-    let current = inventory.current_daemon;
+/// The detached sessions the periodic cleanup may end on its own. Not those
+/// of a terminal in `obscured`: this GUI gave it a new session because it
+/// could not see or take the earlier one, and nobody chose to give that work
+/// up (ADR-0418). It stays until the user ends it or removes the pane; a
+/// quick terminal has no pane, so its session stays while this GUI runs.
+pub fn sweepable(
+    inventory: PtySessionInventory,
+    known: &KnownTerminals,
+    obscured: &HashSet<String>,
+) -> Vec<ListedSession> {
+    let protected = |terminal_id: &str| {
+        obscured.contains(terminal_id)
+            && (known.restores(terminal_id) || terminal_id.starts_with(QUICK_TERMINAL_ID_PREFIX))
+    };
     inventory
         .sessions
         .into_iter()
-        .filter(|entry| {
-            entry.state == PtySessionState::Detached
-                && (current.as_ref() == Some(&entry.daemon) || !known.restores(&entry.terminal_id))
-        })
+        .filter(|entry| entry.state == PtySessionState::Detached && !protected(&entry.terminal_id))
         .map(|entry| ListedSession {
             daemon: entry.daemon,
             session_id: entry.session_id,
@@ -563,42 +568,41 @@ mod tests {
     }
 
     #[test]
-    fn the_cleanup_leaves_work_hidden_behind_a_panes_new_session() {
-        let current = "g3-00000000000a";
-        let earlier = "g3-00000000000b";
-        let mut known = known(&["pane-a"], &["pane-a"]);
-        known.adoption_seen.insert("pane-a".into());
-        let mut sessions = classify(
+    fn the_cleanup_leaves_only_work_this_gui_could_not_take_over() {
+        let hidden_quick = "quick-11111111-2222-4333-8444-555555555555";
+        let mut known = known(&["pane-a", "pane-b"], &["pane-a", "pane-b"]);
+        known.adoption_seen = HashSet::from(["pane-a".into(), "pane-b".into()]);
+        let sessions = classify(
             vec![
-                // Its pane runs another session, in the current generation.
                 session("a#1", "pane-a", false, false),
-                // Its pane is gone from the layout.
+                // The user restarted this pane and the daemon missed the end.
+                session("b#1", "pane-b", false, false),
+                // Could not be taken over either, but its pane is removed.
                 session("gone#1", "pane-gone", false, false),
+                session("quick#1", hidden_quick, false, false),
+                session("quick#2", "quick-other", false, false),
             ],
-            earlier,
+            "g3-00000000000b",
             &endpoint(),
             &known,
         );
-        sessions.extend(classify(
-            vec![session("a#2", "pane-a", false, false)],
-            current,
-            &endpoint(),
-            &known,
-        ));
         assert!(sessions
             .iter()
             .all(|entry| entry.state == PtySessionState::Detached));
         let inventory = PtySessionInventory {
             daemon_running: true,
-            current_daemon: Some(current.into()),
+            current_daemon: None,
             sessions,
             unavailable_daemons: vec![],
         };
-        let swept: Vec<_> = sweepable(inventory, &known)
+        let obscured =
+            HashSet::from(["pane-a".into(), "pane-gone".into(), hidden_quick.to_owned()]);
+        let mut swept: Vec<_> = sweepable(inventory, &known, &obscured)
             .into_iter()
             .map(|listed| listed.session_id)
             .collect();
-        assert_eq!(swept, ["gone#1", "a#2"]);
+        swept.sort();
+        assert_eq!(swept, ["b#1", "gone#1", "quick#2"]);
     }
 
     #[test]

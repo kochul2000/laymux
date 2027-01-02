@@ -342,12 +342,19 @@ fn a_full_daemon_is_seen_as_alive_and_refusing() {
     )
     .unwrap();
 
-    let _held = fill(&daemon);
+    let held = fill(&daemon);
     let live = live_generations(&root, |_| true).unwrap();
     assert!(
         matches!(live[0].state, GenerationState::Refusing(_)),
         "{live:?}"
     );
+    // "No sessions seen" must not pass for "no sessions running".
+    assert!(!super::backend::listing_is_complete(&root));
+    drop(held);
+    let deadline = Instant::now() + TIMEOUT;
+    while !super::backend::listing_is_complete(&root) {
+        assert!(Instant::now() < deadline, "never listed again");
+    }
 }
 
 #[test]
@@ -392,7 +399,13 @@ fn a_full_daemon_keeps_its_session_and_takes_it_back_when_it_has_room() {
 
     let owner = system.display_context_owner();
     let context = || DisplayContext(r#"{"version":1}"#.into());
-    let held = fill(&daemon);
+    // Slots of the first batch may still be closing, which refuses part of
+    // the second: top up until the daemon is full for good.
+    let mut held = fill(&daemon);
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(200));
+        held.extend(fill(&daemon));
+    }
     // Refused is neither an error, which would stop an update, nor "this
     // daemon cannot store it", which would end the sync for good.
     assert_eq!(owner.save(context()), Ok(ContextSave::Refused));

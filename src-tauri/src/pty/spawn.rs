@@ -268,6 +268,7 @@ where
                     Err(error) if hooks.require_adoption => return Err(error),
                     Err(error) => {
                         tracing::warn!(terminal_id = %session.id, %error, "PTY daemon adoption refused; starting a new session");
+                        crate::pty_daemon::mark_obscured(&session.id);
                         None
                     }
                 }
